@@ -1,4 +1,4 @@
-FastPdf 1.0 使用說明
+FastPdf 1.1 使用說明
 
 怎麼開始
 1. 把整個資料夾解壓縮到自己的電腦，例如「文件\FastPdf」。不要只拿出 FastPdf.exe，也不要直接在 zip 裡執行。
@@ -19,6 +19,14 @@ FastPdf 1.0 使用說明
   Ctrl+S 直接存回原檔。檔案在開啟之後被別人改過時不會蓋掉，會請你另存新檔。
   有數位簽章的 PDF 只能另存新檔，因為一改就會讓簽章失效。
 
+在檔案總管與 Outlook 預覽，不必開檔
+  右上角「⋯」→「檔案總管與 Outlook 的預覽…」→「啟用」。只影響你的 Windows 帳號，可在同一個地方取消。
+  檔案總管：按 Alt+P 開啟預覽窗格，再點 PDF。Outlook（傳統版）：重新啟動 Outlook，再點一下附件。
+  預覽只能看，不會改到檔案。可以用滾輪、PageUp／PageDown 捲動，按 Ctrl+滾輪 縮放。有密碼的檔案要開啟後才能看。
+  檔案總管顯示「預覽的檔案可能會損害電腦」之類的訊息時，是 Windows 擋下了從網際網路下載的檔案。
+  確定檔案可靠時，在檔案上按右鍵 →「內容」→ 勾選「解除封鎖」；可能要重新登入 Windows 才生效。
+  新版 Outlook 使用它自己的預覽，不受這個設定影響。
+
 合併、拆分、刪除與重排頁面
   在「頁面」選單裡。結果一律存成新檔案，原檔不會改變。
   合併只保留第一個檔案的目錄。有加密保護的檔案不能合併；拆分後仍保持加密。
@@ -33,9 +41,14 @@ FastPdf 1.0 使用說明
   時間紀錄 timing.log 不含檔名與文件內容。程式不會連上網路。
 
 更新
-  關閉 FastPdf，用新版資料夾蓋掉舊的即可。
+  關閉 FastPdf、Outlook 與檔案總管的視窗，用新版資料夾蓋掉舊的即可。
+  如果 Windows 說 FastPdfPreview.dll 或 pdfium.dll 正在使用中，等十秒再試；還是不行就登出 Windows 再登入。
+
+由公司 IT 簽章（不是必要）
+  要簽的檔案：FastPdf.exe、FastPdfPreview.dll、pdfium.dll、av_libglesv2.dll、libSkiaSharp.dll、
+  libHarfBuzzSharp.dll，以及 qpdf 資料夾裡的 qpdf.exe 與 qpdf30.dll。每次更新版本都要重新簽。
 
 移除
-  先在「⋯」選「取消 PDF 關聯」，再刪除程式資料夾，以及 %LOCALAPPDATA%\FastPdf。
+  先在「⋯」取消「檔案總管與 Outlook 的預覽」，再選「取消 PDF 關聯」，再刪除程式資料夾，以及 %LOCALAPPDATA%\FastPdf。
 
 本程式採用 MIT 授權，見 LICENSE.txt。使用的開放原始碼元件與授權文字在 licenses 資料夾。

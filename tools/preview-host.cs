@@ -78,7 +78,8 @@ public static class PreviewHost
         for (var i = 0; i < 200 && first < 0; i++)
         {
             Pump(10);
-            if (Dark(Picture()) > 150) first = clock.ElapsedMilliseconds;
+            // A message is much less text than a page.
+            if (Dark(Picture()) > (name.StartsWith("broken") ? 40 : 150)) first = clock.ElapsedMilliseconds;
         }
         if (first < 0) { Picture().Save(Path.Combine(folder, name + "-empty.png"), ImageFormat.Png); throw new Exception(name + ": nothing appeared."); }
         Pump(400);

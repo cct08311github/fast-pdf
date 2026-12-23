@@ -39,22 +39,46 @@ foreach ($name in 'A-64', 'big-64-end', 'big-64-zoomed', 'big-64-narrow', 'E_enc
 $folder = "$env:TEMP\preview files"
 New-Item -ItemType Directory -Force $folder | Out-Null
 Copy-Item "$fixtures\A.pdf", "$fixtures\features.pdf", "$fixtures\big.pdf" $folder
-$settings = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Modules\GlobalSettings'
-New-Item "$settings\DetailsContainer", "$settings\Sizer" -Force | Out-Null
-Set-ItemProperty "$settings\DetailsContainer" DetailsContainer ([byte[]](1, 0, 0, 0, 2, 0, 0, 0)) -Type Binary
-Set-ItemProperty "$settings\Sizer" DetailsContainerSizer ([byte[]](0xF4, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0xD0, 2, 0, 0)) -Type Binary
-Start-Process explorer.exe "/select,`"$folder\A.pdf`""
+Start-Process explorer.exe "`"$folder`""
+$shell = New-Object -ComObject Shell.Application
+$window = $null
+for ($i = 0; $i -lt 40 -and -not $window; $i++) {
+    Start-Sleep -Milliseconds 500
+    $window = $shell.Windows() | Where-Object { $_.Document.Folder.Self.Path -like '*preview files' } | Select-Object -First 1
+}
+if (-not $window) { throw 'File Explorer did not open.' }
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -Namespace Win -Name Api -MemberDefinition '[DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr window);'
+function Save-Screen([string]$Name) {
+    $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $picture = [System.Drawing.Bitmap]::new($screen.Width, $screen.Height)
+    [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
+    $picture.Save("$Results\$Name.png")
+    Show-Picture $Name $picture
+}
+function Select-File([string]$Name) {
+    $selectOnlyShowFocus = 1 + 4 + 8 + 16
+    $window.Document.SelectItem($window.Document.Folder.ParseName($Name), $selectOnlyShowFocus)
+}
+Start-Sleep -Seconds 2
+Select-File 'A.pdf'
+[Win.Api]::SetForegroundWindow([IntPtr]$window.HWND) | Out-Null
+Start-Sleep -Milliseconds 500
+[System.Windows.Forms.SendKeys]::SendWait('%p')
 $used = $null
-for ($i = 0; $i -lt 40 -and -not $used; $i++) {
+for ($i = 0; $i -lt 30 -and -not $used; $i++) {
     Start-Sleep -Milliseconds 500
     $used = Get-Process prevhost -ErrorAction SilentlyContinue | Where-Object { $_.Modules.FileName -contains $library }
 }
+Start-Sleep -Seconds 1
+Save-Screen 'EXPLORER-A'
+Select-File 'big.pdf'
 Start-Sleep -Seconds 2
-Add-Type -AssemblyName System.Windows.Forms
-$screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-$picture = [System.Drawing.Bitmap]::new($screen.Width, $screen.Height)
-[System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
-$picture.Save("$Results\explorer.png")
-Show-Picture 'EXPLORER' $picture
-if ($used) { "File Explorer shows the preview in prevhost $($used.Id)." } else { Write-Host 'File Explorer did not load the preview here.' }
+Save-Screen 'EXPLORER-big'
+if ($used) {
+    $level = (& "$env:windir\System32\whoami.exe" /groups | Select-String 'Mandatory Label') -replace '\s+', ' '
+    "File Explorer shows the preview in prevhost $($used.Id -join ', '). This test itself runs with: $level"
+}
+else { $failed += 'File Explorer' }
+$window.Quit()
 if ($failed) { throw "The preview failed in $($failed -join ', ')." }
