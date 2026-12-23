@@ -45,6 +45,7 @@ public sealed partial class PdfDocument
     public string FilePath { get; private set; }
 
     public IByteSource Source => _source;
+    internal string? Password => _password;
     public int PageCount { get; private set; }
 
     /// <summary>Pages past the first few hold the first page's size until <see cref="LoadPageSizesAsync"/> ends.</summary>

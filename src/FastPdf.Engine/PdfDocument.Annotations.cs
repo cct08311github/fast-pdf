@@ -75,6 +75,34 @@ public sealed partial class PdfDocument
         return new PageItems(annotations, links);
     }
 
+    /// <summary>The annotations of a page, each with the beginning of the text it marks.</summary>
+    public Task<IReadOnlyList<(PdfAnnotation Annotation, string Excerpt)>> ListAnnotationsAsync(int pageIndex, CancellationToken ct = default) =>
+        PdfWorker.Shared.RunAsync<IReadOnlyList<(PdfAnnotation, string)>>(PdfPriority.Search, () => WithPage(pageIndex, page =>
+        {
+            var annotations = ReadItems(page, pageIndex).Annotations;
+            if (annotations.Count == 0) return [];
+            var text = Native.FPDFText_LoadPage(page);
+            try { return annotations.Select(a => (a, text == 0 ? "" : ReadExcerpt(page, pageIndex, text, a))).ToArray(); }
+            finally { if (text != 0) Native.FPDFText_ClosePage(text); }
+        }), ct);
+
+    private unsafe string ReadExcerpt(nint page, int pageIndex, nint text, PdfAnnotation annotation)
+    {
+        const int limit = 80;
+        if (annotation.Kind is AnnotationKind.Note or AnnotationKind.Other) return "";
+        var found = "";
+        var buffer = stackalloc char[limit];
+        foreach (var r in annotation.Rects)
+        {
+            var a = ToPage(page, pageIndex, (r.X, r.Y));
+            var b = ToPage(page, pageIndex, (r.X + r.Width, r.Y + r.Height));
+            var count = Native.FPDFText_GetBoundedText(text, Math.Min(a.X, b.X), Math.Max(a.Y, b.Y), Math.Max(a.X, b.X), Math.Min(a.Y, b.Y), buffer, limit);
+            found += new string(buffer, 0, Math.Clamp(count, 0, limit));
+            if (found.Length >= limit) break;
+        }
+        return found.Replace("\r", "").Replace('\n', ' ').Replace("\0", "").Trim();
+    }
+
     private static bool IsUsable(FsRectF r) =>
         Math.Abs(r.Left) < MaxPagePoints && Math.Abs(r.Right) < MaxPagePoints && Math.Abs(r.Top) < MaxPagePoints && Math.Abs(r.Bottom) < MaxPagePoints;
 

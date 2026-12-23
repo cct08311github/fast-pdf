@@ -36,7 +36,8 @@ public sealed class FeatureTests : IDisposable
 
     private static async Task<TextRange> FirstLine(PdfDocument doc, int page = 0)
     {
-        var hit = (await doc.SearchPageAsync(page, page == 0 ? "本辦法適用於外匯" : "Turned page")).Hits.Single();
+        if (page > 0) return (await doc.SelectPageAsync(page))!;
+        var hit = Assert.Single((await doc.SearchPageAsync(page, "本辦法適用於外匯")).Hits);
         var r = hit.Rects[0];
         var range = await doc.SelectTextAsync(page, (r.X + 2, r.Y + r.Height / 2), (r.X + r.Width - 2, r.Y + r.Height / 2));
         return range!;
@@ -151,6 +152,7 @@ public sealed class FeatureTests : IDisposable
         }
         var note = await doc.AddNoteAsync(page, (300, 300), "便利貼\n第二行", Yellow, "測試");
         Assert.Equal((300, 300, "便利貼\n第二行"), ((int)Math.Round(note.Bounds.X), (int)Math.Round(note.Bounds.Y), note.Contents));
+        Assert.Contains((page == 0 ? "本辦法適用於外匯" : "Turned page"), (await doc.ListAnnotationsAsync(page))[^2].Excerpt);
         Assert.True(await Pixels(doc, page, IsYellow) > yellowBefore + 100);
         Assert.Equal(0, await Pixels(doc, page, IsYellow, annotations: false));
 

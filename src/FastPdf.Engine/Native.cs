@@ -112,6 +112,7 @@ internal static unsafe partial class Native
 
     [LibraryImport(Lib)] public static partial uint FPDFText_GetUnicode(nint text, int index);
     [LibraryImport(Lib)] public static partial int FPDFText_GetText(nint text, int start, int count, char* buffer);
+    [LibraryImport(Lib)] public static partial int FPDFText_GetBoundedText(nint text, double left, double top, double right, double bottom, char* buffer, int count);
     [LibraryImport(Lib)] public static partial int FPDFText_GetCharBox(nint text, int index, out double left, out double right, out double bottom, out double top);
 
     [LibraryImport(Lib)] public static partial nint FPDFBookmark_GetFirstChild(nint doc, nint bookmark);

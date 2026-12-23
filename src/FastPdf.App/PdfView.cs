@@ -15,6 +15,12 @@ namespace FastPdf.App;
 /// <summary>Result of an automatic scroll through the document.</summary>
 internal sealed record ScrollResult(int Frames, double Seconds, double LongestGapMs, int GapsOver100Ms, double BlankPercent);
 
+/// <summary>Where a document was left. Position is the page number plus how far down that page the window starts. Zoom 0 fits the width.</summary>
+internal readonly record struct ViewState(double Position, double Zoom, int Turns)
+{
+    public int Page => (int)Position;
+}
+
 /// <summary>Shows one document as a continuous column of pages.</summary>
 internal sealed class PdfView : Control
 {
@@ -24,7 +30,13 @@ internal sealed class PdfView : Control
     public const long WholePagePixels = 16_000_000;
     private const long CacheBytes = 300L << 20;
 
+    private const double ClickSlack = 4;
+
     private static readonly IBrush Background = Look.Desk;
+    private static readonly IBrush HitBrush = new ImmutableSolidColorBrush(Color.FromArgb(0x50, 0xFF, 0x9A, 0x1F));
+    private static readonly IBrush CurrentHitBrush = new ImmutableSolidColorBrush(Color.FromArgb(0x90, 0xFF, 0x7A, 0x00));
+    private static readonly IPen ChosenPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0x2B, 0x6C, 0xB0)), 2);
+    private static readonly Cursor Hand = new(StandardCursorType.Hand), Cross = new(StandardCursorType.Cross);
     private static readonly IBrush SelectionBrush = new ImmutableSolidColorBrush(Color.FromArgb(0x55, 0x2B, 0x6C, 0xB0));
 
     private sealed record Drawn(WriteableBitmap Bitmap, RenderArea Area, bool Stale);
@@ -38,12 +50,24 @@ internal sealed class PdfView : Control
     private double _contentWidth, _contentHeight;
     private double _zoom = 1;
     private bool _fitWidth = true;
+    private int _turns;
+    private double? _startPosition;
     private Vector _offset;
     private bool _attached;
     private EarlyPage? _early;
     private bool _firstPageShown;
     private bool _lastFrameBlank;
 
+    private readonly Dictionary<int, PageItems> _items = [];
+    private readonly HashSet<int> _loadingItems = [];
+    private int _itemsVersion;
+    private IReadOnlyDictionary<int, List<SearchHit>> _hits = new Dictionary<int, List<SearchHit>>();
+    private SearchHit? _currentHit;
+    private PdfAnnotation? _chosen;
+    private bool _placingNote;
+
+    private Point _pressedAt;
+    private bool _dragging;
     private (int Page, Point Point)? _dragFrom;
     private (int Page, Point Point)? _dragTo;
     private bool _selecting;
@@ -58,48 +82,83 @@ internal sealed class PdfView : Control
     /// <summary>The user finished selecting text with the mouse.</summary>
     public event Action<TextRange>? TextSelected;
 
-    public PdfView(PdfDocument document, EarlyPage? early = null)
+    /// <summary>The user clicked an annotation, a link, or the place for a note.</summary>
+    public event Action<PdfAnnotation>? AnnotationClicked;
+    public event Action<PageLink>? LinkClicked;
+    public event Action<int, Point>? NotePlaced;
+
+    /// <summary>The user clicked or pressed anywhere, before anything else happens.</summary>
+    public event Action? Pressed;
+
+    public PdfView(PdfDocument document, EarlyPage? early = null, ViewState state = default)
     {
         _document = document;
         _early = early;
+        _turns = state.Turns & 3;
+        _fitWidth = state.Zoom <= 0;
+        if (!_fitWidth) _zoom = Math.Clamp(state.Zoom, MinZoom, MaxZoom);
+        if (state.Position > 0 && state.Position < document.PageCount) _startPosition = state.Position;
         Focusable = true;
         ClipToBounds = true;
         Layout();
     }
 
     public double Zoom => _zoom;
-    public bool FitsWidth => _fitWidth;
     public Vector Offset => _offset;
     public Size Content => new(_contentWidth, _contentHeight);
     public int CurrentPage => PageAt(_offset.Y + Bounds.Height / 3);
+    public TextRange? Selection => _selection;
+
+    public ViewState State
+    {
+        get
+        {
+            var page = PageAt(_offset.Y);
+            var height = SizeOf(page).Height * PointToDip * _zoom;
+            var position = _startPosition ?? page + Math.Clamp((_offset.Y - _tops[page]) / height, 0, 0.999);
+            return new ViewState(position, _fitWidth ? 0 : _zoom, _turns);
+        }
+    }
+
+    /// <summary>While on, the next click tells where a note goes.</summary>
+    public bool PlacingNote
+    {
+        get => _placingNote;
+        set { _placingNote = value; Cursor = value ? Cross : null; }
+    }
 
     private double Scaling => TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
 
     // Layout and scrolling
 
-    public static double FitWidthZoom(PdfDocument document, double viewWidth) =>
-        Math.Clamp((viewWidth - 2 * Gap) / (document.PageSizes.Max(s => s.Width) * PointToDip), MinZoom, MaxZoom);
+    /// <summary>The size of a page as it is shown, after turning.</summary>
+    private static PageSize Turned(PageSize size, int turns) => turns % 2 == 0 ? size : new PageSize(size.Height, size.Width);
 
-    public static RenderArea WholePageArea(PdfDocument document, int page, double zoom, double scaling)
+    private PageSize SizeOf(int page) => Turned(_document.PageSizes[page], _turns);
+
+    public static double FitWidthZoom(PdfDocument document, double viewWidth, int turns = 0) =>
+        Math.Clamp((viewWidth - 2 * Gap) / (document.PageSizes.Max(s => Turned(s, turns).Width) * PointToDip), MinZoom, MaxZoom);
+
+    public static RenderArea WholePageArea(PdfDocument document, int page, double zoom, double scaling, int turns = 0)
     {
-        var size = document.PageSizes[page];
+        var size = Turned(document.PageSizes[page], turns);
         var width = Math.Max(1, (int)Math.Round(size.Width * PointToDip * zoom * scaling));
         var height = Math.Max(1, (int)Math.Round(size.Height * PointToDip * zoom * scaling));
-        return new RenderArea(width, height, 0, 0, width, height);
+        return new RenderArea(width, height, 0, 0, width, height, turns);
     }
 
     private void Layout()
     {
         var sizes = _document.PageSizes;
-        var widest = sizes.Max(s => s.Width) * PointToDip;
+        var widest = sizes.Max(s => Turned(s, _turns).Width) * PointToDip;
         if (_fitWidth && Bounds.Width > 2 * Gap)
-            _zoom = FitWidthZoom(_document, Bounds.Width);
+            _zoom = FitWidthZoom(_document, Bounds.Width, _turns);
         _tops = new double[sizes.Length];
         var y = Gap;
         for (var i = 0; i < sizes.Length; i++)
         {
             _tops[i] = y;
-            y += sizes[i].Height * PointToDip * _zoom + Gap;
+            y += SizeOf(i).Height * PointToDip * _zoom + Gap;
         }
         _contentHeight = y;
         _contentWidth = widest * _zoom + 2 * Gap;
@@ -114,7 +173,7 @@ internal sealed class PdfView : Control
     /// <summary>Where a page is on the control, aligned to whole screen pixels so that text stays sharp.</summary>
     private Rect PageRectOnScreen(int page)
     {
-        var size = _document.PageSizes[page];
+        var size = SizeOf(page);
         var width = size.Width * PointToDip * _zoom;
         var x = Math.Max(Bounds.Width, _contentWidth) / 2 - width / 2 - _offset.X;
         var s = Scaling;
@@ -149,6 +208,43 @@ internal sealed class PdfView : Control
         Relayout(() => { }, null);
     }
 
+    /// <summary>Shows one whole page in the window.</summary>
+    public void SetFitPage()
+    {
+        var size = SizeOf(CurrentPage);
+        var page = CurrentPage;
+        SetZoom(Math.Min((Bounds.Width - 2 * Gap) / size.Width, (Bounds.Height - 2 * Gap) / size.Height) / PointToDip);
+        GoToPage(page);
+    }
+
+    /// <summary>Turns every page a quarter clockwise. Only the view changes, not the file.</summary>
+    public void Turn()
+    {
+        var page = CurrentPage;
+        _turns = (_turns + 1) & 3;
+        Layout();
+        _offset = default;
+        GoToPage(page);
+        Refresh();
+    }
+
+    /// <summary>Scrolls so that a spot of a page is comfortably in view. Does nothing when it already is.</summary>
+    public void BringIntoView(int page, PageRect area)
+    {
+        var spot = ToScreen(page, area);
+        var room = new Rect(Bounds.Size).Deflate(new Thickness(20, 40));
+        if (room.Contains(spot)) return;
+        var x = spot.X < room.X || spot.Right > room.Right ? spot.Center.X - Bounds.Width / 2 : 0;
+        ScrollBy(x, spot.Center.Y - Bounds.Height / 3);
+    }
+
+    /// <summary>Goes to a place that is <paramref name="down"/> points below the top of a page.</summary>
+    public void GoTo(int page, double down)
+    {
+        var y = _turns == 0 ? down * PointToDip * _zoom : 0;
+        ScrollTo(new Vector(_offset.X, _tops[Math.Clamp(page, 0, _tops.Length - 1)] + y - Gap));
+    }
+
     public void PageSizesChanged() => Relayout(() => { }, null);
 
     private void Relayout(Action change, Point? anchor)
@@ -178,6 +274,16 @@ internal sealed class PdfView : Control
     protected override void OnSizeChanged(SizeChangedEventArgs e)
     {
         base.OnSizeChanged(e);
+        if (_startPosition is { } start && Bounds is { Width: > 0, Height: > 0 })
+        {
+            _startPosition = null;
+            Layout();
+            var page = (int)start;
+            var into = (start - page) * SizeOf(page).Height * PointToDip * _zoom;
+            _offset = new Vector(0, Math.Clamp(_tops[page] + (into > 1 ? into : -Gap), 0, Math.Max(0, _contentHeight - Bounds.Height)));
+            Refresh();
+            return;
+        }
         Relayout(() => { }, null);
     }
 
@@ -208,7 +314,7 @@ internal sealed class PdfView : Control
     {
         var rect = PageRectOnScreen(page);
         var s = Scaling;
-        var whole = WholePageArea(_document, page, _zoom, s);
+        var whole = WholePageArea(_document, page, _zoom, s, _turns);
         var (width, height) = (whole.Width, whole.Height);
         if ((long)width * height <= WholePagePixels) return whole;
 
@@ -218,14 +324,14 @@ internal sealed class PdfView : Control
         var top = Math.Clamp((int)((-rect.Y - marginY) * s), 0, height - 1);
         var right = Math.Clamp((int)((Bounds.Width - rect.X + marginX) * s), left + 1, width);
         var bottom = Math.Clamp((int)((Bounds.Height - rect.Y + marginY) * s), top + 1, height);
-        return new RenderArea(width, height, left, top, right - left, bottom - top);
+        return new RenderArea(width, height, left, top, right - left, bottom - top, _turns);
     }
 
     /// <summary>True when <paramref name="have"/> has every pixel of the page that is now in the window.</summary>
     private bool Covers(RenderArea have, int page)
     {
         var want = AreaFor(page);
-        if (have.PageWidth != want.PageWidth || have.PageHeight != want.PageHeight) return false;
+        if (have.PageWidth != want.PageWidth || have.PageHeight != want.PageHeight || have.Turns != want.Turns) return false;
         if (have.Width == want.PageWidth && have.Height == want.PageHeight) return true;
         var rect = PageRectOnScreen(page);
         var s = Scaling;
@@ -250,6 +356,7 @@ internal sealed class PdfView : Control
         for (var page = first; page <= last; page++) Request(page, PdfPriority.Visible);
         if (last + 1 < _tops.Length) Request(last + 1, PdfPriority.Neighbor);
         if (first > 0) Request(first - 1, PdfPriority.Neighbor);
+        for (var page = first; page <= last; page++) _ = LoadItems(page);
         Evict(first, last);
     }
 
@@ -258,12 +365,12 @@ internal sealed class PdfView : Control
     {
         if (_early is not { } early) return;
         _early = null;
-        if (early.Area != AreaFor(0) || _drawn.ContainsKey(0)) return;
+        if (early.Area != AreaFor(early.Page) || _drawn.ContainsKey(early.Page)) return;
         var bitmap = NewBitmap(early.Area);
         using (var buffer = bitmap.Lock())
             for (var y = 0; y < early.Area.Height; y++)
                 Marshal.Copy(early.Pixels, y * early.Area.Width * 4, buffer.Address + y * buffer.RowBytes, early.Area.Width * 4);
-        _drawn[0] = new Drawn(bitmap, early.Area, false);
+        _drawn[early.Page] = new Drawn(bitmap, early.Area, false);
     }
 
     private static WriteableBitmap NewBitmap(RenderArea area) =>
@@ -329,7 +436,68 @@ internal sealed class PdfView : Control
     {
         if (_pending.Remove(page, out var pending)) pending.Stop.Cancel();
         if (_drawn.TryGetValue(page, out var d)) _drawn[page] = d with { Stale = true };
+        _items.Remove(page);
+        _itemsVersion++;
         Refresh();
+    }
+
+    /// <summary>Loads what can be clicked on a page, once its picture is there.</summary>
+    private async Task LoadItems(int page)
+    {
+        if (_items.ContainsKey(page) || !_drawn.TryGetValue(page, out var d) || d.Stale || !_loadingItems.Add(page)) return;
+        try
+        {
+            int version;
+            do
+            {
+                version = _itemsVersion;
+                _items[page] = await _document.GetItemsAsync(page);
+            } while (version != _itemsVersion);
+        }
+        catch (Exception e) when (e is OperationCanceledException or InvalidOperationException or IOException)
+        {
+            _items[page] = new PageItems([], []);
+        }
+        finally
+        {
+            _loadingItems.Remove(page);
+        }
+    }
+
+    public void SetHits(IReadOnlyDictionary<int, List<SearchHit>> hits, SearchHit? current)
+    {
+        _hits = hits;
+        _currentHit = current;
+        InvalidateVisual();
+    }
+
+    /// <summary>Draws a frame around an annotation. Null removes it.</summary>
+    public void Choose(PdfAnnotation? annotation)
+    {
+        _chosen = annotation;
+        InvalidateVisual();
+    }
+
+    public void SetSelection(TextRange? range)
+    {
+        _selection = range;
+        InvalidateVisual();
+    }
+
+    /// <summary>Where a part of a page is on this control.</summary>
+    public Rect ToScreen(int page, PageRect r)
+    {
+        var origin = PageRectOnScreen(page).Position;
+        var size = _document.PageSizes[page];
+        var k = PointToDip * _zoom;
+        var (x, y, w, h) = _turns switch
+        {
+            1 => (size.Height - r.Y - r.Height, r.X, r.Height, r.Width),
+            2 => (size.Width - r.X - r.Width, size.Height - r.Y - r.Height, r.Width, r.Height),
+            3 => (r.Y, size.Width - r.X - r.Width, r.Height, r.Width),
+            _ => (r.X, r.Y, r.Width, r.Height),
+        };
+        return new Rect(origin.X + x * k, origin.Y + y * k, w * k, h * k);
     }
 
     public override void Render(DrawingContext context)
@@ -360,13 +528,18 @@ internal sealed class PdfView : Control
                 context.DrawImage(d.Bitmap, new Rect(0, 0, d.Area.Width, d.Area.Height), target);
         }
 
-        if (_selection is { } selection && selection.Page >= first && selection.Page <= last)
+        for (var page = first; page <= last; page++)
         {
-            var origin = PageRectOnScreen(selection.Page).Position;
-            var k = PointToDip * _zoom;
-            foreach (var r in selection.Rects)
-                context.FillRectangle(SelectionBrush, new Rect(origin.X + r.X * k, origin.Y + r.Y * k, r.Width * k, r.Height * k));
+            if (!_hits.TryGetValue(page, out var hits)) continue;
+            foreach (var hit in hits)
+                foreach (var r in hit.Rects)
+                    context.FillRectangle(hit == _currentHit ? CurrentHitBrush : HitBrush, ToScreen(page, r).Inflate(1));
         }
+        if (_selection is { } selection && selection.Page >= first && selection.Page <= last)
+            foreach (var r in selection.Rects)
+                context.FillRectangle(SelectionBrush, ToScreen(selection.Page, r));
+        if (_chosen is { } chosen && chosen.Page >= first && chosen.Page <= last)
+            context.DrawRectangle(null, ChosenPen, ToScreen(chosen.Page, chosen.Bounds).Inflate(3), 3, 3);
 
         _lastFrameBlank = blank;
         if (!blank && !_firstPageShown)
@@ -396,15 +569,35 @@ internal sealed class PdfView : Control
         var page = PageAt(p.Y + _offset.Y);
         var rect = PageRectOnScreen(page);
         var k = PointToDip * _zoom;
-        return (page, new Point((p.X - rect.X) / k, (p.Y - rect.Y) / k));
+        var size = _document.PageSizes[page];
+        var (x, y) = ((p.X - rect.X) / k, (p.Y - rect.Y) / k);
+        return (page, _turns switch
+        {
+            1 => new Point(y, size.Height - x),
+            2 => new Point(size.Width - x, size.Height - y),
+            3 => new Point(size.Width - y, x),
+            _ => new Point(x, y),
+        });
     }
+
+    private static bool Contains(PageRect r, Point p, double slack = 1) =>
+        p.X >= r.X - slack && p.Y >= r.Y - slack && p.X <= r.X + r.Width + slack && p.Y <= r.Y + r.Height + slack;
+
+    private PdfAnnotation? AnnotationAt(int page, Point p) =>
+        _items.GetValueOrDefault(page)?.Annotations.LastOrDefault(a => a.Rects.Any(r => Contains(r, p)));
+
+    private PageLink? LinkAt(int page, Point p) =>
+        _items.GetValueOrDefault(page)?.Links.LastOrDefault(l => Contains(l.Area, p));
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
+        Pressed?.Invoke();
         Focus();
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
-        _dragFrom = ToPage(e.GetPosition(this));
+        _pressedAt = e.GetPosition(this);
+        _dragging = false;
+        _dragFrom = ToPage(_pressedAt);
         _dragTo = null;
         _selection = null;
         e.Pointer.Capture(this);
@@ -414,9 +607,24 @@ internal sealed class PdfView : Control
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
-        if (_dragFrom is null) return;
-        var to = ToPage(e.GetPosition(this));
-        if (to.Page != _dragFrom.Value.Page) return;
+        var at = e.GetPosition(this);
+        if (_dragFrom is null)
+        {
+            if (_placingNote) return;
+            var (page, point) = ToPage(at);
+            Cursor = LinkAt(page, point) is not null || AnnotationAt(page, point) is not null ? Hand : null;
+            return;
+        }
+        if (!_dragging && Point.Distance(at, _pressedAt) < ClickSlack) return;
+        _dragging = true;
+        if (_placingNote) return;
+        var to = ToPage(at);
+        if (to.Page != _dragFrom.Value.Page)
+        {
+            // A selection stays on the page where it began: go to that page's end or beginning.
+            var size = _document.PageSizes[_dragFrom.Value.Page];
+            to = (_dragFrom.Value.Page, to.Page > _dragFrom.Value.Page ? new Point(size.Width, size.Height) : default);
+        }
         _dragTo = to;
         _ = UpdateSelection();
     }
@@ -424,15 +632,31 @@ internal sealed class PdfView : Control
     protected override async void OnPointerReleased(PointerReleasedEventArgs e)
     {
         base.OnPointerReleased(e);
-        if (_dragFrom is not { } from) return;
+        if (_dragFrom is not { } from || e.InitialPressMouseButton != MouseButton.Left) return;
         var to = _dragTo;
         _dragFrom = _dragTo = null;
         e.Pointer.Capture(null);
-        if (to is null) return;
+        if (_placingNote)
+        {
+            NotePlaced?.Invoke(from.Page, from.Point);
+            return;
+        }
+        if (to is null)
+        {
+            if (AnnotationAt(from.Page, from.Point) is { } annotation) AnnotationClicked?.Invoke(annotation);
+            else if (LinkAt(from.Page, from.Point) is { } link) LinkClicked?.Invoke(link);
+            return;
+        }
         var range = await Select(from.Page, from.Point, to.Value.Point);
         _selection = range;
         InvalidateVisual();
         if (range is not null) TextSelected?.Invoke(range);
+    }
+
+    protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
+    {
+        base.OnPointerCaptureLost(e);
+        _dragFrom = _dragTo = null;
     }
 
     /// <summary>Asks for one selection at a time, so that fast mouse moves do not pile up.</summary>
@@ -467,12 +691,6 @@ internal sealed class PdfView : Control
         {
             return null;
         }
-    }
-
-    public void ClearSelection()
-    {
-        _selection = null;
-        InvalidateVisual();
     }
 
     // Measuring
