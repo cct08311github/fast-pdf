@@ -38,3 +38,16 @@ $sorted = $times | Sort-Object
 "Start to first page over $Starts starts: median $($sorted[[int](($Starts - 1) / 2)]) ms, lowest $($sorted[0]), highest $($sorted[-1])" |
     Tee-Object "$Results/startup.txt"
 Get-Content $log -Tail 4
+
+# A second start must hand its file to the running window and end by itself.
+Remove-Item $log
+$first = Start-Process $Program -PassThru -ArgumentList "`"$fixtures\A.pdf`""
+Start-Sleep -Seconds 3
+$second = Start-Process $Program -PassThru -ArgumentList "`"$fixtures\big.pdf`""
+if (-not $second.WaitForExit(5000)) { $second.Kill(); $first.Kill(); throw 'The second start opened its own window.' }
+Start-Sleep -Seconds 1
+$first.CloseMainWindow() | Out-Null
+if (-not $first.WaitForExit(5000)) { $first.Kill() }
+$handed = Select-String 'open to first page.*300 pages' $log
+if (-not $handed) { throw 'The running window did not open the second file.' }
+"Second file: $($handed.Line)" | Tee-Object "$Results/startup.txt" -Append

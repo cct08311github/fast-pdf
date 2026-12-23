@@ -330,7 +330,7 @@ internal sealed class MainWindow : Window
         tab.Header.Selected += () => Show(tab);
         tab.Header.CloseRequested += () => _ = RunSafely(() => CloseTabAsync(tab));
         view.ViewChanged += () => { if (_current == tab) SyncBars(); };
-        view.TextSelected += range => { if (_highlight.IsChecked == true) _ = RunSafely(() => HighlightAsync(tab, range)); };
+        view.TextSelected += range => { if (_highlight.IsChecked == true && document.CanAnnotate) _ = RunSafely(() => HighlightAsync(tab, range)); };
         view.FirstPageShown += () =>
         {
             var ms = fromStart && !_startupLogged ? Timing.SinceProcessStart : clock.Elapsed.TotalMilliseconds;

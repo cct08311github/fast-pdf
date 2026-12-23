@@ -33,6 +33,7 @@ internal static class Dialogs
         foreach (var (label, result, isDefault) in choices)
         {
             var button = new Button { Content = label, IsDefault = isDefault, MinWidth = 80, HorizontalContentAlignment = HorizontalAlignment.Center };
+            if (isDefault) button.Classes.Add("primary");
             button.Click += (_, _) => window.Close(result);
             buttons.Children.Add(button);
         }
