@@ -21,6 +21,7 @@ Copy-Item "$Output/qpdf/$qpdf/bin/qpdf.exe", "$Output/qpdf/$qpdf/bin/*.dll" "$fo
 
 Copy-Item "$root/tools/使用說明.txt" $folder
 Copy-Item "$root/licenses" "$folder/licenses" -Recurse -Force
+Copy-Item "$root/LICENSE" "$folder/LICENSE.txt"
 
 $version = ([xml](Get-Content "$root/Directory.Build.props")).Project.PropertyGroup.Version
 $zip = "$Output/FastPdf-$version-win-x64.zip"

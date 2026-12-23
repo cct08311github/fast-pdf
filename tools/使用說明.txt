@@ -38,4 +38,4 @@ FastPdf 1.0 使用說明
 移除
   先在「⋯」選「取消 PDF 關聯」，再刪除程式資料夾，以及 %LOCALAPPDATA%\FastPdf。
 
-程式使用的開放原始碼元件與授權文字在 licenses 資料夾。
+本程式採用 MIT 授權，見 LICENSE.txt。使用的開放原始碼元件與授權文字在 licenses 資料夾。
