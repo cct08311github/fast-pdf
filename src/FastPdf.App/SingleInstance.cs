@@ -1,0 +1,78 @@
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace FastPdf.App;
+
+/// <summary>Keeps one running copy per user session. Later copies hand over their files and exit.</summary>
+internal sealed partial class SingleInstance : IDisposable
+{
+    private static readonly string Name = $"FastPdf-{Environment.UserName}-{SessionId()}";
+
+    private readonly Mutex _mutex;
+    private readonly CancellationTokenSource _stop = new();
+
+    private SingleInstance(Mutex mutex) => _mutex = mutex;
+
+    private static int SessionId()
+    {
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        return process.SessionId;
+    }
+
+    /// <summary>Null when another copy is running and took the files.</summary>
+    public static SingleInstance? TryBecomeFirst(string[] files)
+    {
+        var mutex = new Mutex(false, Name, out var created);
+        if (created) return new SingleInstance(mutex);
+        try
+        {
+            using var pipe = new NamedPipeClientStream(".", Name, PipeDirection.Out, PipeOptions.CurrentUserOnly);
+            pipe.Connect(3000);
+            if (OperatingSystem.IsWindows()) AllowSetForegroundWindow(-1);
+            pipe.Write(Encoding.UTF8.GetBytes(string.Join('\n', files)));
+            mutex.Dispose();
+            return null;
+        }
+        catch (Exception e) when (e is TimeoutException or IOException or UnauthorizedAccessException)
+        {
+            // The other copy does not answer. Opening a second window is better than doing nothing.
+            return new SingleInstance(mutex);
+        }
+    }
+
+    public void Listen(Action<string[]> open) => _ = Task.Run(async () =>
+    {
+        while (!_stop.IsCancellationRequested)
+        {
+            try
+            {
+                await using var pipe = new NamedPipeServerStream(Name, PipeDirection.In, 4, PipeTransmissionMode.Byte,
+                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+                await pipe.WaitForConnectionAsync(_stop.Token);
+                using var reader = new StreamReader(pipe, Encoding.UTF8);
+                var text = await reader.ReadToEndAsync(_stop.Token);
+                open(text.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // Another copy may hold the name for a moment; try again shortly.
+                await Task.Delay(500);
+            }
+        }
+    });
+
+    public void Dispose()
+    {
+        _stop.Cancel();
+        _mutex.Dispose();
+    }
+
+    [LibraryImport("user32")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool AllowSetForegroundWindow(int processId);
+}

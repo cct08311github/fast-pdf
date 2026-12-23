@@ -1,0 +1,51 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+
+namespace FastPdf.App;
+
+/// <summary>Small windows for messages, questions and passwords.</summary>
+internal static class Dialogs
+{
+    public static Task ShowAsync(Window owner, string title, string text) => Open<bool>(owner, title, text, null, ("確定", true, true));
+
+    public static Task<bool> ConfirmAsync(Window owner, string title, string text, string yes, string no) =>
+        Open(owner, title, text, null, (no, false, true), (yes, true, false));
+
+    /// <summary>Null when the user cancels.</summary>
+    public static async Task<string?> AskPasswordAsync(Window owner, bool wrongBefore)
+    {
+        var box = new TextBox { PasswordChar = '●', Width = 320 };
+        var ok = await Open(owner, "需要密碼", wrongBefore ? "密碼不正確，請再試一次。" : "這份 PDF 有密碼保護，請輸入密碼。",
+            box, ("取消", false, false), ("開啟", true, true));
+        return ok ? box.Text ?? "" : null;
+    }
+
+    private static Task<T> Open<T>(Window owner, string title, string text, Control? extra, params (string Text, T Result, bool IsDefault)[] choices)
+    {
+        var window = new Window
+        {
+            Title = title, SizeToContent = SizeToContent.WidthAndHeight, CanResize = false, ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+        };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
+        foreach (var (label, result, isDefault) in choices)
+        {
+            var button = new Button { Content = label, IsDefault = isDefault, MinWidth = 80, HorizontalContentAlignment = HorizontalAlignment.Center };
+            button.Click += (_, _) => window.Close(result);
+            buttons.Children.Add(button);
+        }
+        var panel = new StackPanel { Margin = new Thickness(20), Spacing = 16 };
+        panel.Children.Add(new SelectableTextBlock { Text = text, TextWrapping = TextWrapping.Wrap, MaxWidth = 460 });
+        if (extra is not null)
+        {
+            panel.Children.Add(extra);
+            window.Opened += (_, _) => extra.Focus();
+        }
+        panel.Children.Add(buttons);
+        window.Content = panel;
+        window.KeyDown += (_, e) => { if (e.Key == Avalonia.Input.Key.Escape) window.Close(); };
+        return window.ShowDialog<T>(owner);
+    }
+}
