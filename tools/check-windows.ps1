@@ -78,16 +78,7 @@ if (-not (Select-String 'start to first page.*300 pages' $log)) { throw 'The las
 'Tabs came back after a restart.' | Tee-Object "$Results/startup.txt" -Append
 
 # Small pictures in the log, for whoever cannot download the results: the window, and the printed page opened again.
-function Show-Picture([string]$Name, [System.Drawing.Image]$Picture) {
-    $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
-    $quality = [System.Drawing.Imaging.EncoderParameters]::new(1)
-    $quality.Param[0] = [System.Drawing.Imaging.EncoderParameter]::new([System.Drawing.Imaging.Encoder]::Quality, 55L)
-    $memory = [System.IO.MemoryStream]::new()
-    $Picture.Save($memory, $codec, $quality)
-    Write-Host "::group::$Name"
-    [Convert]::ToBase64String($memory.ToArray(), 'InsertLineBreaks') -split "`r`n" | ForEach-Object { Write-Host "$Name|$_" }
-    Write-Host '::endgroup::'
-}
+. "$PSScriptRoot/show-picture.ps1"
 Show-Picture 'WINDOW' ([System.Drawing.Image]::FromFile("$Results/screen.png"))
 foreach ($name in 'annotations', 'organize') { Show-Picture $name.ToUpper() ([System.Drawing.Image]::FromFile("$Results/picture-$name.png")) }
 if (Test-Path "$Results/printed.pdf") {

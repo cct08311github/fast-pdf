@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>FastPdfPreview</AssemblyName>
+    <RootNamespace>FastPdf.Preview</RootNamespace>
+    <PublishAot>true</PublishAot>
+    <RuntimeIdentifiers>win-x64;linux-x64</RuntimeIdentifiers>
+    <OptimizationPreference>Speed</OptimizationPreference>
+    <ControlFlowGuard>Guard</ControlFlowGuard>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../FastPdf.Engine/FastPdf.Engine.csproj" />
+    <InternalsVisibleTo Include="FastPdf.Tests" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'win-x64'">
+    <LinkerArg Include="/DEPENDENTLOADFLAG:0x800" />
+  </ItemGroup>
+</Project>

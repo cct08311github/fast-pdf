@@ -82,7 +82,7 @@ internal sealed partial class MainWindow : Window
         var more = MenuButton(Look.Icon(Look.MoreIcon), "更多", "更多功能",
             [
                 ("另存新檔…（Ctrl+Shift+S）", async () => { if (_current is { Document: not null } tab) await SaveAsAsync(tab); }),
-                ("標註上的姓名…", ChangeAuthorAsync), ("設為預設 PDF 程式…", RegisterAsync), ("取消 PDF 關聯", UnregisterAsync),
+                ("標註上的姓名…", ChangeAuthorAsync), ("設為預設 PDF 程式…", RegisterAsync), ("取消 PDF 關聯", UnregisterAsync), ("檔案總管與 Outlook 的預覽…", PreviewPaneAsync),
                 ("捲動測試（10 秒）", ScrollTestAsync), ("時間紀錄", ShowLogAsync), ("關於 FastPdf", AboutAsync),
             ]);
 

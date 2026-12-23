@@ -57,7 +57,7 @@ internal static partial class DefaultApp
     public static void OpenSettings() =>
         Process.Start(new ProcessStartInfo("ms-settings:defaultapps?registeredAppUser=FastPdf") { UseShellExecute = true })?.Dispose();
 
-    private static void TellWindows()
+    public static void TellWindows()
     {
         const int associationsChanged = 0x08000000;
         SHChangeNotify(associationsChanged, 0, 0, 0);

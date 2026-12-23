@@ -145,6 +145,12 @@
           "bblanchon.PDFium.Linux": "[162.0.8230, )",
           "bblanchon.PDFium.Win32": "[162.0.8230, )"
         }
+      },
+      "FastPdfPreview": {
+        "type": "Project",
+        "dependencies": {
+          "FastPdf.Engine": "[1.0.0, )"
+        }
       }
     }
   }
