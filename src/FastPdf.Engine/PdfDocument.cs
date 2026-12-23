@@ -100,7 +100,7 @@ public sealed class PdfDocument
         }
         catch
         {
-            source.Dispose();
+            await source.DisposeAsync().ConfigureAwait(false);
             throw;
         }
     }
@@ -390,12 +390,14 @@ public sealed class PdfDocument
         }
     }
 
-    public Task CloseAsync() => PdfWorker.Shared.RunAsync(PdfPriority.Visible, () =>
+    public async Task CloseAsync()
     {
-        if (_closed) return;
-        Free();
-        _source.Dispose();
-    });
+        await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () =>
+        {
+            if (!_closed) Free();
+        }).ConfigureAwait(false);
+        await _source.DisposeAsync().ConfigureAwait(false);
+    }
 
     private unsafe void Free()
     {
