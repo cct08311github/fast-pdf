@@ -29,6 +29,9 @@ public sealed class PdfDocument
     private const int SizesReadAtOpen = 20;
     private const int FormInfoBytes = 1024;
 
+    /// <summary>A file can claim any page size. This limit keeps every later pixel calculation inside an int.</summary>
+    private const float MaxPagePoints = 200_000;
+
     private readonly ChunkedFileSource _source;
     private readonly HashSet<int> _editedPages = [];
     private readonly string? _password;
@@ -175,8 +178,10 @@ public sealed class PdfDocument
         var changed = false;
         for (var i = from; i < to; i++)
         {
-            var ok = Native.FPDF_GetPageSizeByIndexF(_doc, i, out var size) != 0 && size.Width > 0 && size.Height > 0;
-            PageSizes[i] = ok ? new PageSize(size.Width, size.Height) : new PageSize(595, 842);
+            var ok = Native.FPDF_GetPageSizeByIndexF(_doc, i, out var size) != 0;
+            PageSizes[i] = ok && float.IsFinite(size.Width) && float.IsFinite(size.Height) && size is { Width: > 0, Height: > 0 }
+                ? new PageSize(Math.Clamp(size.Width, 1, MaxPagePoints), Math.Clamp(size.Height, 1, MaxPagePoints))
+                : new PageSize(595, 842);
             changed |= PageSizes[i] != PageSizes[0];
         }
         return changed;
@@ -194,6 +199,8 @@ public sealed class PdfDocument
     {
         WithPage(pageIndex, page =>
         {
+            if (area.Width <= 0 || area.Height <= 0 || stride < (long)area.Width * 4)
+                throw new ArgumentOutOfRangeException(nameof(area));
             var bitmap = Native.FPDFBitmap_CreateEx(area.Width, area.Height, Native.BitmapBgrx, (void*)pixels, stride);
             if (bitmap == 0) throw new InvalidOperationException("PDFium could not create the bitmap.");
             var pauseHandle = GCHandle.Alloc(new PauseState(priority, ct));
@@ -471,7 +478,9 @@ public sealed class PdfDocument
     private static unsafe int ReadBlock(void* param, CULong position, byte* buffer, CULong size)
     {
         var source = (ChunkedFileSource)GCHandle.FromIntPtr((nint)param).Target!;
-        return source.Read((long)position.Value, new Span<byte>(buffer, checked((int)size.Value))) ? 1 : 0;
+        if (size.Value > int.MaxValue) return 0;
+        try { return source.Read((long)position.Value, new Span<byte>(buffer, (int)size.Value)) ? 1 : 0; }
+        catch (Exception) { return 0; }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

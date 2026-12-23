@@ -6,6 +6,7 @@ namespace FastPdf.App;
 /// <summary>Writes start-up, open and scroll times to a text file. File names are never written.</summary>
 internal static class Timing
 {
+    private static readonly System.Collections.Concurrent.ConcurrentQueue<string> Stages = new();
     private static readonly object Gate = new();
     private static double _beforeMain;
     private static long _mainAt;
@@ -18,10 +19,21 @@ internal static class Timing
         _mainAt = Stopwatch.GetTimestamp();
         using var process = Process.GetCurrentProcess();
         _beforeMain = Math.Max(0, (DateTime.Now - process.StartTime).TotalMilliseconds);
+        Stage("main");
     }
 
     /// <summary>Milliseconds since Windows created this process.</summary>
     public static double SinceProcessStart => _beforeMain + Stopwatch.GetElapsedTime(_mainAt).TotalMilliseconds;
+
+    /// <summary>Notes how far start-up has come. The notes are written with the first page's time.</summary>
+    public static void Stage(string name) => Stages.Enqueue(string.Create(CultureInfo.InvariantCulture, $"{name} {SinceProcessStart:F0}"));
+
+    public static string TakeStages()
+    {
+        var text = string.Join(", ", Stages);
+        Stages.Clear();
+        return text;
+    }
 
     public static void Log(string text)
     {

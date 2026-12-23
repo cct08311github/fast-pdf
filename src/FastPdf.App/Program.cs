@@ -12,6 +12,8 @@ internal sealed record StartOptions(string[] Files, string? SelfTestFolder)
 {
     /// <summary>The first file starts loading before the window exists, to save time.</summary>
     public Task<PdfDocument>? FirstDocument { get; init; }
+    public Task<EarlyPage?>? FirstPage { get; init; }
+    public ViewSettings? Settings { get; init; }
 
     public static StartOptions Parse(string[] args)
     {
@@ -27,15 +29,17 @@ internal static class Program
     public static int Main(string[] args)
     {
         Timing.MarkStart();
+        var refused = OperatingSystem.IsWindows() ? ProcessHardening.Apply() : [];
         var options = StartOptions.Parse(args);
         using var instance = options.SelfTestFolder is null ? SingleInstance.TryBecomeFirst(options.Files) : null;
         if (instance is null && options.SelfTestFolder is null) return 0;
 
+        if (refused.Count > 0) Timing.Log($"protections refused by Windows: {string.Join(", ", refused)}");
+        options = options with { Settings = ViewSettings.Load() };
         if (options.Files.Length > 0)
         {
-            var first = PdfDocument.OpenAsync(options.Files[0]);
-            _ = first.ContinueWith(t => t.Exception, TaskContinuationOptions.OnlyOnFaulted);
-            options = options with { FirstDocument = first };
+            var (document, page) = EarlyPage.Start(options.Files[0], options.Settings);
+            options = options with { FirstDocument = document, FirstPage = page };
         }
         return AppBuilder.Configure(() => new FastPdfApp(options, instance))
             .UsePlatformDetect()
@@ -48,7 +52,10 @@ internal sealed class FastPdfApp(StartOptions options, SingleInstance? instance)
     public override void Initialize()
     {
         RequestedThemeVariant = ThemeVariant.Light;
+        Timing.Stage("platform");
         Styles.Add(new FluentTheme());
+        Styles.AddRange(Look.Styles());
+        Timing.Stage("theme");
     }
 
     public override void OnFrameworkInitializationCompleted()
@@ -58,6 +65,7 @@ internal sealed class FastPdfApp(StartOptions options, SingleInstance? instance)
             var window = new MainWindow(options);
             instance?.Listen(window.OpenFromOtherInstance);
             desktop.MainWindow = window;
+            Timing.Stage("window built");
         }
         base.OnFrameworkInitializationCompleted();
     }

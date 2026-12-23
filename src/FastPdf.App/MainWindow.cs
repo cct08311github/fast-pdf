@@ -13,23 +13,29 @@ namespace FastPdf.App;
 
 internal sealed class MainWindow : Window
 {
-    private sealed record Tab(PdfDocument Document, PdfView View, TabStripItem Header, TextBlock Title);
+    private sealed record Tab(PdfDocument Document, PdfView View, TabHeader Header);
 
     private readonly StartOptions _options;
     private readonly List<Tab> _tabs = [];
     private readonly HashSet<string> _opening = new(StringComparer.OrdinalIgnoreCase);
-    private readonly TabStrip _strip = new() { MinHeight = 32 };
+    private readonly StackPanel _strip = new() { Orientation = Orientation.Horizontal, Spacing = 2 };
+    private readonly ScrollViewer _stripScroll;
     private readonly Decorator _host = new();
     private readonly ScrollBar _vertical = new() { Orientation = Orientation.Vertical, AllowAutoHide = false };
     private readonly ScrollBar _horizontal = new() { Orientation = Orientation.Horizontal, AllowAutoHide = false };
-    private readonly TextBlock _pageLabel = Label(), _zoomLabel = Label(), _status = Label();
-    private readonly ToggleButton _highlight = new() { Content = "螢光筆" };
-    private readonly Button _print, _save, _cancelPrint;
-    private readonly TextBlock _hint = new()
+    private readonly List<TextBlock> _labels = [];
+    private readonly TextBlock _pageCount = Look.Label(), _zoomLabel = Look.Label(), _status = Look.Label();
+    private readonly TextBox _page = new()
     {
-        Text = "把 PDF 拖到這裡，或按「開啟」", Foreground = Brushes.Gray, FontSize = 18,
-        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+        Width = 52, MinHeight = 28, Padding = new Thickness(6, 3), HorizontalContentAlignment = HorizontalAlignment.Right,
+        VerticalAlignment = VerticalAlignment.Center,
     };
+    private readonly ToggleButton _highlight = new() { Classes = { "bar" } };
+    private readonly Button _print, _save, _cancelPrint;
+    private readonly StackPanel _viewTools;
+    private readonly Border _notice;
+    private readonly Control _empty;
+    private readonly DispatcherTimer _noticeTimer = new() { Interval = TimeSpan.FromSeconds(4) };
     private Tab? _current;
     private bool _syncing;
     private bool _closeConfirmed;
@@ -40,43 +46,90 @@ internal sealed class MainWindow : Window
     {
         _options = options;
         Title = "FastPdf 試作版";
-        Width = 1100;
-        Height = 850;
+        Width = options.Settings?.WindowWidth ?? 1100;
+        Height = options.Settings?.WindowHeight ?? 850;
+        if (options.Settings?.Maximized == true) WindowState = WindowState.Maximized;
         MinWidth = 480;
         MinHeight = 320;
 
-        _print = Button("列印", PrintAsync);
-        _save = Button("另存新檔", SaveCopyAsync);
-        _cancelPrint = Button("取消列印", () => { _printing?.Cancel(); return Task.CompletedTask; });
+        _print = BarButton("列印", Look.PrintIcon, "列印（Ctrl+P）", PrintAsync);
+        _save = BarButton("另存新檔", Look.SaveIcon, "另存新檔（Ctrl+S）", SaveCopyAsync);
+        _highlight.Content = Face("螢光筆", Look.MarkerIcon);
+        Describe(_highlight, "螢光筆", "開啟後，用滑鼠拖過文字就會標記");
+        _cancelPrint = BarButton("取消列印", null, "停止送出其餘頁面", () => { _printing?.Cancel(); return Task.CompletedTask; });
         _cancelPrint.IsVisible = false;
-        var bar = new WrapPanel { Margin = new Thickness(6, 4) };
-        foreach (var control in new Control[]
-                 {
-                     Button("開啟", PickFilesAsync), _save, _print, _cancelPrint, _highlight,
-                     Button("－", () => ZoomBy(1 / 1.25)), _zoomLabel, Button("＋", () => ZoomBy(1.25)),
-                     Button("符合寬度", () => { _current?.View.SetFitWidth(); return Task.CompletedTask; }),
-                     _pageLabel, Button("捲動測試", ScrollTestAsync), Button("時間紀錄", ShowLogAsync), _status,
-                 })
-        {
-            control.Margin = new Thickness(2);
-            control.VerticalAlignment = VerticalAlignment.Center;
-            bar.Children.Add(control);
-        }
 
-        var body = new Grid { RowDefinitions = new("*,Auto"), ColumnDefinitions = new("*,Auto") };
+        Describe(_page, "頁碼", "輸入頁碼後按 Enter 跳頁");
+        _page.KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Enter) return;
+            if (int.TryParse(_page.Text, out var number)) _current?.View.GoToPage(number - 1);
+            _current?.View.Focus();
+            SyncBars();
+            e.Handled = true;
+        };
+        _page.LostFocus += (_, _) => SyncBars();
+        _zoomLabel.MinWidth = 40;
+        _zoomLabel.TextAlignment = TextAlignment.Center;
+        _viewTools = Row(_page, _pageCount, Space(),
+            BarButton(null, Look.MinusIcon, "縮小（Ctrl+-）", () => ZoomBy(1 / 1.25)), _zoomLabel,
+            BarButton(null, Look.PlusIcon, "放大（Ctrl++）", () => ZoomBy(1.25)),
+            BarButton(null, Look.FitIcon, "符合寬度（Ctrl+0）", () => { _current?.View.SetFitWidth(); return Task.CompletedTask; }));
+
+        var more = new Button { Classes = { "bar" }, Content = Look.Icon(Look.MoreIcon) };
+        Describe(more, "更多", "測試與時間紀錄");
+        more.Flyout = new MenuFlyout
+        {
+            Placement = PlacementMode.BottomEdgeAlignedRight,
+            Items = { MenuEntry("捲動測試（10 秒）", ScrollTestAsync), MenuEntry("時間紀錄", ShowLogAsync) },
+        };
+
+        // The left and right groups share the leftover width equally, which keeps the page tools in the middle.
+        var bar = new Grid { ColumnDefinitions = new("*,Auto,*"), Background = Look.Bar, Height = 44 };
+        var left = Row(BarButton("開啟", Look.OpenIcon, "開啟 PDF（Ctrl+O）", PickFilesAsync), _save, _print);
+        var right = Row(_highlight, more);
+        left.Margin = right.Margin = new Thickness(6, 0);
+        right.HorizontalAlignment = HorizontalAlignment.Right;
+        Grid.SetColumn(_viewTools, 1);
+        Grid.SetColumn(right, 2);
+        bar.Children.AddRange([left, _viewTools, right]);
+
+        _stripScroll = new ScrollViewer
+        {
+            Content = _strip, HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(6, 5, 6, 0),
+        };
+        _stripScroll.PointerWheelChanged += (_, e) =>
+        {
+            _stripScroll.Offset += new Vector(-e.Delta.Y * 80, 0);
+            e.Handled = true;
+        };
+
+        _notice = new Border
+        {
+            Background = Look.Bar, BorderBrush = Look.PageEdge, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(14, 4), MinHeight = 38, Margin = new Thickness(0, 0, 0, 18), IsVisible = false,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom,
+            Child = Row(_status, _cancelPrint),
+        };
+        _noticeTimer.Tick += (_, _) => { _noticeTimer.Stop(); _notice.IsVisible = _printing is not null; };
+        _empty = EmptyScreen();
+
+        var body = new Grid { RowDefinitions = new("*,Auto"), ColumnDefinitions = new("*,Auto"), Background = Look.Desk };
         Grid.SetColumn(_vertical, 1);
         Grid.SetRow(_horizontal, 1);
-        body.Children.AddRange([_hint, _host, _vertical, _horizontal]);
+        body.Children.AddRange([_empty, _host, _vertical, _horizontal, _notice]);
 
         var root = new DockPanel();
+        var tabs = new Border { Background = Look.Chrome, Child = _stripScroll, MinHeight = 39 };
+        DockPanel.SetDock(tabs, Dock.Top);
         DockPanel.SetDock(bar, Dock.Top);
-        DockPanel.SetDock(_strip, Dock.Top);
-        root.Children.AddRange([_strip, bar, body]);
+        root.Children.AddRange([tabs, bar, body]);
         Content = root;
 
-        _strip.SelectionChanged += (_, _) => Show(_tabs.Find(t => ReferenceEquals(t.Header, _strip.SelectedItem)));
         _vertical.ValueChanged += (_, _) => ScrollFromBars();
         _horizontal.ValueChanged += (_, _) => ScrollFromBars();
+        SizeChanged += (_, e) => { foreach (var label in _labels) label.IsVisible = e.NewSize.Width >= 780; };
         DragDrop.SetAllowDrop(this, true);
         AddHandler(DragDrop.DropEvent, (_, e) => OpenFiles(PathsOf(e.DataTransfer.TryGetFiles())));
         AddHandler(KeyDownEvent, OnShortcut, Avalonia.Interactivity.RoutingStrategies.Tunnel);
@@ -84,7 +137,9 @@ internal sealed class MainWindow : Window
 
         Opened += (_, _) =>
         {
-            Timing.Log($"window shown {Timing.SinceProcessStart:F0} ms after start");
+            Timing.Stage("window open");
+            Dispatcher.UIThread.Post(() => Icon = new WindowIcon(Avalonia.Platform.AssetLoader.Open(new Uri("avares://FastPdf/Assets/fastpdf.ico"))),
+                DispatcherPriority.Background);
             if (_options.SelfTestFolder is { } folder) _ = SelfTest.RunAsync(this, folder, _options.Files);
         };
         if (options.FirstDocument is { } first)
@@ -94,17 +149,76 @@ internal sealed class MainWindow : Window
         }
     }
 
-    public PdfView? CurrentView => _current?.View;
-    public PdfDocument? CurrentDocument => _current?.Document;
+    // Building blocks of the window
 
-    private static TextBlock Label() => new() { Padding = new Thickness(6, 0) };
-
-    private Button Button(string text, Func<Task> action)
+    private static StackPanel Row(params Control[] children)
     {
-        var button = new Button { Content = text };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        row.Children.AddRange(children);
+        return row;
+    }
+
+    private static Control Space() => new Border { Width = 14 };
+
+    private static void Describe(Control control, string name, string tip)
+    {
+        Avalonia.Automation.AutomationProperties.SetName(control, name);
+        ToolTip.SetTip(control, tip);
+    }
+
+    private Control Face(string? text, string icon)
+    {
+        if (text is null) return Look.Face(icon, null);
+        var label = Look.Label(text);
+        _labels.Add(label);
+        return Look.Face(icon, label);
+    }
+
+    private Button BarButton(string? text, string? icon, string tip, Func<Task> action)
+    {
+        var button = new Button { Classes = { "bar" }, Content = icon is null ? text : Face(text, icon) };
+        Describe(button, text ?? tip, tip);
         button.Click += (_, _) => _ = RunSafely(action);
         return button;
     }
+
+    private MenuItem MenuEntry(string text, Func<Task> action)
+    {
+        var item = new MenuItem { Header = text };
+        item.Click += (_, _) => _ = RunSafely(action);
+        return item;
+    }
+
+    private Control EmptyScreen()
+    {
+        var open = new Button
+        {
+            Classes = { "primary" }, Content = "開啟 PDF", FontSize = 16, Padding = new Thickness(26, 10),
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        open.Click += (_, _) => _ = RunSafely(PickFilesAsync);
+        return new StackPanel
+        {
+            Spacing = 14, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                open,
+                new TextBlock { Text = "也可以把檔案直接拖進這個視窗", Foreground = Look.QuietInk, HorizontalAlignment = HorizontalAlignment.Center },
+            },
+        };
+    }
+
+    /// <summary>Shows a short message over the page. It goes away by itself unless something is printing.</summary>
+    private void Notify(string text)
+    {
+        _status.Text = text;
+        _notice.IsVisible = true;
+        _noticeTimer.Stop();
+        _noticeTimer.Start();
+    }
+
+    public PdfView? CurrentView => _current?.View;
+    public PdfDocument? CurrentDocument => _current?.Document;
 
     /// <summary>Shows any error to the user, so that a failed action never ends the program or stays silent.</summary>
     private async Task RunSafely(Func<Task> action)
@@ -150,7 +264,7 @@ internal sealed class MainWindow : Window
     {
         if (_tabs.Find(t => string.Equals(t.Document.FilePath, path, StringComparison.OrdinalIgnoreCase)) is { } open)
         {
-            _strip.SelectedItem = open.Header;
+            Show(open);
             return;
         }
         if (!_opening.Add(path)) return;
@@ -175,12 +289,16 @@ internal sealed class MainWindow : Window
                     clock.Restart();
                 }
             }
-            AddTab(document, clock, fromStart && password is null);
+            if (fromStart) Timing.Stage("document open");
+            // The first page is nearly ready by now. A page that takes long must not hold back the window.
+            if (fromStart && _options.FirstPage is { } drawing) await Task.WhenAny(drawing, Task.Delay(300));
+            var early = _options.FirstPage is { IsCompletedSuccessfully: true, Result: { } page } && page.Document == document ? page : null;
+            AddTab(document, early, clock, fromStart && password is null);
         }
         catch (PdfOpenException e)
         {
             if (!IsVisible) await WaitUntilShown();
-            await Dialogs.ShowAsync(this, "無法開啟", $"{Path.GetFileName(path)}\n\n{Explain(e)}");
+            await Dialogs.ShowAsync(this, "無法開啟", $"{SafeText.FileName(path)}\n\n{Explain(e)}");
         }
         finally
         {
@@ -204,24 +322,13 @@ internal sealed class MainWindow : Window
         _ => "原因不明。",
     };
 
-    private void AddTab(PdfDocument document, Stopwatch clock, bool fromStart)
+    private void AddTab(PdfDocument document, EarlyPage? early, Stopwatch clock, bool fromStart)
     {
-        var view = new PdfView(document);
-        var title = new TextBlock { MaxWidth = 220, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
-        var close = new Button { Content = "✕", Padding = new Thickness(5, 1), Background = Brushes.Transparent, FontSize = 11 };
-        var header = new TabStripItem
-        {
-            FontSize = 13, MinHeight = 32, Padding = new Thickness(10, 2),
-            Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { title, close } },
-        };
-        ToolTip.SetTip(header, document.FilePath);
-        var tab = new Tab(document, view, header, title);
+        var view = new PdfView(document, early);
+        var tab = new Tab(document, view, new TabHeader(document.FilePath));
         UpdateTitle(tab);
-        close.Click += (_, _) => _ = RunSafely(() => CloseTabAsync(tab));
-        header.PointerPressed += (_, e) =>
-        {
-            if (e.GetCurrentPoint(header).Properties.IsMiddleButtonPressed) _ = RunSafely(() => CloseTabAsync(tab));
-        };
+        tab.Header.Selected += () => Show(tab);
+        tab.Header.CloseRequested += () => _ = RunSafely(() => CloseTabAsync(tab));
         view.ViewChanged += () => { if (_current == tab) SyncBars(); };
         view.TextSelected += range => { if (_highlight.IsChecked == true) _ = RunSafely(() => HighlightAsync(tab, range)); };
         view.FirstPageShown += () =>
@@ -231,12 +338,12 @@ internal sealed class MainWindow : Window
             if (fromStart) _startupLogged = true;
             LastFirstPageMs = ms;
             Timing.Log($"{what} {ms:F0} ms ({document.PageCount} pages, {document.Source.Length / 1048576.0:F1} MB)");
-            _status.Text = $"首頁 {ms / 1000:F2} 秒";
+            if (Timing.TakeStages() is { Length: > 0 } stages) Timing.Log($"start-up stages (ms): {stages}");
         };
         LastFirstPageMs = null;
         _tabs.Add(tab);
-        _strip.Items.Add(header);
-        _strip.SelectedItem = header;
+        _strip.Children.Add(tab.Header);
+        Show(tab);
         _ = LoadSizes(tab);
     }
 
@@ -256,31 +363,33 @@ internal sealed class MainWindow : Window
     }
 
     private static void UpdateTitle(Tab tab) =>
-        tab.Title.Text = (tab.Document.IsModified ? "● " : "") + Path.GetFileName(tab.Document.FilePath);
+        tab.Header.Text = (tab.Document.IsModified ? "● " : "") + SafeText.FileName(tab.Document.FilePath);
 
     private void Show(Tab? tab)
     {
         _current = tab;
         _host.Child = tab?.View;
-        _hint.IsVisible = tab is null;
+        _empty.IsVisible = tab is null;
+        _viewTools.IsVisible = tab is not null;
+        foreach (var t in _tabs) t.Header.IsSelected = t == tab;
         _vertical.IsVisible = _horizontal.IsVisible = tab is not null;
         _save.IsEnabled = tab is not null;
         _print.IsEnabled = tab is not null && tab.Document.CanPrint && OperatingSystem.IsWindows() && _printing is null;
         _highlight.IsEnabled = tab is not null && tab.Document.CanAnnotate;
         SyncBars();
+        tab?.Header.BringIntoView();
         tab?.View.Focus();
     }
 
     private async Task CloseTabAsync(Tab tab)
     {
         if (!_tabs.Contains(tab)) return;
-        if (tab.Document.IsModified && !await ConfirmDiscardAsync(Path.GetFileName(tab.Document.FilePath))) return;
+        if (tab.Document.IsModified && !await ConfirmDiscardAsync(SafeText.FileName(tab.Document.FilePath))) return;
         var index = _tabs.IndexOf(tab);
         if (index < 0) return;
         _tabs.RemoveAt(index);
-        _strip.Items.RemoveAt(index);
-        if (_current == tab) _strip.SelectedItem = _tabs.Count > 0 ? _tabs[Math.Min(index, _tabs.Count - 1)].Header : null;
-        if (_tabs.Count == 0) Show(null);
+        _strip.Children.RemoveAt(index);
+        if (_current == tab) Show(_tabs.Count > 0 ? _tabs[Math.Min(index, _tabs.Count - 1)] : null);
         await tab.Document.CloseAsync();
     }
 
@@ -290,8 +399,9 @@ internal sealed class MainWindow : Window
     protected override void OnClosing(WindowClosingEventArgs e)
     {
         base.OnClosing(e);
+        SaveSettings();
         if (_closeConfirmed || _options.SelfTestFolder is not null) return;
-        var unsaved = _tabs.Where(t => t.Document.IsModified).Select(t => Path.GetFileName(t.Document.FilePath)).ToArray();
+        var unsaved = _tabs.Where(t => t.Document.IsModified).Select(t => SafeText.FileName(t.Document.FilePath)).ToArray();
         if (unsaved.Length == 0 && _printing is null) return;
         e.Cancel = true;
         _ = RunSafely(async () =>
@@ -307,13 +417,20 @@ internal sealed class MainWindow : Window
         });
     }
 
+    private void SaveSettings()
+    {
+        var maximized = WindowState == WindowState.Maximized;
+        if (_current is not { View.Bounds.Width: > 100 } tab || WindowState == WindowState.Minimized) return;
+        var size = maximized && _options.Settings is { } old ? new Size(old.WindowWidth, old.WindowHeight) : ClientSize;
+        new ViewSettings(size.Width, size.Height, maximized, tab.View.Bounds.Width, RenderScaling).Save();
+    }
+
     // Scroll bars, zoom and keyboard
 
     private void SyncBars()
     {
         if (_current is not { View: var view } tab)
         {
-            _pageLabel.Text = _zoomLabel.Text = "";
             return;
         }
         _syncing = true;
@@ -327,7 +444,8 @@ internal sealed class MainWindow : Window
         // The bar keeps its place when it is not needed, so that "fit width" cannot switch back and forth.
         _horizontal.IsEnabled = _horizontal.Maximum > 0.5;
         _syncing = false;
-        _pageLabel.Text = $"第 {view.CurrentPage + 1} / {tab.Document.PageCount} 頁";
+        if (!_page.IsFocused) _page.Text = $"{view.CurrentPage + 1}";
+        _pageCount.Text = $" / {tab.Document.PageCount} 頁";
         _zoomLabel.Text = $"{view.Zoom * 100:F0}%";
     }
 
@@ -345,6 +463,8 @@ internal sealed class MainWindow : Window
     private void OnShortcut(object? sender, KeyEventArgs e)
     {
         var view = _current?.View;
+        var typing = _page.IsFocused && e.KeyModifiers == KeyModifiers.None;
+        if (typing) return;
         var page = Math.Max(100, (view?.Bounds.Height ?? 0) - 60);
         Action? action = (e.KeyModifiers, e.Key) switch
         {
@@ -373,7 +493,7 @@ internal sealed class MainWindow : Window
     }
 
     private void MoveTab(int step) =>
-        _strip.SelectedIndex = (_strip.SelectedIndex + step + _tabs.Count) % _tabs.Count;
+        Show(_tabs[(_tabs.IndexOf(_current!) + step + _tabs.Count) % _tabs.Count]);
 
     // Highlight, save, print and measure
 
@@ -404,7 +524,7 @@ internal sealed class MainWindow : Window
                 "另存的新檔案，簽章會失效。原檔不受影響。", "仍要另存", "返回")) return;
         await tab.Document.SaveCopyAsync(path);
         UpdateTitle(tab);
-        _status.Text = "已另存並檢查完成";
+        Notify("已另存新檔，內容檢查無誤");
     }
 
     private async Task PrintAsync()
@@ -423,19 +543,19 @@ internal sealed class MainWindow : Window
         var clock = Stopwatch.StartNew();
         _cancelPrint.IsVisible = true;
         _print.IsEnabled = false;
-        _status.Text = $"列印中 0 / {total}";
+        Notify($"列印中 0 / {total}");
         try
         {
-            var progress = new Progress<int>(n => { if (_printing is not null) _status.Text = $"列印中 {n} / {total}"; });
+            var progress = new Progress<int>(n => { if (_printing is not null) Notify($"列印中 {n} / {total}"); });
             await Task.Run(() => Printing.PrintAsync(document, target, outputFile, progress, stop.Token));
             Timing.Log($"print {total} pages {clock.ElapsedMilliseconds} ms");
             _printing = null;
-            _status.Text = $"已送出列印（{total} 頁）";
+            Notify($"已送出列印（{total} 頁）");
         }
         catch
         {
             _printing = null;
-            _status.Text = "列印未完成";
+            Notify("列印未完成");
             throw;
         }
         finally
@@ -448,9 +568,8 @@ internal sealed class MainWindow : Window
     private async Task ScrollTestAsync()
     {
         if (_current is not { } tab) return;
-        _status.Text = "捲動測試中，請勿操作";
+        Notify("捲動測試中，請先不要操作");
         var r = await MeasureScrollAsync(tab.View, 10);
-        _status.Text = "";
         await Dialogs.ShowAsync(this, "捲動測試結果",
             $"最長停頓：{r.LongestGapMs:F0} 毫秒（目標 100 以下）\n超過 100 毫秒的次數：{r.GapsOver100Ms}\n" +
             $"每秒畫面數：{r.Frames / r.Seconds:F0}\n頁面還沒畫好的比例：{r.BlankPercent:F1}%");

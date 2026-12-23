@@ -9,6 +9,8 @@ internal sealed partial class SingleInstance : IDisposable
 {
     private static readonly string Name = $"FastPdf-{Environment.UserName}-{SessionId()}";
 
+    private const int MaxMessageBytes = 64 * 1024;
+
     private readonly Mutex _mutex;
     private readonly CancellationTokenSource _stop = new();
 
@@ -50,13 +52,15 @@ internal sealed partial class SingleInstance : IDisposable
                 await using var pipe = new NamedPipeServerStream(Name, PipeDirection.In, 4, PipeTransmissionMode.Byte,
                     PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
                 await pipe.WaitForConnectionAsync(_stop.Token);
-                using var reader = new StreamReader(pipe, Encoding.UTF8);
-                var text = await reader.ReadToEndAsync(_stop.Token);
-                open(text.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+                limit.CancelAfter(TimeSpan.FromSeconds(5));
+                var buffer = new byte[MaxMessageBytes];
+                var length = await pipe.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false, limit.Token);
+                open(Encoding.UTF8.GetString(buffer, 0, length).Split('\n', StringSplitOptions.RemoveEmptyEntries));
             }
             catch (OperationCanceledException)
             {
-                return;
+                // Either the program is closing, or the sender stopped half way.
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {

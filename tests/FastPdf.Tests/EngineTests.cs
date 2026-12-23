@@ -180,4 +180,49 @@ public sealed class EngineTests : IDisposable
         await doc.CloseAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Render(doc, 0));
     }
+
+    [Fact]
+    public async Task Threads_reading_the_same_block_never_fail()
+    {
+        var path = Fixture("A.pdf");
+        var expected = File.ReadAllBytes(path);
+        for (var round = 0; round < 1500; round++)
+        {
+            using var source = new ChunkedFileSource(path);
+            var reads = Enumerable.Range(0, 3).Select(_ => Task.Run(() =>
+            {
+                var bytes = new byte[expected.Length];
+                return source.Read(0, bytes) && bytes.AsSpan().SequenceEqual(expected);
+            })).ToArray();
+            Assert.All(await Task.WhenAll(reads), Assert.True);
+        }
+    }
+
+    [Fact]
+    public async Task Damaged_files_give_an_error_and_never_crash()
+    {
+        var random = new Random(20261223);
+        foreach (var name in new[] { "A.pdf", "B.pdf", "S_signed.pdf", "E_enc.pdf" })
+            for (var i = 0; i < 60; i++)
+            {
+                var bytes = File.ReadAllBytes(Fixture(name));
+                for (var k = 0; k < 20; k++)
+                {
+                    var at = random.Next(bytes.Length);
+                    bytes[at] = bytes[at] is >= (byte)'0' and <= (byte)'9' ? (byte)'9' : (byte)random.Next(256);
+                }
+                var path = Path.Combine(_dir, "damaged.pdf");
+                File.WriteAllBytes(path, i % 5 == 0 ? bytes[..random.Next(1, bytes.Length)] : bytes);
+                try
+                {
+                    var doc = await PdfDocument.OpenAsync(path);
+                    try { await Render(doc, 0, new RenderArea(595, 842, 0, 0, 595, 842)); }
+                    finally { await doc.CloseAsync(); }
+                }
+                catch (Exception e) when (e is PdfOpenException or InvalidOperationException)
+                {
+                    // A clear error is the right answer to a damaged file.
+                }
+            }
+    }
 }

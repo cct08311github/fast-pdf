@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -20,11 +21,11 @@ internal sealed class PdfView : Control
     public const double MinZoom = 0.25, MaxZoom = 4;
     private const double PointToDip = 96.0 / 72;
     private const double Gap = 10;
-    private const long WholePagePixels = 16_000_000;
+    public const long WholePagePixels = 16_000_000;
     private const long CacheBytes = 300L << 20;
 
-    private static readonly IBrush Background = new ImmutableSolidColorBrush(Color.FromRgb(0x80, 0x84, 0x88));
-    private static readonly IBrush SelectionBrush = new ImmutableSolidColorBrush(Color.FromArgb(0x60, 0x33, 0x99, 0xFF));
+    private static readonly IBrush Background = Look.Desk;
+    private static readonly IBrush SelectionBrush = new ImmutableSolidColorBrush(Color.FromArgb(0x55, 0x2B, 0x6C, 0xB0));
 
     private sealed record Drawn(WriteableBitmap Bitmap, RenderArea Area, bool Stale);
     private sealed record Pending(RenderArea Area, CancellationTokenSource Stop);
@@ -39,6 +40,7 @@ internal sealed class PdfView : Control
     private bool _fitWidth = true;
     private Vector _offset;
     private bool _attached;
+    private EarlyPage? _early;
     private bool _firstPageShown;
     private bool _lastFrameBlank;
 
@@ -56,9 +58,10 @@ internal sealed class PdfView : Control
     /// <summary>The user finished selecting text with the mouse.</summary>
     public event Action<TextRange>? TextSelected;
 
-    public PdfView(PdfDocument document)
+    public PdfView(PdfDocument document, EarlyPage? early = null)
     {
         _document = document;
+        _early = early;
         Focusable = true;
         ClipToBounds = true;
         Layout();
@@ -74,12 +77,23 @@ internal sealed class PdfView : Control
 
     // Layout and scrolling
 
+    public static double FitWidthZoom(PdfDocument document, double viewWidth) =>
+        Math.Clamp((viewWidth - 2 * Gap) / (document.PageSizes.Max(s => s.Width) * PointToDip), MinZoom, MaxZoom);
+
+    public static RenderArea WholePageArea(PdfDocument document, int page, double zoom, double scaling)
+    {
+        var size = document.PageSizes[page];
+        var width = Math.Max(1, (int)Math.Round(size.Width * PointToDip * zoom * scaling));
+        var height = Math.Max(1, (int)Math.Round(size.Height * PointToDip * zoom * scaling));
+        return new RenderArea(width, height, 0, 0, width, height);
+    }
+
     private void Layout()
     {
         var sizes = _document.PageSizes;
         var widest = sizes.Max(s => s.Width) * PointToDip;
         if (_fitWidth && Bounds.Width > 2 * Gap)
-            _zoom = Math.Clamp((Bounds.Width - 2 * Gap) / widest, MinZoom, MaxZoom);
+            _zoom = FitWidthZoom(_document, Bounds.Width);
         _tops = new double[sizes.Length];
         var y = Gap;
         for (var i = 0; i < sizes.Length; i++)
@@ -194,9 +208,9 @@ internal sealed class PdfView : Control
     {
         var rect = PageRectOnScreen(page);
         var s = Scaling;
-        var width = Math.Max(1, (int)Math.Round(rect.Width * s));
-        var height = Math.Max(1, (int)Math.Round(rect.Height * s));
-        if ((long)width * height <= WholePagePixels) return new RenderArea(width, height, 0, 0, width, height);
+        var whole = WholePageArea(_document, page, _zoom, s);
+        var (width, height) = (whole.Width, whole.Height);
+        if ((long)width * height <= WholePagePixels) return whole;
 
         var marginX = Bounds.Width / 2;
         var marginY = Bounds.Height / 2;
@@ -225,6 +239,7 @@ internal sealed class PdfView : Control
     private void RequestPages()
     {
         if (!_attached || Bounds.Width <= 0 || Bounds.Height <= 0) return;
+        UseEarlyPage();
         var (first, last) = VisiblePages();
         foreach (var (page, pending) in _pending.ToArray())
             if (page < first - 1 || page > last + 1 || !Covers(pending.Area, page))
@@ -238,6 +253,22 @@ internal sealed class PdfView : Control
         Evict(first, last);
     }
 
+    /// <summary>Shows the page that was drawn during start-up, when it has the right size.</summary>
+    private void UseEarlyPage()
+    {
+        if (_early is not { } early) return;
+        _early = null;
+        if (early.Area != AreaFor(0) || _drawn.ContainsKey(0)) return;
+        var bitmap = NewBitmap(early.Area);
+        using (var buffer = bitmap.Lock())
+            for (var y = 0; y < early.Area.Height; y++)
+                Marshal.Copy(early.Pixels, y * early.Area.Width * 4, buffer.Address + y * buffer.RowBytes, early.Area.Width * 4);
+        _drawn[0] = new Drawn(bitmap, early.Area, false);
+    }
+
+    private static WriteableBitmap NewBitmap(RenderArea area) =>
+        new(new PixelSize(area.Width, area.Height), new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Opaque);
+
     private void Request(int page, PdfPriority priority)
     {
         if (_failed.Contains(page) || _pending.ContainsKey(page)) return;
@@ -249,7 +280,7 @@ internal sealed class PdfView : Control
     {
         var pending = new Pending(area, new CancellationTokenSource());
         _pending[page] = pending;
-        var bitmap = new WriteableBitmap(new PixelSize(area.Width, area.Height), new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Opaque);
+        var bitmap = NewBitmap(area);
         var keep = false;
         try
         {
@@ -310,6 +341,7 @@ internal sealed class PdfView : Control
         for (var page = first; page <= last; page++)
         {
             var rect = PageRectOnScreen(page);
+            context.FillRectangle(Look.PageEdge, rect.Inflate(1));
             context.FillRectangle(Brushes.White, rect);
             if (!_drawn.TryGetValue(page, out var d))
             {
