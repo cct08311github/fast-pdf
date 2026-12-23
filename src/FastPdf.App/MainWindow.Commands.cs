@@ -160,7 +160,7 @@ internal sealed partial class MainWindow
     }
 
     public Task UndoAsync() => StepAsync(d => d.UndoAsync());
-    private Task RedoAsync() => StepAsync(d => d.RedoAsync());
+    public Task RedoAsync() => StepAsync(d => d.RedoAsync());
 
     private async Task StepAsync(Func<PdfDocument, Task<int?>> step)
     {

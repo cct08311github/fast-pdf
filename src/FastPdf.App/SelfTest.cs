@@ -128,7 +128,7 @@ internal static class SelfTest
         await document.AddNoteAsync(0, (300, 250), "自我測試的便利貼", AppState.Palette[1].Color, "selftest");
         view.PageChanged(0);
         await window.UndoAsync();
-        await document.RedoAsync();
+        await window.RedoAsync();
         Expect(await window.SaveAsync(tab), "Saving in place failed.");
         var items = await document.GetItemsAsync(0);
         Expect(items.Annotations.Count == 3 && !document.IsModified, "The annotations are not as expected.");
