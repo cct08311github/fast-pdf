@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -23,7 +24,7 @@ internal sealed record StartOptions(string[] Files, string? SelfTestFolder)
     }
 }
 
-internal static class Program
+internal static partial class Program
 {
     [STAThread]
     public static int Main(string[] args)
@@ -48,15 +49,27 @@ internal static class Program
     }
 
     /// <summary>
-    /// How the window reaches the screen. FASTPDF_DRAWING exists to compare the ways on one computer:
-    /// "software" uses no graphics card, "simple" uses it without the Windows composition engine.
+    /// How the window reaches the screen. Drawing without the graphics card starts faster and scrolls at least as
+    /// smoothly on ordinary screens, because pages are finished pictures; very large screens need the card.
+    /// FASTPDF_DRAWING ("software" or "graphics") overrides the choice, to compare both on one computer.
     /// </summary>
-    private static Win32PlatformOptions WindowsDrawing() => Environment.GetEnvironmentVariable("FASTPDF_DRAWING") switch
+    private static Win32PlatformOptions WindowsDrawing()
     {
-        "software" => new Win32PlatformOptions { RenderingMode = [Win32RenderingMode.Software] },
-        "simple" => new Win32PlatformOptions { CompositionMode = [Win32CompositionMode.RedirectionSurface] },
-        _ => new Win32PlatformOptions(),
-    };
+        const long largeScreen = 5_000_000;
+        var software = Environment.GetEnvironmentVariable("FASTPDF_DRAWING") switch
+        {
+            "software" => true,
+            "graphics" => false,
+            _ => OperatingSystem.IsWindows() && (long)GetSystemMetrics(0) * GetSystemMetrics(1) < largeScreen,
+        };
+        return software
+            ? new Win32PlatformOptions { RenderingMode = [Win32RenderingMode.Software] }
+            : new Win32PlatformOptions { CompositionMode = [Win32CompositionMode.RedirectionSurface] };
+    }
+
+    /// <summary>Index 0 is the main screen's width and 1 its height, in real pixels.</summary>
+    [LibraryImport("user32")]
+    private static partial int GetSystemMetrics(int index);
 }
 
 internal sealed class FastPdfApp(StartOptions options, SingleInstance? instance) : Application

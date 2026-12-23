@@ -47,11 +47,9 @@ if ($printer) { $env:FASTPDF_TEST_PRINTER = $printer.Name } else { Write-Host 'N
 Invoke-SelfTest "$Results"
 Measure-Start 'normal'
 $env:FASTPDF_TEST_PRINTER = ''
-foreach ($mode in 'simple', 'software') {
-    $env:FASTPDF_DRAWING = $mode
-    Invoke-SelfTest "$Results/$mode"
-    Measure-Start $mode
-}
+$env:FASTPDF_DRAWING = 'graphics'
+Invoke-SelfTest "$Results/graphics"
+Measure-Start 'graphics'
 $env:FASTPDF_DRAWING = ''
 
 # A second start must hand its file to the running window and end by itself.
@@ -66,3 +64,25 @@ if (-not $first.WaitForExit(5000)) { $first.Kill() }
 $handed = Select-String 'open to first page.*300 pages' $log
 if (-not $handed) { throw 'The running window did not open the second file.' }
 "Second file: $($handed.Line)" | Tee-Object "$Results/startup.txt" -Append
+
+# Small pictures in the log, for whoever cannot download the results: the window, and the printed page opened again.
+function Show-Picture([string]$Name, [System.Drawing.Image]$Picture) {
+    $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
+    $quality = [System.Drawing.Imaging.EncoderParameters]::new(1)
+    $quality.Param[0] = [System.Drawing.Imaging.EncoderParameter]::new([System.Drawing.Imaging.Encoder]::Quality, 55L)
+    $memory = [System.IO.MemoryStream]::new()
+    $Picture.Save($memory, $codec, $quality)
+    Write-Host "::group::$Name"
+    [Convert]::ToBase64String($memory.ToArray(), 'InsertLineBreaks') -split "`r`n" | ForEach-Object { Write-Host "$Name|$_" }
+    Write-Host '::endgroup::'
+}
+Show-Picture 'WINDOW' ([System.Drawing.Image]::FromFile("$Results/screen.png"))
+if (Test-Path "$Results/printed.pdf") {
+    $viewer = Start-Process $Program -PassThru -ArgumentList "`"$Results\printed.pdf`""
+    Start-Sleep -Seconds 3
+    $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $picture = [System.Drawing.Bitmap]::new($screen.Width, $screen.Height)
+    [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
+    $viewer.CloseMainWindow() | Out-Null
+    Show-Picture 'PRINTED' $picture
+}
