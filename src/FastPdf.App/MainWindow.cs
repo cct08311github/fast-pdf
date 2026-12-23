@@ -46,8 +46,16 @@ internal sealed class MainWindow : Window
     {
         _options = options;
         Title = "FastPdf 試作版";
-        Width = options.Settings?.WindowWidth ?? 1100;
-        Height = options.Settings?.WindowHeight ?? 850;
+        var (width, height) = (options.Settings?.WindowWidth ?? 1100, options.Settings?.WindowHeight ?? 850);
+        if (Screens.Primary is { } screen)
+        {
+            // Leave room for the title bar. The last size may come from a larger screen.
+            width = Math.Min(width, screen.WorkingArea.Width / screen.Scaling - 16);
+            height = Math.Min(height, screen.WorkingArea.Height / screen.Scaling - 40);
+            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        }
+        Width = width;
+        Height = height;
         if (options.Settings?.Maximized == true) WindowState = WindowState.Maximized;
         MinWidth = 480;
         MinHeight = 320;
