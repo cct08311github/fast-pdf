@@ -387,6 +387,7 @@ internal sealed class SearchPanel : DockPanel
         }
         catch (IOException)
         {
+            if (_running != stop) return;
             _status.Text = "檔案讀不到，搜尋中斷。";
             _running = null;
             return;

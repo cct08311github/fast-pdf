@@ -67,6 +67,15 @@ internal abstract class ToolWindow : Window
         Content = root;
     }
 
+    /// <summary>Asks where the new file goes. A file that is open in a tab cannot be replaced: the tab would go on showing the old one.</summary>
+    protected async Task<string?> AskOutputAsync(string title, string name, string near)
+    {
+        if (await MainWindow.AskNewFileAsync(this, title, name, near) is not { } output) return null;
+        if (Owner is not MainWindow main || !main.IsOpen(output)) return output;
+        Tell("這個檔案正在頁籤裡開啟，請換一個檔名。");
+        return null;
+    }
+
     protected static Button Small(string text, Action action)
     {
         var button = new Button { Classes = { "quiet" }, Content = text, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Center };
@@ -175,7 +184,7 @@ internal sealed class MergeWindow : ToolWindow
             Tell("請至少加入兩個檔案。");
             return;
         }
-        if (await MainWindow.AskNewFileAsync(this, "合併後的檔案", Path.GetFileNameWithoutExtension(_entries[0].Path) + "-合併", _entries[0].Path) is not { } output) return;
+        if (await AskOutputAsync("合併後的檔案", Path.GetFileNameWithoutExtension(_entries[0].Path) + "-合併", _entries[0].Path) is not { } output) return;
         if (_entries.Any(e => PageTools.SamePath(e.Path, output)))
         {
             Tell("新檔案不能蓋掉要合併的檔案，請換一個檔名。");
@@ -295,7 +304,7 @@ internal sealed class OrganizeWindow : ToolWindow
             return;
         }
         var name = Path.GetFileNameWithoutExtension(_document.FilePath) + (only ? "-擷取" : "-重排");
-        if (await MainWindow.AskNewFileAsync(this, "新檔案", name, _document.FilePath) is not { } output) return;
+        if (await AskOutputAsync("新檔案", name, _document.FilePath) is not { } output) return;
         if (PageTools.SamePath(_document.FilePath, output))
         {
             Tell("新檔案不能蓋掉原檔，請換一個檔名。");

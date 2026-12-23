@@ -3,7 +3,7 @@ using System.Text;
 
 namespace FastPdf.Engine;
 
-public enum PageToolError { FileExists, ReplacesSource, Encrypted, NotAllowed, Failed }
+public enum PageToolError { FileExists, ReplacesSource, Encrypted, NotAllowed, NotStarted, Failed }
 
 /// <summary>The page tool stopped. With <see cref="PageToolError.Failed"/> the message comes from qpdf.</summary>
 public sealed class PageToolException(PageToolError error, string message) : IOException(message)
@@ -102,7 +102,7 @@ public sealed class PageTools(string qpdf)
             foreach (var argument in arguments) start.ArgumentList.Add(argument);
             start.ArgumentList.Add(temp);
 
-            using var process = Process.Start(start) ?? throw new PageToolException(PageToolError.Failed, "qpdf did not start.");
+            using var process = Start(start);
             var errors = process.StandardError.ReadToEndAsync(CancellationToken.None);
             var ignored = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
             try
@@ -130,6 +130,13 @@ public sealed class PageTools(string qpdf)
         {
             File.Delete(temp);
         }
+    }
+
+    /// <summary>Windows refuses to start a program that is missing or blocked, or whose command line is too long.</summary>
+    private static Process Start(ProcessStartInfo start)
+    {
+        try { return Process.Start(start) ?? throw new PageToolException(PageToolError.NotStarted, start.FileName); }
+        catch (System.ComponentModel.Win32Exception e) { throw new PageToolException(PageToolError.NotStarted, $"{start.FileName}: {e.NativeErrorCode}"); }
     }
 
     private static string Shorten(string errors, int code)

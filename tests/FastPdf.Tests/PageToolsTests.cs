@@ -53,6 +53,16 @@ public sealed class PageToolsTests : IDisposable
     }
 
     [Fact]
+    public async Task A_missing_tool_is_reported_and_leaves_nothing_behind()
+    {
+        var tools = new PageTools(Path.Combine(_dir, "none.exe"));
+        var output = Path.Combine(_dir, "out.pdf");
+        var problem = await Assert.ThrowsAsync<PageToolException>(() => tools.MergeAsync([Copy("A.pdf"), Copy("B.pdf")], output, overwrite: false, TestContext.Current.CancellationToken));
+        Assert.Equal(PageToolError.NotStarted, problem.Error);
+        Assert.Equal(2, Directory.GetFiles(_dir).Length);
+    }
+
+    [Fact]
     public async Task Files_are_merged_in_order_and_keep_the_first_contents_and_annotations()
     {
         var first = Copy("features.pdf", "--first, 1.pdf");

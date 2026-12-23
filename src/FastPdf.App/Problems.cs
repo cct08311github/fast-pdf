@@ -15,6 +15,7 @@ internal static class Problems
             PageToolError.ReplacesSource => "新檔案不能蓋掉原檔，請換一個檔名。",
             PageToolError.Encrypted => "有加密保護的檔案不能合併。",
             PageToolError.NotAllowed => "這份 PDF 的權限設定不允許變更頁面。",
+            PageToolError.NotStarted => $"頁面處理工具無法啟動，可能是檔案不完整或被防毒軟體擋下：{SafeText.Line(tool.Message)}",
             _ => $"頁面處理工具回報錯誤：{SafeText.Line(tool.Message)}",
         },
         FileNotFoundException or DirectoryNotFoundException or DriveNotFoundException => "找不到檔案，可能已經移走、改名或刪除。",

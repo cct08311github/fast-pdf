@@ -52,6 +52,8 @@ internal sealed partial class MainWindow
 
     private DocTab? Find(string path) => _tabs.Find(t => PageTools.SamePath(t.Path, path));
 
+    public bool IsOpen(string path) => Find(path) is not null;
+
     /// <summary>Opens files as tabs and shows the first one. The others are read when the user goes to them.</summary>
     private void OpenFiles(IEnumerable<string> paths)
     {
