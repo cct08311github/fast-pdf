@@ -25,7 +25,7 @@ public sealed partial class PdfDocument
     /// <summary>Replaces the file this document came from. The old file stays complete until the new one is checked.</summary>
     public async Task SaveAsync()
     {
-        if (IsSigned) throw new InvalidOperationException("A signed PDF can only be saved as another file.");
+        if (IsSigned) throw new InvalidOperationException("有數位簽章的 PDF 只能另存成其他檔案。");
         await _saving.WaitAsync().ConfigureAwait(false);
         try
         {
@@ -47,7 +47,7 @@ public sealed partial class PdfDocument
         {
             path = Path.GetFullPath(path);
             if (IsSigned && string.Equals(path, Path.GetFullPath(FilePath), StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("A signed PDF can only be saved as another file.");
+                throw new InvalidOperationException("有數位簽章的 PDF 只能另存成其他檔案。");
             await WriteAsync(path, overwrite, null).ConfigureAwait(false);
             FilePath = path;
         }
@@ -117,7 +117,7 @@ public sealed partial class PdfDocument
                         {
                             foreach (var index in group.Select(d => d.Index).OrderDescending())
                                 if (Native.FPDFPage_RemoveAnnot(page, index) == 0)
-                                    throw new IOException("A deleted annotation could not be taken out of the file.");
+                                    throw new IOException("有一則標註無法從檔案移除，已放棄這次儲存。");
                             return true;
                         });
                     copy.WriteTo(temp);
@@ -131,16 +131,16 @@ public sealed partial class PdfDocument
 
         PdfDocument check;
         try { check = await OpenAsync(temp, _password, prefetch: false).ConfigureAwait(false); }
-        catch (PdfOpenException e) { throw new IOException("The saved file cannot be opened.", e); }
+        catch (PdfOpenException e) { throw new IOException("檢查時發現新寫的檔案打不開，已放棄這次儲存。", e); }
         try
         {
             if (check.PageCount != PageCount || check.IsEncrypted != IsEncrypted)
-                throw new IOException("The saved file does not match the original.");
+                throw new IOException("檢查時發現新寫的檔案和原檔不一致，已放棄這次儲存。");
             foreach (var (page, items) in expected)
             {
                 var found = await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => check.Describe(page)).ConfigureAwait(false);
                 if (!found.SequenceEqual(items))
-                    throw new IOException($"The annotations on page {page + 1} were not saved correctly.");
+                    throw new IOException($"檢查時發現第 {page + 1} 頁的標註沒有正確寫入，已放棄這次儲存。");
             }
         }
         finally
@@ -200,7 +200,7 @@ public sealed partial class PdfDocument
             File.Move(temp, path, overwrite: false);
             return;
         }
-        if (!overwrite) throw new IOException("The file already exists.");
+        if (!overwrite) throw new IOException("檔案已經存在。");
         var backup = Path.Combine(Path.GetDirectoryName(temp)!, $".{Guid.NewGuid():N}.bak");
         for (var attempt = 1; ; attempt++)
         {
@@ -242,7 +242,7 @@ public sealed partial class PdfDocument
         {
             var write = new FileWriteStruct { Version = 1, WriteBlock = &WriteBlock, User = GCHandle.ToIntPtr(handle) };
             var ok = Native.FPDF_SaveAsCopy(_doc, &write, Native.SaveNoIncremental) != 0;
-            if (!ok || writer.Error is not null) throw new IOException("The PDF could not be written.", writer.Error ?? _source.LastError);
+            if (!ok || writer.Error is not null) throw new IOException("PDF 寫入失敗。", writer.Error ?? _source.LastError);
         }
         finally
         {

@@ -157,11 +157,11 @@ public sealed partial class PdfDocument
         return EditAsync(range.Page, page =>
         {
             var text = Native.FPDFText_LoadPage(page);
-            if (text == 0) throw new InvalidOperationException($"The text of page {range.Page + 1} is damaged.");
+            if (text == 0) throw new InvalidOperationException($"第 {range.Page + 1} 頁的文字已損壞。");
             List<FsRectF> rects;
             try { rects = ReadRects(text, range.Start, range.Count); }
             finally { Native.FPDFText_ClosePage(text); }
-            if (rects.Count == 0) throw new InvalidOperationException("There is no text to mark.");
+            if (rects.Count == 0) throw new InvalidOperationException("這裡沒有可以標記的文字。");
             var bounds = new FsRectF
             {
                 Left = rects.Min(r => r.Left), Right = rects.Max(r => r.Right),
@@ -193,7 +193,7 @@ public sealed partial class PdfDocument
     private PdfAnnotation Create(nint page, int pageIndex, int subtype, List<FsRectF> quads, FsRectF bounds, PdfColor color, string contents, string author)
     {
         var annot = Native.FPDFPage_CreateAnnot(page, subtype);
-        if (annot == 0) throw new InvalidOperationException("PDFium could not create the annotation.");
+        if (annot == 0) throw new InvalidOperationException("無法加上標註。");
         int index;
         try
         {
@@ -215,7 +215,7 @@ public sealed partial class PdfDocument
             if (!ok)
             {
                 if (index >= 0) Native.FPDFPage_RemoveAnnot(page, index);
-                throw new InvalidOperationException("PDFium could not set up the annotation.");
+                throw new InvalidOperationException("無法加上標註。");
             }
         }
         finally
@@ -260,13 +260,13 @@ public sealed partial class PdfDocument
 
     public Task SetColorAsync(PdfAnnotation target, PdfColor color)
     {
-        if (!target.Own || target.Color is not { } old) throw new InvalidOperationException("Another program made this annotation.");
+        if (!target.Own || target.Color is not { } old) throw new InvalidOperationException("這則標註是其他軟體加上的，不能修改。");
         return ChangeAsync(target, annot => WriteColor(annot, color), annot => WriteColor(annot, old));
     }
 
     public Task SetContentsAsync(PdfAnnotation target, string contents)
     {
-        if (!target.Own) throw new InvalidOperationException("Another program made this annotation.");
+        if (!target.Own) throw new InvalidOperationException("這則標註是其他軟體加上的，不能修改。");
         return ChangeAsync(target, annot => WriteContents(annot, contents), annot => WriteContents(annot, target.Contents));
     }
 
@@ -276,7 +276,7 @@ public sealed partial class PdfDocument
         {
             WithAnnot(p, target.Index, annot =>
             {
-                if (!action(annot)) throw new InvalidOperationException("PDFium could not change the annotation.");
+                if (!action(annot)) throw new InvalidOperationException("無法修改標註。");
             });
             DrawOnce(p);
         }
@@ -339,7 +339,7 @@ public sealed partial class PdfDocument
 
     private Task<T> EditAsync<T>(int pageIndex, Func<nint, T> work)
     {
-        if (!CanAnnotate) throw new InvalidOperationException("This PDF does not allow comments.");
+        if (!CanAnnotate) throw new InvalidOperationException("這份 PDF 不允許加註解。");
         return PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => WithPage(pageIndex, work));
     }
 

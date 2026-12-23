@@ -3,8 +3,13 @@ using System.Text;
 
 namespace FastPdf.Engine;
 
-/// <summary>The page tool stopped with an error. The message comes from qpdf.</summary>
-public sealed class PageToolException(string message) : IOException(message);
+public enum PageToolError { FileExists, ReplacesSource, Encrypted, NotAllowed, Failed }
+
+/// <summary>The page tool stopped. With <see cref="PageToolError.Failed"/> the message comes from qpdf.</summary>
+public sealed class PageToolException(PageToolError error, string message) : IOException(message)
+{
+    public PageToolError Error { get; } = error;
+}
 
 /// <summary>
 /// Merging, splitting and reordering, done by the separate program qpdf. The result is always a new file: it is
@@ -20,7 +25,7 @@ public sealed class PageTools(string qpdf)
     public async Task MergeAsync(IReadOnlyList<string> files, string output, bool overwrite, CancellationToken ct = default)
     {
         if (files.Count < 2) throw new ArgumentException("At least two files are needed.", nameof(files));
-        if (files.Any(f => SamePath(f, output))) throw new PageToolException("The new file cannot replace one of its sources.");
+        if (files.Any(f => SamePath(f, output))) throw new PageToolException(PageToolError.ReplacesSource, "The new file cannot replace one of its sources.");
         var pages = 0;
         foreach (var file in files)
         {
@@ -28,7 +33,7 @@ public sealed class PageTools(string qpdf)
             pages += source.PageCount;
             var blocked = source.IsEncrypted;
             await source.CloseAsync().ConfigureAwait(false);
-            if (blocked) throw new PageToolException($"{Path.GetFileName(file)}: encrypted files cannot be merged.");
+            if (blocked) throw new PageToolException(PageToolError.Encrypted, $"{Path.GetFileName(file)}: encrypted files cannot be merged.");
         }
         List<string> arguments = [Path.GetFullPath(files[0]), "--pages", "."];
         arguments.AddRange(files.Skip(1).Select(Path.GetFullPath));
@@ -40,9 +45,9 @@ public sealed class PageTools(string qpdf)
     /// <param name="source">Only read. It must not have unsaved changes, because the file on disk is used.</param>
     public Task ExtractAsync(PdfDocument source, IEnumerable<int> pages, string output, bool overwrite, CancellationToken ct = default)
     {
-        if (!source.CanChangePages) throw new PageToolException("This PDF does not allow changing its pages.");
+        if (!source.CanChangePages) throw new PageToolException(PageToolError.NotAllowed, "This PDF does not allow changing its pages.");
         if (source.IsModified) throw new InvalidOperationException("Save the annotations first.");
-        if (SamePath(source.FilePath, output)) throw new PageToolException("The new file cannot replace its source.");
+        if (SamePath(source.FilePath, output)) throw new PageToolException(PageToolError.ReplacesSource, "The new file cannot replace its source.");
         var ranges = PageRanges.Join(pages);
         if (ranges.Count == 0 || ranges.Any(r => r.First < 1 || r.Last > source.PageCount)) throw new ArgumentOutOfRangeException(nameof(pages));
         var path = Path.GetFullPath(source.FilePath);
@@ -57,7 +62,7 @@ public sealed class PageTools(string qpdf)
         var name = Path.GetFileNameWithoutExtension(source.FilePath);
         var digits = parts.Count.ToString().Length;
         var outputs = parts.Select((p, i) => Path.Combine(folder, $"{name}-{(i + 1).ToString().PadLeft(digits, '0')}（{p}）.pdf")).ToArray();
-        if (outputs.FirstOrDefault(File.Exists) is { } taken) throw new PageToolException($"The file already exists: {Path.GetFileName(taken)}");
+        if (outputs.FirstOrDefault(File.Exists) is { } taken) throw new PageToolException(PageToolError.FileExists, Path.GetFileName(taken));
         var done = 0;
         try
         {
@@ -83,7 +88,7 @@ public sealed class PageTools(string qpdf)
     private async Task RunAsync(IEnumerable<string> arguments, string? password, string output, bool overwrite, int pages, bool encrypted, CancellationToken ct)
     {
         output = Path.GetFullPath(output);
-        if (!overwrite && File.Exists(output)) throw new PageToolException("The file already exists.");
+        if (!overwrite && File.Exists(output)) throw new PageToolException(PageToolError.FileExists, Path.GetFileName(output));
         var temp = Path.Combine(Path.GetDirectoryName(output)!, $".{Guid.NewGuid():N}.tmp");
         try
         {
@@ -97,7 +102,7 @@ public sealed class PageTools(string qpdf)
             foreach (var argument in arguments) start.ArgumentList.Add(argument);
             start.ArgumentList.Add(temp);
 
-            using var process = Process.Start(start) ?? throw new PageToolException("qpdf did not start.");
+            using var process = Process.Start(start) ?? throw new PageToolException(PageToolError.Failed, "qpdf did not start.");
             var errors = process.StandardError.ReadToEndAsync(CancellationToken.None);
             var ignored = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
             try
@@ -115,7 +120,7 @@ public sealed class PageTools(string qpdf)
             }
             await ignored.ConfigureAwait(false);
             if (process.ExitCode is not (Finished or FinishedWithWarnings))
-                throw new PageToolException(Shorten(await errors.ConfigureAwait(false), process.ExitCode));
+                throw new PageToolException(PageToolError.Failed, Shorten(await errors.ConfigureAwait(false), process.ExitCode));
 
             await CheckAsync(temp, password, pages, encrypted).ConfigureAwait(false);
             if (overwrite && File.Exists(output)) File.Replace(temp, output, null, ignoreMetadataErrors: true);
@@ -137,9 +142,9 @@ public sealed class PageTools(string qpdf)
     {
         PdfDocument result;
         try { result = await PdfDocument.OpenAsync(path, password, prefetch: false).ConfigureAwait(false); }
-        catch (PdfOpenException e) { throw new PageToolException($"The new file cannot be opened: {e.Error}"); }
+        catch (PdfOpenException e) { throw new PageToolException(PageToolError.Failed, $"The new file cannot be opened: {e.Error}"); }
         var ok = result.PageCount == pages && result.IsEncrypted == encrypted;
         await result.CloseAsync().ConfigureAwait(false);
-        if (!ok) throw new PageToolException("The new file does not have the expected pages.");
+        if (!ok) throw new PageToolException(PageToolError.Failed, "The new file does not have the expected pages.");
     }
 }

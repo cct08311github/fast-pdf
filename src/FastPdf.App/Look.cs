@@ -8,6 +8,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
 using Avalonia.Styling;
+using FastPdf.Engine;
 
 namespace FastPdf.App;
 
@@ -38,6 +39,30 @@ internal static class Look
     public const string FitIcon = "M2.5,4 V16 M17.5,4 V16 M5.5,10 H14.5 M8,7.5 L5.5,10 L8,12.5 M12,7.5 L14.5,10 L12,12.5";
     public const string MoreIcon = "M4.5,10 H4.6 M10,10 H10.1 M15.5,10 H15.6";
     public const string CloseIcon = "M6,6 L14,14 M14,6 L6,14";
+
+    public const string PanelIcon = "M3,4 H17 V16 H3 Z M8,4 V16";
+    public const string TurnIcon = "M15.5,10.5 A5.5,5.5 0 1 1 10,5 H14.5 M12,2.5 L14.5,5 L12,7.5";
+    public const string UndoIcon = "M4,8 H12 A4,4 0 0 1 12,16 H8 M7.5,4.5 L4,8 L7.5,11.5";
+    public const string RedoIcon = "M16,8 H8 A4,4 0 0 0 8,16 H12 M12.5,4.5 L16,8 L12.5,11.5";
+    public const string UnderlineIcon = "M6,3 V9 A4,4 0 0 0 14,9 V3 M4.5,17 H15.5";
+    public const string StrikeIcon = "M3.5,10 H16.5 M13.5,6 C12.5,3.2 6.8,3.2 6.8,6.4 C6.8,8 8,9 10,9.6 M6.5,14 C7.5,16.8 13.5,16.8 13.5,13.4 C13.5,12.3 13,11.4 12,10.8";
+    public const string NoteIcon = "M3.5,3.5 H16.5 V12 L12,16.5 H3.5 Z M16.5,12 H12 V16.5";
+    public const string PagesIcon = "M6.5,2.5 H16 V14 H6.5 Z M3.5,6 V17.5 H12.5";
+    public const string SearchIcon = "M13.5,8.5 A5,5 0 1 1 3.5,8.5 A5,5 0 1 1 13.5,8.5 M12,12 L17,17";
+    public const string UpIcon = "M5,12.5 L10,7.5 L15,12.5";
+    public const string DownIcon = "M5,7.5 L10,12.5 L15,7.5";
+    public const string RightIcon = "M7.5,5 L12.5,10 L7.5,15";
+
+    public static string NameOf(AnnotationKind kind) => kind switch
+    {
+        AnnotationKind.Highlight => "螢光筆",
+        AnnotationKind.Underline => "底線",
+        AnnotationKind.StrikeOut => "刪除線",
+        AnnotationKind.Note => "便利貼",
+        _ => "其他標註",
+    };
+
+    public static IBrush Brush(PdfColor? color) => color is { } c ? new ImmutableSolidColorBrush(Color.FromRgb(c.R, c.G, c.B)) : Hover;
 
     private static ImmutableSolidColorBrush Rgb(uint value) => new(0xFF000000 | value);
 
@@ -95,6 +120,10 @@ internal static class Look
         yield return Background(x => x.Is<Button>().Class("bar").Class(":disabled"), Brushes.Transparent);
         yield return new Style(x => x.Is<Button>().Class("bar").Class(":disabled")) { Setters = { new Setter(Visual.OpacityProperty, 0.4) } };
         yield return Background(x => x.OfType<ToggleButton>().Class("bar").Class(":checked"), Marker);
+        yield return Background(x => x.OfType<ListBoxItem>().Class(":pointerover"), Hover);
+        yield return Background(x => x.OfType<ListBoxItem>().Class(":selected"), Chrome);
+        yield return Background(x => x.OfType<Button>().Class("quiet"), Hover);
+        yield return Background(x => x.OfType<Button>().Class("quiet").Class(":pointerover"), Chrome);
         yield return Background(x => x.OfType<Button>().Class("primary"), Marker);
         yield return Background(x => x.OfType<Button>().Class("primary").Class(":pointerover"), Rgb(0xFFE57A));
     }

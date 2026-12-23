@@ -285,7 +285,7 @@ public sealed partial class PdfDocument
         var page = Native.FPDF_LoadPage(_doc, index);
         if (page == 0)
             throw _source.LastError is { } e
-                ? new IOException("The file could not be read.", e)
+                ? new IOException("檔案讀不到。", e)
                 : new InvalidOperationException($"Page {index + 1} is damaged.");
         if (_form != 0) Native.FORM_OnAfterLoadPage(page, _form);
         try

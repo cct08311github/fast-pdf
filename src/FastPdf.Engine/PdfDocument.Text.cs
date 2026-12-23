@@ -41,21 +41,25 @@ public sealed partial class PdfDocument
 
     public Task<string> GetTextAsync(TextRange range)
     {
-        if (!CanCopyText) throw new InvalidOperationException("This PDF does not allow copying text.");
+        if (!CanCopyText) throw new InvalidOperationException("這份 PDF 不允許複製文字。");
         return PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => ReadText(range));
     }
 
-    private unsafe string ReadText(TextRange range) => WithText(range.Page, (_, text) =>
+    private string ReadText(TextRange range) => WithText(range.Page, (_, text) =>
+        ReadChars(text, range.Start, range.Start + Math.Clamp(range.Count, 0, MaxCharsPerPage)));
+
+    private static unsafe string ReadChars(nint text, int start, int end)
     {
+        if (end <= start) return "";
         // PDFium writes at most `count` characters and a closing zero.
-        var count = Math.Clamp(range.Count, 0, MaxCharsPerPage);
+        var count = end - start;
         var buffer = new char[count + 1];
         fixed (char* p = buffer)
         {
-            var written = Native.FPDFText_GetText(text, range.Start, count, p);
+            var written = Native.FPDFText_GetText(text, start, count, p);
             return new string(buffer, 0, Math.Clamp(written - 1, 0, count)).Replace("\u0002\r\n", "").Replace("\u0002", "").Replace("\uFFFE", "");
         }
-    });
+    }
 
     /// <summary>Searches one page. Damaged pages count as pages without text.</summary>
     public Task<PageSearch> SearchPageAsync(int pageIndex, string query, CancellationToken ct = default) =>
@@ -91,7 +95,11 @@ public sealed partial class PdfDocument
                 var from = SplitsPair(content.Text, Math.Max(0, at - 12)) ? at - 11 : Math.Max(0, at - 12);
                 var to = Math.Min(content.Text.Length, at + query.Length + 40);
                 if (SplitsPair(content.Text, to)) to--;
-                hits.Add(new SearchHit(pageIndex, rects, content.Text[from..to], at - from, query.Length));
+                // Show the text as it is in the document, not as it was prepared for searching.
+                var before = from < at ? ReadChars(text, content.Map[from], start) : "";
+                var match = ReadChars(text, start, end + 1);
+                var after = ReadChars(text, end + 1, content.Map[to - 1] + 1);
+                hits.Add(new SearchHit(pageIndex, rects, before + match + after, before.Length, match.Length));
             }
             at += query.Length;
         }

@@ -1,0 +1,352 @@
+using System.Diagnostics;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Platform.Storage;
+using Avalonia.Threading;
+using FastPdf.Engine;
+
+namespace FastPdf.App;
+
+/// <summary>Opening, showing, closing and remembering tabs.</summary>
+internal sealed partial class MainWindow
+{
+    private readonly List<DocTab> _tabs = [];
+    private DocTab? _current;
+    private bool _closeConfirmed;
+    private bool _startupLogged;
+
+    public DocTab? CurrentTab => _current;
+    public PdfView? CurrentView => _current?.View;
+    public PdfDocument? CurrentDocument => _current?.Document;
+    public SidePanel? CurrentPanel => _current?.Panel;
+
+    /// <summary>Time of the most recent first page, for the self-test.</summary>
+    public double? LastFirstPageMs { get; private set; }
+
+    private static IEnumerable<string> PathsOf(IEnumerable<IStorageItem>? items) =>
+        items?.Select(i => i.TryGetLocalPath()).OfType<string>() ?? [];
+
+    private async Task PickFilesAsync()
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions { AllowMultiple = true, FileTypeFilter = [PdfFiles] });
+        OpenFiles(PathsOf(files));
+    }
+
+    public static FilePickerFileType PdfFiles { get; } = new("PDF") { Patterns = ["*.pdf"] };
+
+    /// <summary>Last time's tabs come back unopened. Files from the command line open at once.</summary>
+    private void OpenStartTabs()
+    {
+        if (_options.SelfTestFolder is null)
+            foreach (var path in _state.Tabs) AddTab(path);
+        var first = _options.StartFile is { } file ? Find(file) ?? AddTab(file) : null;
+        if (_options.SelfTestFolder is null)
+            foreach (var path in _options.Files.Skip(1))
+                if (Find(path) is null) AddTab(path);
+        Show(first ?? _tabs.FirstOrDefault(), _options.FirstDocument);
+        // Not worth holding back the first page for.
+        Dispatcher.UIThread.Post(SaveState, DispatcherPriority.Background);
+    }
+
+    private DocTab? Find(string path) => _tabs.Find(t => PageTools.SamePath(t.Path, path));
+
+    /// <summary>Opens files as tabs and shows the first one. The others are read when the user goes to them.</summary>
+    private void OpenFiles(IEnumerable<string> paths)
+    {
+        DocTab? first = null;
+        foreach (var path in paths.Select(Path.GetFullPath).ToArray())
+        {
+            var tab = Find(path) ?? AddTab(path);
+            first ??= tab;
+        }
+        if (first is null) return;
+        Show(first);
+        SaveState();
+    }
+
+    public void Open(string path) => OpenFiles([path]);
+
+    public void OpenFromOtherInstance(string[] paths) => Dispatcher.UIThread.Post(() =>
+    {
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+        OpenFiles(paths);
+    });
+
+    private DocTab AddTab(string path)
+    {
+        var tab = new DocTab(path) { Start = _state.Find(path) };
+        tab.Header.Text = tab.Name;
+        tab.Header.Selected += () => Show(tab);
+        tab.Header.CloseRequested += () => _ = RunSafely(() => CloseTabAsync(tab));
+        _tabs.Add(tab);
+        _strip.Children.Add(tab.Header);
+        return tab;
+    }
+
+    private void Show(DocTab? tab, Task<PdfDocument>? loading = null)
+    {
+        if (_current != tab || tab is null) _ = RunSafely(() => FinishEditorAsync(null));
+        _current = tab;
+        foreach (var t in _tabs) t.Header.IsSelected = t == tab;
+        _host.Child = tab is null ? null : (Control?)tab.View ?? Waiting(tab);
+        _empty.IsVisible = tab is null;
+        Title = tab is null ? "FastPdf" : $"{tab.Name} - FastPdf";
+        _side.Child = null;
+        if (tab?.View is not null)
+        {
+            tab.View.PlacingNote = _tool == AnnotationKind.Note;
+        }
+        // The panel keeps its place from the start, but is only built once the page is on the screen.
+        _side.MinWidth = tab is not null && _state.PanelOpen ? SidePanel.PanelWidth : 0;
+        if (_state.PanelOpen && tab?.Panel is not null) SetPanel(true, null);
+        else if (_state.PanelOpen && tab?.View is not null)
+            Dispatcher.UIThread.Post(() => { if (_current == tab && _state.PanelOpen) SetPanel(true, null); }, DispatcherPriority.Background);
+        _vertical.IsVisible = _horizontal.IsVisible = tab?.View is not null;
+        _viewTools.IsVisible = tab?.View is not null;
+        UpdateCommands();
+        SyncBars();
+        tab?.Header.BringIntoView();
+        tab?.View?.Focus();
+        if (tab is { Document: null, IsLoading: false, Problem: null }) _ = RunSafely(() => LoadAsync(tab, loading));
+    }
+
+    /// <summary>What stands in for a document that is not there yet, or could not be opened.</summary>
+    private Control Waiting(DocTab tab)
+    {
+        var panel = new StackPanel { Spacing = 14, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        if (tab.Problem is null)
+        {
+            var text = new TextBlock { Text = "開啟中…", Foreground = Look.QuietInk, IsVisible = false };
+            DispatcherTimer.RunOnce(() => text.IsVisible = true, TimeSpan.FromMilliseconds(300));
+            panel.Children.Add(text);
+            return panel;
+        }
+        panel.Children.Add(new TextBlock { Text = $"無法開啟 {tab.Name}", FontSize = 16, TextWrapping = TextWrapping.Wrap, MaxWidth = 560 });
+        panel.Children.Add(new TextBlock { Text = tab.Problem, TextWrapping = TextWrapping.Wrap, MaxWidth = 560, Foreground = Look.QuietInk });
+        var again = new Button { Classes = { "primary" }, Content = "再試一次", MinWidth = 90, HorizontalContentAlignment = HorizontalAlignment.Center };
+        again.Click += (_, _) => { tab.Problem = null; Show(tab); };
+        var close = new Button { Classes = { "quiet" }, Content = "關閉頁籤", MinWidth = 90, HorizontalContentAlignment = HorizontalAlignment.Center };
+        close.Click += (_, _) => _ = RunSafely(() => CloseTabAsync(tab));
+        panel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { again, close } });
+        return panel;
+    }
+
+    private async Task LoadAsync(DocTab tab, Task<PdfDocument>? loading)
+    {
+        var fromStart = loading is not null;
+        tab.IsLoading = true;
+        tab.Clock.Restart();
+        LastFirstPageMs = null;
+        try
+        {
+            PdfDocument document;
+            string? password = null;
+            for (var attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    document = await (loading ?? PdfDocument.OpenAsync(tab.Path, password));
+                    break;
+                }
+                catch (PdfOpenException e) when (e.Error == OpenError.Password)
+                {
+                    loading = null;
+                    if (!IsVisible) await WaitUntilShown();
+                    password = await Dialogs.AskPasswordAsync(this, tab.Name, attempt > 0);
+                    if (password is null)
+                    {
+                        tab.Problem = "需要密碼才能開啟。";
+                        return;
+                    }
+                    tab.Clock.Restart();
+                }
+            }
+            if (!_tabs.Contains(tab))
+            {
+                await document.CloseAsync();
+                return;
+            }
+            if (fromStart) Timing.Stage("document open");
+            // The first page is nearly ready by now. A page that takes long must not hold back the window.
+            if (fromStart && _options.FirstPage is { } drawing) await Task.WhenAny(drawing, Task.Delay(300));
+            var early = _options.FirstPage is { IsCompletedSuccessfully: true, Result: { } page } && page.Document == document ? page : null;
+            Connect(tab, document, early, fromStart && password is null);
+        }
+        catch (PdfOpenException e)
+        {
+            tab.Problem = Explain(e);
+        }
+        finally
+        {
+            tab.IsLoading = false;
+            if (_current == tab) Show(tab);
+        }
+    }
+
+    private Task WaitUntilShown()
+    {
+        var shown = new TaskCompletionSource();
+        Opened += (_, _) => shown.TrySetResult();
+        return shown.Task;
+    }
+
+    public static string Explain(PdfOpenException e) => e.Error switch
+    {
+        OpenError.File => Problems.Explain(e.InnerException ?? e),
+        OpenError.Format => "檔案不是 PDF，或內容已損壞。",
+        OpenError.Password => "需要密碼才能開啟。",
+        OpenError.Security => "這份 PDF 使用不支援的加密方式。",
+        OpenError.TooLarge => "檔案超過 4 GB，不支援。",
+        _ => "原因不明。",
+    };
+
+    private void Connect(DocTab tab, PdfDocument document, EarlyPage? early, bool fromStart)
+    {
+        var view = new PdfView(document, early, tab.Start);
+        tab.SetDocument(document, view);
+        view.ViewChanged += () =>
+        {
+            if (_current != tab) return;
+            if (_editing is not null) _ = RunSafely(() => FinishEditorAsync(null));
+            SyncBars();
+            tab.Panel?.ViewChanged();
+        };
+        view.Pressed += () => _ = RunSafely(() => FinishEditorAsync(null));
+        view.TextSelected += range => { if (_tool is { } tool and not AnnotationKind.Note) _ = RunSafely(() => MarkAsync(tab, range, tool)); };
+        view.AnnotationClicked += annotation => EditAnnotation(tab, annotation);
+        view.LinkClicked += link => _ = RunSafely(() => FollowAsync(tab, link));
+        view.NotePlaced += (page, at) => NewNote(tab, page, at);
+        view.ContextRequested += (_, e) => { ShowViewMenu(tab); e.Handled = true; };
+        view.FirstPageShown += () =>
+        {
+            var start = fromStart && !_startupLogged;
+            var ms = start ? Timing.SinceProcessStart : tab.Clock.Elapsed.TotalMilliseconds;
+            if (fromStart) _startupLogged = true;
+            LastFirstPageMs = ms;
+            Timing.Log($"{(start ? "start" : "open")} to first page {ms:F0} ms ({document.PageCount} pages, {document.Source.Length / 1048576.0:F1} MB)");
+            if (Timing.TakeStages() is { Length: > 0 } stages) Timing.Log($"start-up stages (ms): {stages}");
+        };
+        UpdateHeader(tab);
+        _ = LoadSizes(document, view);
+        if (document.IsXfaForm) Notify("這是 XFA 動態表單，內容可能顯示不出來，請改用能開 XFA 的軟體。");
+    }
+
+    private static async Task LoadSizes(PdfDocument document, PdfView view)
+    {
+        try
+        {
+            if (await document.LoadPageSizesAsync()) view.PageSizesChanged();
+        }
+        catch (OperationCanceledException)
+        {
+            // The tab was closed.
+        }
+    }
+
+    private void UpdateHeader(DocTab tab)
+    {
+        tab.Header.Text = (tab.IsModified ? "● " : "") + tab.Name;
+        ToolTip.SetTip(tab.Header, tab.Path);
+        if (_current == tab) Title = $"{tab.Name} - FastPdf";
+    }
+
+    public void SetPanel(bool open, PanelSection? section)
+    {
+        _state.PanelOpen = open;
+        _panelButton.IsChecked = open;
+        _side.MinWidth = _current is not null && open ? SidePanel.PanelWidth : 0;
+        if (_current is not { View: { } view, Document: { } document } tab) return;
+        if (!open)
+        {
+            _side.Child = null;
+            view.Focus();
+            return;
+        }
+        if (tab.Panel is null)
+        {
+            tab.Panel = new SidePanel(document, view);
+            tab.Panel.AnnotationPicked += a => { view.BringIntoView(a.Page, a.Bounds); EditAnnotation(tab, a); };
+            tab.Panel.Search.Closed += () => { tab.Panel.Search.Clear(); view.Focus(); };
+            section ??= PanelSection.Pages;
+        }
+        _side.Child = tab.Panel;
+        if (section is { } wanted) tab.Panel.Show(wanted);
+    }
+
+    private void OpenSearch() => SetPanel(true, PanelSection.Search);
+
+    private void MoveTab(int step) => Show(_tabs[(_tabs.IndexOf(_current!) + step + _tabs.Count) % _tabs.Count]);
+
+    private void Remember(DocTab tab)
+    {
+        if (tab.View is { } view) _state.Remember(tab.Path, view.State);
+    }
+
+    private void SaveState()
+    {
+        if (_options.SelfTestFolder is not null) return;
+        foreach (var tab in _tabs) Remember(tab);
+        _state.Save(_tabs.Select(t => t.Path), _current?.Path);
+    }
+
+    private async Task CloseTabAsync(DocTab tab)
+    {
+        await FinishEditorAsync(null);
+        if (!_tabs.Contains(tab)) return;
+        if (tab.IsModified && !await MayCloseAsync([tab])) return;
+        var index = _tabs.IndexOf(tab);
+        if (index < 0) return;
+        Remember(tab);
+        _tabs.RemoveAt(index);
+        _strip.Children.RemoveAt(index);
+        if (_current == tab) Show(_tabs.Count > 0 ? _tabs[Math.Min(index, _tabs.Count - 1)] : null);
+        SaveState();
+        if (tab.Document is { } document) await document.CloseAsync();
+    }
+
+    /// <summary>Asks what to do with unsaved annotations. True when the tabs may close.</summary>
+    private async Task<bool> MayCloseAsync(IReadOnlyList<DocTab> unsaved)
+    {
+        var names = string.Join("、", unsaved.Select(t => t.Name));
+        var answer = await Dialogs.ChooseAsync(this, "標註還沒儲存", $"{names} 有還沒儲存的標註，要先儲存嗎？",
+            ("返回", 0, false), ("不儲存", 1, false), ("儲存", 2, true));
+        if (answer != 2) return answer == 1;
+        foreach (var tab in unsaved)
+            if (!await SaveAsync(tab)) return false;
+        return true;
+    }
+
+    protected override void OnClosing(WindowClosingEventArgs e)
+    {
+        base.OnClosing(e);
+        SaveSettings();
+        SaveState();
+        if (_closeConfirmed || _options.SelfTestFolder is not null) return;
+        if (!_tabs.Any(t => t.IsModified) && _printing is null && _editing is null) return;
+        e.Cancel = true;
+        _ = RunSafely(async () =>
+        {
+            if (_printing is not null)
+            {
+                await Dialogs.ShowAsync(this, "正在列印", "列印還沒完成，請等列印結束或先按「取消」。");
+                return;
+            }
+            await FinishEditorAsync(null);
+            var unsaved = _tabs.Where(t => t.IsModified).ToArray();
+            if (unsaved.Length > 0 && !await MayCloseAsync(unsaved)) return;
+            _closeConfirmed = true;
+            Close();
+        });
+    }
+
+    private void SaveSettings()
+    {
+        var maximized = WindowState == WindowState.Maximized;
+        if (_current is not { View.Bounds.Width: > 100 } tab || WindowState == WindowState.Minimized) return;
+        var size = maximized && _options.Settings is { } old ? new Size(old.WindowWidth, old.WindowHeight) : ClientSize;
+        new ViewSettings(size.Width, size.Height, maximized, tab.View.Bounds.Width, RenderScaling).Save();
+    }
+}

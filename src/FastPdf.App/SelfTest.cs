@@ -1,12 +1,14 @@
 using System.Globalization;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Media.Imaging;
 using FastPdf.Engine;
 
 namespace FastPdf.App;
 
 /// <summary>
 /// Runs the real program without a person: FastPdf --selftest [output folder] [pdf] [more pdfs].
-/// Writes result.txt, which ends with "OK" or "FAILED". The program stays open for two seconds
+/// Writes pictures of its windows, and result.txt, which ends with "OK" or "FAILED". The program stays open for two seconds
 /// after ready.txt appears so that a screenshot can be taken.
 /// </summary>
 internal static class SelfTest
@@ -22,13 +24,13 @@ internal static class SelfTest
             await WaitFirstPage(window, files[0], lines);
             foreach (var file in files.Skip(1))
             {
-                await window.OpenAsync(file);
+                window.Open(file);
                 await WaitFirstPage(window, file, lines);
             }
 
             var document = window.CurrentDocument!;
             var view = window.CurrentView!;
-            await document.Source.Prefetch;
+            await ((ChunkedFileSource)document.Source).Prefetch;
             var scroll = await MainWindow.MeasureScrollAsync(view, 6);
             lines.Add(scroll.ToString());
 
@@ -36,12 +38,18 @@ internal static class SelfTest
             var size = document.PageSizes[0];
             var range = await document.SelectTextAsync(0, (72, 78), (size.Width - 72, 78))
                 ?? throw new InvalidOperationException("No text found on the first line.");
-            await document.AddHighlightAsync(range, (255, 225, 60), "selftest");
+            await document.AddMarkupAsync(range, AnnotationKind.Highlight, AppState.Palette[0].Color, "selftest");
             view.PageChanged(0);
             var saved = Path.Combine(folder, "saved.pdf");
             File.Delete(saved);
-            await document.SaveCopyAsync(saved);
+            await document.SaveAsAsync(saved, overwrite: false);
             lines.Add($"saved {new FileInfo(saved).Length} bytes");
+
+            if (files.FirstOrDefault(f => Path.GetFileName(f) == "features.pdf") is { } features)
+            {
+                await TryFeatures(window, folder, features);
+                lines.Add("features work");
+            }
 
             await Task.Delay(500);
             await File.WriteAllTextAsync(Path.Combine(folder, "ready.txt"), "ready");
@@ -49,8 +57,8 @@ internal static class SelfTest
 
             if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("FASTPDF_TEST_PRINTER") is { Length: > 0 } printer)
             {
-                var target = Printing.OpenByName(printer, Math.Min(3, document.PageCount));
-                await window.PrintAsync(document, target, Path.Combine(folder, "printed.pdf"));
+                var target = Printing.OpenByName(printer);
+                await window.PrintAsync(document, new PrintJob([0, 1, 2], PrintScale.ShrinkIfNeeded, true), target, Path.Combine(folder, "printed.pdf"));
                 lines.Add("printed");
             }
             ok = true;
@@ -62,6 +70,86 @@ internal static class SelfTest
         lines.Add(ok ? "OK" : "FAILED");
         await File.WriteAllLinesAsync(Path.Combine(folder, "result.txt"), lines);
         window.Close();
+    }
+
+    /// <summary>Uses search, annotations, saving and page tools the way a person would, on a copy of features.pdf.</summary>
+    private static async Task TryFeatures(MainWindow window, string folder, string file)
+    {
+        var path = Path.Combine(folder, "features-copy.pdf");
+        File.Copy(file, path, overwrite: true);
+        window.Open(path);
+        await WaitFirstPage(window, path, []);
+        var (tab, document, view) = (window.CurrentTab!, window.CurrentDocument!, window.CurrentView!);
+
+        window.SetPanel(true, PanelSection.Search);
+        var search = window.CurrentPanel!.Search;
+        search.Start("外匯風險管理");
+        await Until(() => !search.IsRunning, "The search did not end.");
+        Expect(search.HitCount == 1, $"The search found {search.HitCount} places: {search.Status}");
+        await Picture(window, folder, "search");
+        search.Start("");
+
+        var range = (await document.SelectTextAsync(0, (72, 136), (400, 136)))!;
+        foreach (var kind in new[] { AnnotationKind.Highlight, AnnotationKind.Underline }) await window.MarkAsync(tab, range, kind);
+        await document.AddNoteAsync(0, (300, 250), "自我測試的便利貼", AppState.Palette[1].Color, "selftest");
+        view.PageChanged(0);
+        await window.UndoAsync();
+        await document.RedoAsync();
+        Expect(await window.SaveAsync(tab), "Saving in place failed.");
+        var items = await document.GetItemsAsync(0);
+        Expect(items.Annotations.Count == 3 && !document.IsModified, "The annotations are not as expected.");
+        window.SetPanel(true, PanelSection.Annotations);
+        window.EditAnnotation(tab, items.Annotations[^1]);
+        await Picture(window, folder, "annotations");
+        window.SetPanel(true, PanelSection.Contents);
+        await Picture(window, folder, "contents");
+        window.SetPanel(true, PanelSection.Pages);
+        view.Turn();
+        await Picture(window, folder, "pages");
+        window.SetPanel(false, null);
+
+        foreach (var (name, make) in new (string, Func<Window>)[]
+                 {
+                     ("merge", () => new MergeWindow(MainWindow.Tools, [path, file])), ("split", () => new SplitWindow(MainWindow.Tools, document)),
+                     ("organize", () => new OrganizeWindow(MainWindow.Tools, document)), ("print", () => new PrintWindow(document, 1)),
+                 })
+        {
+            var tool = make();
+            tool.Show(window);
+            await Picture(tool, folder, name);
+            tool.Close();
+        }
+
+        Expect(MainWindow.Tools.IsInstalled, "qpdf is missing.");
+        var merged = Path.Combine(folder, "合併.pdf");
+        await MainWindow.Tools.MergeAsync([path, file], merged, overwrite: true);
+        var parts = await MainWindow.Tools.SplitAsync(document, [new PageRange(1, 1), new PageRange(2, 3)], Directory.CreateDirectory(Path.Combine(folder, "parts")).FullName);
+        window.Open(merged);
+        await WaitFirstPage(window, merged, []);
+        Expect(window.CurrentDocument!.PageCount == 6 && parts.Count == 2, "The page tools gave the wrong pages.");
+    }
+
+    private static void Expect(bool condition, string problem)
+    {
+        if (!condition) throw new InvalidOperationException(problem);
+    }
+
+    private static async Task Until(Func<bool> condition, string problem)
+    {
+        for (var i = 0; i < 200; i++)
+        {
+            if (condition()) return;
+            await Task.Delay(50);
+        }
+        throw new TimeoutException(problem);
+    }
+
+    private static async Task Picture(Window window, string folder, string name)
+    {
+        await Task.Delay(700);
+        using var picture = new RenderTargetBitmap(PixelSize.FromSize(window.ClientSize, 1));
+        picture.Render(window);
+        picture.Save(Path.Combine(folder, $"picture-{name}.png"), new PngBitmapEncoderOptions());
     }
 
     private static async Task WaitFirstPage(MainWindow window, string file, List<string> lines)

@@ -13,11 +13,22 @@ internal static class Dialogs
     public static Task<bool> ConfirmAsync(Window owner, string title, string text, string yes, string no) =>
         Open(owner, title, text, null, (no, false, true), (yes, true, false));
 
+    /// <summary>Asks with any number of buttons. The result of closing the window is the type's zero value.</summary>
+    public static Task<T> ChooseAsync<T>(Window owner, string title, string text, params (string Text, T Result, bool IsDefault)[] choices) =>
+        Open(owner, title, text, null, choices);
+
+    /// <summary>Asks for one line of text. Null when the user cancels.</summary>
+    public static async Task<string?> AskTextAsync(Window owner, string title, string text, string value)
+    {
+        var box = new TextBox { Text = value, Width = 320, MaxLength = 100 };
+        return await Open(owner, title, text, box, ("取消", false, false), ("確定", true, true)) ? box.Text ?? "" : null;
+    }
+
     /// <summary>Null when the user cancels.</summary>
-    public static async Task<string?> AskPasswordAsync(Window owner, bool wrongBefore)
+    public static async Task<string?> AskPasswordAsync(Window owner, string name, bool wrongBefore)
     {
         var box = new TextBox { PasswordChar = '●', Width = 320 };
-        var ok = await Open(owner, "需要密碼", wrongBefore ? "密碼不正確，請再試一次。" : "這份 PDF 有密碼保護，請輸入密碼。",
+        var ok = await Open(owner, "需要密碼", wrongBefore ? $"{name} 的密碼不正確，請再試一次。" : $"{name} 有密碼保護，請輸入密碼。",
             box, ("取消", false, false), ("開啟", true, true));
         return ok ? box.Text ?? "" : null;
     }
@@ -33,7 +44,7 @@ internal static class Dialogs
         foreach (var (label, result, isDefault) in choices)
         {
             var button = new Button { Content = label, IsDefault = isDefault, MinWidth = 80, HorizontalContentAlignment = HorizontalAlignment.Center };
-            if (isDefault) button.Classes.Add("primary");
+            button.Classes.Add(isDefault ? "primary" : "quiet");
             button.Click += (_, _) => window.Close(result);
             buttons.Children.Add(button);
         }

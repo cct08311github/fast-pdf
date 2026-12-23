@@ -4,8 +4,13 @@ using FastPdf.Engine;
 
 namespace FastPdf.App;
 
-/// <summary>A printer chosen by the user, with the pages to print.</summary>
-internal sealed record PrintTarget(nint Dc, nint DevMode, int FirstPage, int LastPage);
+internal enum PrintScale { ShrinkIfNeeded, FitPaper, ActualSize }
+
+/// <summary>What to print. Pages count from 0.</summary>
+internal sealed record PrintJob(IReadOnlyList<int> Pages, PrintScale Scale, bool Annotations);
+
+/// <summary>A printer chosen by the user.</summary>
+internal sealed record PrintTarget(nint Dc, nint DevMode);
 
 /// <summary>Prints pages as pictures, one horizontal strip at a time, so that memory use stays low.</summary>
 [SupportedOSPlatform("windows")]
@@ -15,15 +20,13 @@ internal static partial class Printing
     private const int HorzRes = 8, VertRes = 10, LogPixelsX = 88, LogPixelsY = 90;
     private const int PhysicalWidth = 110, PhysicalHeight = 111, PhysicalOffsetX = 112, PhysicalOffsetY = 113;
 
-    /// <summary>Shows the Windows print window. Null when the user cancels.</summary>
-    public static unsafe PrintTarget? AskUser(nint owner, int pageCount)
+    /// <summary>Shows the Windows print window, for the printer, copies and double-sided printing. Null when the user cancels.</summary>
+    public static unsafe PrintTarget? AskUser(nint owner)
     {
-        const uint returnDc = 0x100, noSelection = 0x4, pageNumbers = 0x2, driverCopies = 0x40000;
-        var limit = (ushort)Math.Min(pageCount, ushort.MaxValue);
+        const uint returnDc = 0x100, noSelection = 0x4, noPageNumbers = 0x8, driverCopies = 0x40000;
         var dialog = new PrintDlgStruct
         {
-            Size = (uint)sizeof(PrintDlgStruct), Owner = owner, Flags = returnDc | noSelection | driverCopies,
-            FromPage = 1, ToPage = limit, MinPage = 1, MaxPage = limit, Copies = 1,
+            Size = (uint)sizeof(PrintDlgStruct), Owner = owner, Flags = returnDc | noSelection | noPageNumbers | driverCopies, Copies = 1,
         };
         if (PrintDlgW(&dialog) == 0)
         {
@@ -31,21 +34,18 @@ internal static partial class Printing
             return error == 0 ? null : throw new IOException($"印表機視窗無法開啟（代碼 {error}）。");
         }
         if (dialog.DevNames != 0) GlobalFree(dialog.DevNames);
-        var range = (dialog.Flags & pageNumbers) != 0;
-        return new PrintTarget(dialog.Dc, dialog.DevMode,
-            range ? Math.Min(dialog.FromPage, dialog.ToPage) - 1 : 0,
-            range ? Math.Max(dialog.FromPage, dialog.ToPage) - 1 : pageCount - 1);
+        return new PrintTarget(dialog.Dc, dialog.DevMode);
     }
 
     /// <summary>Opens a printer by name, without a window. Used by the self-test.</summary>
-    public static PrintTarget OpenByName(string printer, int pageCount)
+    public static PrintTarget OpenByName(string printer)
     {
         var dc = CreateDCW(null, printer, null, 0);
-        return dc != 0 ? new PrintTarget(dc, 0, 0, pageCount - 1) : throw new IOException($"Printer not found: {printer}");
+        return dc != 0 ? new PrintTarget(dc, 0) : throw new IOException($"Printer not found: {printer}");
     }
 
     /// <summary>Prints and then closes the printer. <paramref name="outputFile"/> only applies to file printers.</summary>
-    public static async Task PrintAsync(PdfDocument document, PrintTarget target, string? outputFile,
+    public static async Task PrintAsync(PdfDocument document, PrintJob job, PrintTarget target, string? outputFile,
         IProgress<int> progress, CancellationToken ct)
     {
         try
@@ -55,15 +55,16 @@ internal static partial class Printing
             if (StartDocument(target.Dc, "FastPdf", outputFile) <= 0) throw Failed("開始列印");
             try
             {
-                for (var page = target.FirstPage; page <= target.LastPage; page++)
+                for (var i = 0; i < job.Pages.Count; i++)
                 {
+                    var page = job.Pages[i];
                     ct.ThrowIfCancellationRequested();
                     var size = document.PageSizes[page];
                     SetOrientation(target, size.Width > size.Height);
                     if (StartPage(target.Dc) <= 0) throw Failed("送出頁面");
-                    await PrintPage(document, target.Dc, page, size, ct).ConfigureAwait(false);
+                    await PrintPage(document, target.Dc, page, size, job, ct).ConfigureAwait(false);
                     if (EndPage(target.Dc) <= 0) throw Failed("完成頁面");
-                    progress.Report(page - target.FirstPage + 1);
+                    progress.Report(i + 1);
                 }
                 if (EndDoc(target.Dc) <= 0) throw Failed("完成列印");
             }
@@ -82,17 +83,18 @@ internal static partial class Printing
 
     private static IOException Failed(string step) => new($"印表機回報錯誤：{step}失敗。");
 
-    private static async Task PrintPage(PdfDocument document, nint dc, int page, PageSize size, CancellationToken ct)
+    private static async Task PrintPage(PdfDocument document, nint dc, int page, PageSize size, PrintJob job, CancellationToken ct)
     {
         int dpiX = GetDeviceCaps(dc, LogPixelsX), dpiY = GetDeviceCaps(dc, LogPixelsY);
         int areaWidth = GetDeviceCaps(dc, HorzRes), areaHeight = GetDeviceCaps(dc, VertRes);
 
-        // Print at real size, and shrink only when the page does not fit the printable area.
         var wantWidth = size.Width / 72.0 * dpiX;
         var wantHeight = size.Height / 72.0 * dpiY;
-        var fit = Math.Min(1, Math.Min(areaWidth / wantWidth, areaHeight / wantHeight));
-        // Real size that is only too big because of the unprintable margins stays at real size.
-        if (wantWidth <= GetDeviceCaps(dc, PhysicalWidth) + 1 && wantHeight <= GetDeviceCaps(dc, PhysicalHeight) + 1) fit = 1;
+        var fit = Math.Min(areaWidth / wantWidth, areaHeight / wantHeight);
+        if (job.Scale == PrintScale.ActualSize) fit = 1;
+        if (job.Scale == PrintScale.ShrinkIfNeeded) fit = Math.Min(1, fit);
+        // A page that is only too big because of the unprintable margins stays at real size.
+        if (job.Scale == PrintScale.ShrinkIfNeeded && wantWidth <= GetDeviceCaps(dc, PhysicalWidth) + 1 && wantHeight <= GetDeviceCaps(dc, PhysicalHeight) + 1) fit = 1;
         int width = (int)Math.Round(wantWidth * fit), height = (int)Math.Round(wantHeight * fit);
         int left = (GetDeviceCaps(dc, PhysicalWidth) - width) / 2 - GetDeviceCaps(dc, PhysicalOffsetX);
         int top = (GetDeviceCaps(dc, PhysicalHeight) - height) / 2 - GetDeviceCaps(dc, PhysicalOffsetY);
@@ -106,7 +108,7 @@ internal static partial class Printing
         {
             var rows = Math.Min(StripRows, pixelHeight - y);
             await document.RenderAsync(page, new RenderArea(pixelWidth, pixelHeight, 0, y, pixelWidth, rows),
-                Marshal.UnsafeAddrOfPinnedArrayElement(pixels, 0), stride, PdfPriority.Print, forPrinter: true, ct).ConfigureAwait(false);
+                Marshal.UnsafeAddrOfPinnedArrayElement(pixels, 0), stride, PdfPriority.Print, forPrinter: true, job.Annotations, ct).ConfigureAwait(false);
             // Edges come from the same formula for neighbouring strips, so there is never a gap between them.
             var y1 = (int)((long)y * height / pixelHeight);
             var y2 = (int)((long)(y + rows) * height / pixelHeight);

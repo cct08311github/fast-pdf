@@ -16,6 +16,9 @@ internal sealed record StartOptions(string[] Files, string? SelfTestFolder)
     public Task<EarlyPage?>? FirstPage { get; init; }
     public ViewSettings? Settings { get; init; }
 
+    /// <summary>The document to show first.</summary>
+    public string? StartFile { get; init; }
+
     public static StartOptions Parse(string[] args)
     {
         var selfTest = args.Length >= 2 && args[0] == "--selftest" ? Path.GetFullPath(args[1]) : null;
@@ -36,13 +39,14 @@ internal static partial class Program
         if (instance is null && options.SelfTestFolder is null) return 0;
 
         if (refused.Count > 0) Timing.Log($"protections refused by Windows: {string.Join(", ", refused)}");
-        options = options with { Settings = ViewSettings.Load() };
-        if (options.Files.Length > 0)
+        var state = options.SelfTestFolder is null ? AppState.Load() : new AppState();
+        options = options with { Settings = ViewSettings.Load(), StartFile = options.Files.FirstOrDefault() ?? state.StartTab };
+        if (options.StartFile is { } file)
         {
-            var (document, page) = EarlyPage.Start(options.Files[0], options.Settings);
+            var (document, page) = EarlyPage.Start(file, options.Settings, state.Find(file));
             options = options with { FirstDocument = document, FirstPage = page };
         }
-        return AppBuilder.Configure(() => new FastPdfApp(options, instance))
+        return AppBuilder.Configure(() => new FastPdfApp(options, state, instance))
             .UsePlatformDetect()
             .With(WindowsDrawing())
             .StartWithClassicDesktopLifetime(args, ShutdownMode.OnMainWindowClose);
@@ -72,7 +76,7 @@ internal static partial class Program
     private static partial int GetSystemMetrics(int index);
 }
 
-internal sealed class FastPdfApp(StartOptions options, SingleInstance? instance) : Application
+internal sealed class FastPdfApp(StartOptions options, AppState state, SingleInstance? instance) : Application
 {
     public override void Initialize()
     {
@@ -87,7 +91,7 @@ internal sealed class FastPdfApp(StartOptions options, SingleInstance? instance)
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            var window = new MainWindow(options);
+            var window = new MainWindow(options, state);
             instance?.Listen(window.OpenFromOtherInstance);
             desktop.MainWindow = window;
             Timing.Stage("window built");
