@@ -1,43 +1,58 @@
-# Runs the published program on Windows: self-test, screenshot, printing to a file and start-up time.
+# Runs the published program on Windows: self-test, screenshot, printing to a file, start-up time,
+# and handing a second file to the running window.
 param([Parameter(Mandatory)][string]$Program, [Parameter(Mandatory)][string]$Results, [int]$Starts = 9)
 $ErrorActionPreference = 'Stop'
 $Program = (Resolve-Path $Program).Path
 New-Item -ItemType Directory -Force $Results | Out-Null
 $Results = (Resolve-Path $Results).Path
 $fixtures = (Resolve-Path "$PSScriptRoot/../tests/FastPdf.Tests/fixtures").Path
+$log = "$env:LOCALAPPDATA\FastPdf\timing.log"
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+
+function Invoke-SelfTest([string]$Folder) {
+    $test = Start-Process $Program -PassThru -ArgumentList '--selftest', "`"$Folder`"", "`"$fixtures\A.pdf`"", "`"$fixtures\big.pdf`""
+    for ($i = 0; $i -lt 120 -and -not (Test-Path "$Folder/ready.txt") -and -not $test.HasExited; $i++) { Start-Sleep -Milliseconds 500 }
+    $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $picture = [System.Drawing.Bitmap]::new($screen.Width, $screen.Height)
+    [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
+    $picture.Save("$Folder/screen.png")
+    if (-not $test.WaitForExit(60000)) { $test.Kill(); throw 'The self-test did not finish.' }
+    Get-Content "$Folder/result.txt", "$Folder/timing.log"
+    if ((Get-Content "$Folder/result.txt")[-1] -ne 'OK') { throw 'The self-test failed.' }
+}
+
+function Measure-Start([string]$Name) {
+    Remove-Item $log -ErrorAction SilentlyContinue
+    foreach ($n in 1..$Starts) {
+        $run = Start-Process $Program -PassThru -ArgumentList "`"$fixtures\big.pdf`""
+        for ($i = 0; $i -lt 100; $i++) {
+            Start-Sleep -Milliseconds 100
+            if ((Test-Path $log) -and @(Select-String 'start-up stages' $log).Count -ge $n) { break }
+        }
+        $run.CloseMainWindow() | Out-Null
+        if (-not $run.WaitForExit(5000)) { $run.Kill(); throw 'The window did not close.' }
+    }
+    Copy-Item $log "$Results/startup-$Name.log"
+    $times = @(Select-String 'start to first page (\d+)' $log | ForEach-Object { [int]$_.Matches[0].Groups[1].Value })
+    if ($times.Count -ne $Starts) { throw "Only $($times.Count) of $Starts starts were measured." }
+    if (Select-String 'protections refused' $log) { throw 'Windows refused a protection.' }
+    $sorted = $times | Sort-Object
+    "$Name drawing, start to first page over $Starts starts: median $($sorted[[int](($Starts - 1) / 2)]) ms, lowest $($sorted[0]), highest $($sorted[-1])" |
+        Tee-Object "$Results/startup.txt" -Append
+    Get-Content $log -Tail 1
+}
 
 $printer = Get-Printer -ErrorAction SilentlyContinue | Where-Object Name -eq 'Microsoft Print to PDF'
 if ($printer) { $env:FASTPDF_TEST_PRINTER = $printer.Name } else { Write-Host 'No PDF printer here, so printing is not tested.' }
-
-$test = Start-Process $Program -PassThru -ArgumentList '--selftest', "`"$Results`"", "`"$fixtures\A.pdf`"", "`"$fixtures\big.pdf`""
-for ($i = 0; $i -lt 120 -and -not (Test-Path "$Results/ready.txt") -and -not $test.HasExited; $i++) { Start-Sleep -Milliseconds 500 }
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-$screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-$picture = [System.Drawing.Bitmap]::new($screen.Width, $screen.Height)
-[System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
-$picture.Save("$Results/screen.png")
-if (-not $test.WaitForExit(60000)) { $test.Kill(); throw 'The self-test did not finish.' }
-Get-Content "$Results/result.txt", "$Results/timing.log"
-if ((Get-Content "$Results/result.txt")[-1] -ne 'OK') { throw 'The self-test failed.' }
-
-$log = "$env:LOCALAPPDATA\FastPdf\timing.log"
-Remove-Item $log -ErrorAction SilentlyContinue
-foreach ($n in 1..$Starts) {
-    $run = Start-Process $Program -PassThru -ArgumentList "`"$fixtures\big.pdf`""
-    for ($i = 0; $i -lt 100; $i++) {
-        Start-Sleep -Milliseconds 100
-        if ((Test-Path $log) -and @(Select-String 'start-up stages' $log).Count -ge $n) { break }
-    }
-    $run.CloseMainWindow() | Out-Null
-    if (-not $run.WaitForExit(5000)) { $run.Kill(); throw 'The window did not close.' }
+Invoke-SelfTest "$Results"
+Measure-Start 'normal'
+$env:FASTPDF_TEST_PRINTER = ''
+foreach ($mode in 'simple', 'software') {
+    $env:FASTPDF_DRAWING = $mode
+    Invoke-SelfTest "$Results/$mode"
+    Measure-Start $mode
 }
-Copy-Item $log "$Results/startup.log"
-$times = Select-String 'start to first page (\d+)' $log | ForEach-Object { [int]$_.Matches[0].Groups[1].Value }
-if (@($times).Count -ne $Starts) { throw "Only $(@($times).Count) of $Starts starts were measured." }
-$sorted = $times | Sort-Object
-"Start to first page over $Starts starts: median $($sorted[[int](($Starts - 1) / 2)]) ms, lowest $($sorted[0]), highest $($sorted[-1])" |
-    Tee-Object "$Results/startup.txt"
-Get-Content $log -Tail 4
+$env:FASTPDF_DRAWING = ''
 
 # A second start must hand its file to the running window and end by itself.
 Remove-Item $log

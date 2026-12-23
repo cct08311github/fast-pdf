@@ -43,8 +43,20 @@ internal static class Program
         }
         return AppBuilder.Configure(() => new FastPdfApp(options, instance))
             .UsePlatformDetect()
+            .With(WindowsDrawing())
             .StartWithClassicDesktopLifetime(args, ShutdownMode.OnMainWindowClose);
     }
+
+    /// <summary>
+    /// How the window reaches the screen. FASTPDF_DRAWING exists to compare the ways on one computer:
+    /// "software" uses no graphics card, "simple" uses it without the Windows composition engine.
+    /// </summary>
+    private static Win32PlatformOptions WindowsDrawing() => Environment.GetEnvironmentVariable("FASTPDF_DRAWING") switch
+    {
+        "software" => new Win32PlatformOptions { RenderingMode = [Win32RenderingMode.Software] },
+        "simple" => new Win32PlatformOptions { CompositionMode = [Win32CompositionMode.RedirectionSurface] },
+        _ => new Win32PlatformOptions(),
+    };
 }
 
 internal sealed class FastPdfApp(StartOptions options, SingleInstance? instance) : Application
