@@ -1,37 +1,47 @@
 # fast-pdf
 
-Windows 用的快速 PDF 閱讀器（試作版）。目前可以開檔、多頁籤、捲動、縮放、螢光筆標記後另存新檔、列印。
+Windows 用的快速 PDF 閱讀與標註工具：多頁籤、搜尋、螢光筆與便利貼、合併與拆分、列印。
 
+- 下載：[Releases](https://github.com/cct08311github/fast-pdf/releases) 的 `FastPdf-<版本>-win-x64.zip`，解壓縮後執行 `FastPdf.exe`。操作方式見 [使用說明](tools/使用說明.txt)。
 - 規格與架構：https://claude.ai/artifact/W4JG7nAM3vxYoqCBHddY3X
-- 試作版不會覆蓋任何既有檔案，標記只能另存新檔。
-- 啟動、開檔、捲動與列印的時間寫在 `%LOCALAPPDATA%\FastPdf\timing.log`，不含檔名。
 
 ## 專案內容
 
 | 位置 | 內容 |
 |---|---|
-| `src/FastPdf.Engine` | 唯一呼叫 PDFium 的部分：單一執行緒、依優先順序排隊 |
-| `src/FastPdf.App` | Avalonia 視窗、列印、單一執行個體 |
-| `tests/FastPdf.Tests` | 引擎測試，含損壞檔案 |
-| `tools/check-windows.ps1` | 在 Windows 上實際執行程式並量時間 |
+| `src/FastPdf.Engine` | 唯一呼叫 PDFium 的部分：單一執行緒、依優先順序排隊；另以獨立程序呼叫 qpdf 處理頁面 |
+| `src/FastPdf.App` | Avalonia 視窗、列印、頁籤還原、單一執行個體 |
+| `tests/FastPdf.Tests` | 引擎與頁面工具的測試，含損壞檔案 |
+| `tools/pack.ps1` | 在 Windows 上建置程式資料夾與下載用的 zip |
+| `tools/check-windows.ps1` | 在 Windows 上實際操作程式、截圖並量時間 |
+| `licenses` | 開放原始碼元件的授權文字，隨程式一起發佈 |
 
-## 建置
+## 建置與測試
 
 需要 .NET SDK 10.0.1xx。Native AOT 必須在 Windows 上建置（需要 Visual Studio 的 C++ 工具）：
 
 ```
-dotnet test --project tests/FastPdf.Tests
-dotnet publish src/FastPdf.App -c Release -r win-x64 -o artifacts/FastPdf
+./tools/pack.ps1
+./tools/check-windows.ps1 -Program artifacts/FastPdf/FastPdf.exe -Results artifacts/results
 ```
 
-每個 pull request 也會由 GitHub Actions 建置，成品在該次執行頁面的 `FastPdf-win-x64`。
+`dotnet test --project tests/FastPdf.Tests` 執行測試。頁面工具的測試需要環境變數 `FASTPDF_TEST_QPDF` 指向 qpdf 執行檔，沒有設定時會略過。
 
-## 資安設計
+每個 pull request 由 GitHub Actions 建置並檢查，成品在該次執行頁面的 `FastPdf-win-x64`。
 
-- PDFium 不含 JavaScript 與 XFA；PDF 內的動作與連結不會執行；表單只顯示。
+## 發佈新版
+
+修改 `Directory.Build.props` 的 `Version` 與 `tools/release-notes.md`，合併到 `main`。檢查通過後會自動建立該版本的 release；版本號沒變就不會重複發佈。
+
+## 資料安全
+
+- 直接存回原檔時，先寫入暫存檔並重新開啟檢查，再取代原檔。開啟之後被別人改過的檔案不會被蓋掉。
+- 合併、拆分與重排一律寫成新檔案。
+- 程式不連網路。連結要使用者確認後才交給瀏覽器開啟，PDF 內的其他動作不會執行。
+- PDFium 不含 JavaScript 與 XFA；表單只顯示。
 - 程式庫只從程式資料夾與 System32 載入，不從 PDF 所在的資料夾載入。
-- 已開啟的程式只接受同一位使用者傳來的檔案路徑。
-- 當機回報不含文件內容；列印佇列與時間紀錄不含檔名。
-- 套件版本由 `packages.lock.json` 鎖定，還原時檢查已知漏洞。
+- 密碼不寫入磁碟，也不出現在命令列上。
+- 當機回報不含文件內容；列印佇列與時間紀錄不含檔名。`state.txt` 會記錄開過的檔案路徑。
+- 套件版本由 `packages.lock.json` 鎖定，還原時檢查已知漏洞；qpdf 的下載要符合指定的雜湊值。
 
-已知限制：PDFium 與視窗在同一個程序內，沒有另外的沙箱。
+已知限制：PDFium 與視窗在同一個程序內，沒有另外的沙箱；程式沒有數位簽章。

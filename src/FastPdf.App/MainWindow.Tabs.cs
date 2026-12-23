@@ -179,6 +179,11 @@ internal sealed partial class MainWindow
         {
             tab.Problem = Explain(e);
         }
+        catch (Exception e)
+        {
+            // Without a reason on the tab, showing it again would only try again, without end.
+            tab.Problem = Problems.Explain(e);
+        }
         finally
         {
             tab.IsLoading = false;

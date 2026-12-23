@@ -1,5 +1,5 @@
-# Runs the published program on Windows: self-test, screenshot, printing to a file, start-up time,
-# and handing a second file to the running window.
+# Runs the published program on Windows: self-test of all functions, screenshots, printing to a file, start-up time,
+# handing a second file to the running window, and tabs that come back after a restart.
 param([Parameter(Mandatory)][string]$Program, [Parameter(Mandatory)][string]$Results, [int]$Starts = 9)
 $ErrorActionPreference = 'Stop'
 $Program = (Resolve-Path $Program).Path
@@ -7,11 +7,13 @@ New-Item -ItemType Directory -Force $Results | Out-Null
 $Results = (Resolve-Path $Results).Path
 $fixtures = (Resolve-Path "$PSScriptRoot/../tests/FastPdf.Tests/fixtures").Path
 $log = "$env:LOCALAPPDATA\FastPdf\timing.log"
+$state = "$env:LOCALAPPDATA\FastPdf\state.txt"
+$env:FASTPDF_TEST_REGISTER = '1'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
 function Invoke-SelfTest([string]$Folder) {
-    $test = Start-Process $Program -PassThru -ArgumentList '--selftest', "`"$Folder`"", "`"$fixtures\A.pdf`"", "`"$fixtures\big.pdf`""
-    for ($i = 0; $i -lt 120 -and -not (Test-Path "$Folder/ready.txt") -and -not $test.HasExited; $i++) { Start-Sleep -Milliseconds 500 }
+    $test = Start-Process $Program -PassThru -ArgumentList '--selftest', "`"$Folder`"", "`"$fixtures\A.pdf`"", "`"$fixtures\features.pdf`"", "`"$fixtures\big.pdf`""
+    for ($i = 0; $i -lt 240 -and -not (Test-Path "$Folder/ready.txt") -and -not $test.HasExited; $i++) { Start-Sleep -Milliseconds 500 }
     $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     $picture = [System.Drawing.Bitmap]::new($screen.Width, $screen.Height)
     [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
@@ -22,7 +24,7 @@ function Invoke-SelfTest([string]$Folder) {
 }
 
 function Measure-Start([string]$Name) {
-    Remove-Item $log -ErrorAction SilentlyContinue
+    Remove-Item $log, $state -ErrorAction SilentlyContinue
     foreach ($n in 1..$Starts) {
         $run = Start-Process $Program -PassThru -ArgumentList "`"$fixtures\big.pdf`""
         for ($i = 0; $i -lt 100; $i++) {
@@ -65,6 +67,16 @@ $handed = Select-String 'open to first page.*300 pages' $log
 if (-not $handed) { throw 'The running window did not open the second file.' }
 "Second file: $($handed.Line)" | Tee-Object "$Results/startup.txt" -Append
 
+# A start without files must bring back both tabs, with the last one open.
+Remove-Item $log
+if (@(Select-String '^tab\t' $state).Count -ne 2) { throw 'The open tabs were not remembered.' }
+$again = Start-Process $Program -PassThru
+Start-Sleep -Seconds 3
+$again.CloseMainWindow() | Out-Null
+if (-not $again.WaitForExit(5000)) { $again.Kill(); throw 'The window did not close.' }
+if (-not (Select-String 'start to first page.*300 pages' $log)) { throw 'The last tab did not come back.' }
+'Tabs came back after a restart.' | Tee-Object "$Results/startup.txt" -Append
+
 # Small pictures in the log, for whoever cannot download the results: the window, and the printed page opened again.
 function Show-Picture([string]$Name, [System.Drawing.Image]$Picture) {
     $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
@@ -77,6 +89,7 @@ function Show-Picture([string]$Name, [System.Drawing.Image]$Picture) {
     Write-Host '::endgroup::'
 }
 Show-Picture 'WINDOW' ([System.Drawing.Image]::FromFile("$Results/screen.png"))
+foreach ($name in 'annotations', 'organize') { Show-Picture $name.ToUpper() ([System.Drawing.Image]::FromFile("$Results/picture-$name.png")) }
 if (Test-Path "$Results/printed.pdf") {
     $viewer = Start-Process $Program -PassThru -ArgumentList "`"$Results\printed.pdf`""
     Start-Sleep -Seconds 3

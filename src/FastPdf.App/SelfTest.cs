@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
@@ -51,6 +52,18 @@ internal static class SelfTest
                 lines.Add("features work");
             }
 
+            if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("FASTPDF_TEST_REGISTER") == "1")
+            {
+                // Only on the build machine: this would undo the choice of a person who has registered the program.
+                DefaultApp.Register(Environment.ProcessPath!);
+                Expect(DefaultApp.IsRegistered(Environment.ProcessPath!), "The registration for PDF files is missing.");
+                DefaultApp.Unregister();
+                Expect(!DefaultApp.IsRegistered(Environment.ProcessPath!), "The registration for PDF files was not removed.");
+                lines.Add("registration works");
+            }
+
+            lines.Add(await MeasureTabsAsync(window, folder, files[0]));
+
             await Task.Delay(500);
             await File.WriteAllTextAsync(Path.Combine(folder, "ready.txt"), "ready");
             await Task.Delay(2000);
@@ -70,6 +83,27 @@ internal static class SelfTest
         lines.Add(ok ? "OK" : "FAILED");
         await File.WriteAllLinesAsync(Path.Combine(folder, "result.txt"), lines);
         window.Close();
+    }
+
+    /// <summary>Opens ten documents and measures how long going from one to another takes until its page is on the screen.</summary>
+    private static async Task<string> MeasureTabsAsync(MainWindow window, string folder, string file)
+    {
+        var copies = Enumerable.Range(1, 10).Select(n => Path.Combine(folder, $"tab{n}.pdf")).ToArray();
+        foreach (var copy in copies)
+        {
+            File.Copy(file, copy, overwrite: true);
+            window.Open(copy);
+            await WaitFirstPage(window, copy, []);
+        }
+        var times = new List<double>();
+        foreach (var copy in copies)
+        {
+            var clock = Stopwatch.StartNew();
+            window.Open(copy);
+            await Until(() => window.CurrentDocument?.FilePath == copy && window.CurrentView!.IsDrawn, "The tab did not appear.", 2);
+            times.Add(clock.Elapsed.TotalMilliseconds);
+        }
+        return string.Create(CultureInfo.InvariantCulture, $"switching between 10 tabs: slowest {times.Max():F0} ms");
     }
 
     /// <summary>Uses search, annotations, saving and page tools the way a person would, on a copy of features.pdf.</summary>
@@ -134,12 +168,12 @@ internal static class SelfTest
         if (!condition) throw new InvalidOperationException(problem);
     }
 
-    private static async Task Until(Func<bool> condition, string problem)
+    private static async Task Until(Func<bool> condition, string problem, int interval = 50)
     {
-        for (var i = 0; i < 200; i++)
+        for (var clock = Stopwatch.StartNew(); clock.Elapsed.TotalSeconds < 10;)
         {
             if (condition()) return;
-            await Task.Delay(50);
+            await Task.Delay(interval);
         }
         throw new TimeoutException(problem);
     }

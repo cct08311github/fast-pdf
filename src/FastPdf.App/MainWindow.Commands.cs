@@ -381,7 +381,16 @@ internal sealed partial class MainWindow
         {
             var progress = new Progress<int>(n => { if (_printing is not null) Notify($"列印中 {n} / {total}"); });
             // Printing works on a copy, so that the tab can be closed or changed meanwhile.
-            var copy = await document.CopyAsync();
+            PdfDocument copy;
+            try
+            {
+                copy = await document.CopyAsync();
+            }
+            catch
+            {
+                Printing.Close(target);
+                throw;
+            }
             try { await Task.Run(() => Printing.PrintAsync(copy, job, target, outputFile, progress, stop.Token)); }
             finally { await copy.CloseAsync(); }
             Timing.Log($"print {total} pages {clock.ElapsedMilliseconds} ms");

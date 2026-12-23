@@ -57,6 +57,7 @@ internal sealed class PdfView : Control
     private EarlyPage? _early;
     private bool _firstPageShown;
     private bool _lastFrameBlank;
+    private bool _drawnSinceShown;
 
     private readonly Dictionary<int, PageItems> _items = [];
     private readonly HashSet<int> _loadingItems = [];
@@ -106,6 +107,8 @@ internal sealed class PdfView : Control
     public double Zoom => _zoom;
     public Vector Offset => _offset;
     public Size Content => new(_contentWidth, _contentHeight);
+    /// <summary>Whether the visible pages have been drawn since the view was last put in the window.</summary>
+    public bool IsDrawn => _drawnSinceShown && !_lastFrameBlank;
     public int CurrentPage => PageAt(_offset.Y + Bounds.Height / 3);
     public TextRange? Selection => _selection;
 
@@ -290,6 +293,7 @@ internal sealed class PdfView : Control
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
+        _drawnSinceShown = false;
         _attached = true;
         RequestPages();
     }
@@ -542,6 +546,7 @@ internal sealed class PdfView : Control
             context.DrawRectangle(null, ChosenPen, ToScreen(chosen.Page, chosen.Bounds).Inflate(3), 3, 3);
 
         _lastFrameBlank = blank;
+        _drawnSinceShown = true;
         if (!blank && !_firstPageShown)
         {
             _firstPageShown = true;

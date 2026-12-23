@@ -76,9 +76,14 @@ internal static partial class Printing
         }
         finally
         {
-            DeleteDC(target.Dc);
-            if (target.DevMode != 0) GlobalFree(target.DevMode);
+            Close(target);
         }
+    }
+
+    public static void Close(PrintTarget target)
+    {
+        DeleteDC(target.Dc);
+        if (target.DevMode != 0) GlobalFree(target.DevMode);
     }
 
     private static IOException Failed(string step) => new($"印表機回報錯誤：{step}失敗。");

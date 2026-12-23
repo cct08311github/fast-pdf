@@ -21,7 +21,7 @@ env:
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -30,14 +30,14 @@ jobs:
         with:
           global-json-file: global.json
       - run: dotnet restore FastPdf.slnx --locked-mode
-      - run: dotnet test --project tests/FastPdf.Tests
-      - run: dotnet publish src/FastPdf.App -c Release -r win-x64 -o artifacts/FastPdf
-      - name: Add the instructions and leave out debug files
+      - name: Build the program folder and the download
+        shell: pwsh
+        run: ./tools/pack.ps1
+      - name: Test the engine and the page tools
         shell: pwsh
         run: |
-          Remove-Item artifacts/FastPdf/*.pdb
-          Copy-Item tools/使用說明.txt artifacts/FastPdf
-          Get-ChildItem artifacts/FastPdf | Format-Table Name, Length
+          $env:FASTPDF_TEST_QPDF = (Resolve-Path artifacts/FastPdf/qpdf/qpdf.exe).Path
+          dotnet test --project tests/FastPdf.Tests
       - name: Run the program and measure it
         shell: pwsh
         run: ./tools/check-windows.ps1 -Program artifacts/FastPdf/FastPdf.exe -Results artifacts/results
@@ -50,5 +50,35 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: FastPdf-win-x64
-          path: artifacts/FastPdf
+          path: |
+            artifacts/FastPdf-*.zip
+            artifacts/FastPdf-*.sha256
+            artifacts/version.txt
+            artifacts/release-notes.md
           retention-days: 30
+
+  # A new version number on the main branch becomes a release. The files are the ones the job above built and checked.
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Publish the release
+        run: |
+          gh run download "$GITHUB_RUN_ID" --name FastPdf-win-x64 --dir release
+          version=$(cat release/version.txt)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if gh release view "v$version" > /dev/null 2>&1; then
+            echo "Version $version is already released."
+            exit 0
+          fi
+          (cd release && sha256sum --check ./*.sha256)
+          gh release create "v$version" release/FastPdf-*.zip release/FastPdf-*.sha256 \
+            --target "$GITHUB_SHA" --title "FastPdf $version" --notes-file release/release-notes.md

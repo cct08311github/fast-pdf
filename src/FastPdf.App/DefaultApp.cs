@@ -37,6 +37,14 @@ internal static partial class DefaultApp
         TellWindows();
     }
 
+    public static bool IsRegistered(string program)
+    {
+        using var command = Registry.CurrentUser.OpenSubKey(Classes + Id + @"\shell\open\command");
+        using var with = Registry.CurrentUser.OpenSubKey(Classes + OpenWith);
+        using var list = Registry.CurrentUser.OpenSubKey(Registered);
+        return command?.GetValue(null) as string == $"\"{program}\" \"%1\"" && with?.GetValue(Id) is not null && list?.GetValue("FastPdf") is not null;
+    }
+
     public static void Unregister()
     {
         Registry.CurrentUser.DeleteSubKeyTree(Classes + Id, throwOnMissingSubKey: false);
