@@ -1,0 +1,110 @@
+using System.Globalization;
+using FastPdf.Engine;
+
+namespace FastPdf.App;
+
+/// <summary>
+/// What the program remembers between runs: open tabs, where each document was left, marker colors and the name
+/// that goes on annotations. One line per fact, with values separated by tabs.
+/// </summary>
+internal sealed class AppState
+{
+    private const int MaxSeen = 300, MaxTabs = 100;
+    private static readonly string FilePath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FastPdf", "state.txt");
+
+    /// <summary>Where documents were left, the most recent one last.</summary>
+    private readonly List<(string Path, ViewState State)> _seen = [];
+
+    public List<string> Tabs { get; private set; } = [];
+    public string? CurrentTab { get; private set; }
+
+    /// <summary>The tab to show when the program starts without a file.</summary>
+    public string? StartTab => Tabs.Find(t => t == CurrentTab) ?? Tabs.FirstOrDefault();
+    public string Author { get; set; } = Environment.UserName;
+    public bool PanelOpen { get; set; }
+    public Dictionary<AnnotationKind, PdfColor> Colors { get; } = new()
+    {
+        [AnnotationKind.Highlight] = Palette[0].Color, [AnnotationKind.Note] = Palette[0].Color,
+        [AnnotationKind.Underline] = Palette[5].Color, [AnnotationKind.StrikeOut] = Palette[5].Color,
+    };
+
+    public static IReadOnlyList<(string Name, PdfColor Color)> Palette { get; } =
+    [
+        ("黃色", new(255, 225, 60)), ("綠色", new(140, 224, 140)), ("藍色", new(140, 200, 255)),
+        ("粉紅色", new(255, 160, 200)), ("橘色", new(255, 180, 80)), ("紅色", new(224, 60, 60)),
+    ];
+
+    public ViewState Find(string path) => _seen.FindLast(s => PageTools.SamePath(s.Path, path)).State;
+
+    public void Remember(string path, ViewState state)
+    {
+        _seen.RemoveAll(s => string.Equals(s.Path, path, StringComparison.OrdinalIgnoreCase));
+        _seen.Add((path, state));
+        if (_seen.Count > MaxSeen) _seen.RemoveAt(0);
+    }
+
+    public static AppState Load()
+    {
+        var state = new AppState();
+        try
+        {
+            foreach (var line in File.ReadLines(FilePath)) state.Read(line.Split('\t'));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // The first run, or no access: start with nothing.
+        }
+        return state;
+    }
+
+    private void Read(string[] line)
+    {
+        switch (line)
+        {
+            case ["tab", { Length: > 0 } path] when Tabs.Count < MaxTabs && Path.IsPathFullyQualified(path):
+                Tabs.Add(path);
+                break;
+            case ["current", var path]:
+                CurrentTab = path;
+                break;
+            case ["author", { Length: > 0 and <= 100 } author]:
+                Author = author;
+                break;
+            case ["panel", var open]:
+                PanelOpen = open == "1";
+                break;
+            case ["color", var name, var value] when Enum.TryParse<AnnotationKind>(name, out var kind) && Colors.ContainsKey(kind) &&
+                                                     uint.TryParse(value, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var rgb):
+                Colors[kind] = new PdfColor((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
+                break;
+            case ["seen", var position, var zoom, var turns, { Length: > 0 } path] when
+                double.TryParse(position, NumberStyles.Float, CultureInfo.InvariantCulture, out var p) && p is >= 0 and < int.MaxValue &&
+                double.TryParse(zoom, NumberStyles.Float, CultureInfo.InvariantCulture, out var z) && z is >= 0 and <= PdfView.MaxZoom &&
+                int.TryParse(turns, NumberStyles.None, CultureInfo.InvariantCulture, out var t) && Path.IsPathFullyQualified(path):
+                _seen.Add((path, new ViewState(p, z, t & 3)));
+                break;
+        }
+    }
+
+    public void Save(IEnumerable<string> tabs, string? current)
+    {
+        Tabs = [.. tabs];
+        CurrentTab = current;
+        var lines = new List<string> { $"author\t{Author}", $"panel\t{(PanelOpen ? 1 : 0)}" };
+        lines.AddRange(Colors.Select(c => $"color\t{c.Key}\t{c.Value.R:X2}{c.Value.G:X2}{c.Value.B:X2}"));
+        lines.AddRange(Tabs.Select(t => $"tab\t{t}"));
+        if (current is not null) lines.Add($"current\t{current}");
+        lines.AddRange(_seen.Select(s => string.Create(CultureInfo.InvariantCulture, $"seen\t{s.State.Position:0.####}\t{s.State.Zoom:0.####}\t{s.State.Turns}\t{s.Path}")));
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+            File.WriteAllLines(FilePath + ".new", lines);
+            File.Move(FilePath + ".new", FilePath, overwrite: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Forgetting the open tabs is not worth a message.
+        }
+    }
+}

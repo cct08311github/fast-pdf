@@ -1,0 +1,101 @@
+using System.Runtime.InteropServices;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Styling;
+using Avalonia.Themes.Fluent;
+using FastPdf.Engine;
+
+namespace FastPdf.App;
+
+/// <summary>What the command line asked for.</summary>
+internal sealed record StartOptions(string[] Files, string? SelfTestFolder)
+{
+    /// <summary>The first file starts loading before the window exists, to save time.</summary>
+    public Task<PdfDocument>? FirstDocument { get; init; }
+    public Task<EarlyPage?>? FirstPage { get; init; }
+    public ViewSettings? Settings { get; init; }
+
+    /// <summary>The document to show first.</summary>
+    public string? StartFile { get; init; }
+
+    public static StartOptions Parse(string[] args)
+    {
+        var selfTest = args.Length >= 2 && args[0] == "--selftest" ? Path.GetFullPath(args[1]) : null;
+        var files = (selfTest is null ? args : args[2..]).Select(Path.GetFullPath).ToArray();
+        return new StartOptions(files, selfTest);
+    }
+}
+
+internal static partial class Program
+{
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        Timing.MarkStart();
+        var refused = OperatingSystem.IsWindows() ? ProcessHardening.Apply() : [];
+        var options = StartOptions.Parse(args);
+        using var instance = options.SelfTestFolder is null ? SingleInstance.TryBecomeFirst(options.Files) : null;
+        if (instance is null && options.SelfTestFolder is null) return 0;
+
+        if (refused.Count > 0) Timing.Log($"protections refused by Windows: {string.Join(", ", refused)}");
+        var state = options.SelfTestFolder is null ? AppState.Load() : new AppState();
+        options = options with { Settings = ViewSettings.Load(), StartFile = options.Files.FirstOrDefault() ?? state.StartTab };
+        if (options.StartFile is { } file)
+        {
+            var (document, page) = EarlyPage.Start(file, options.Settings, state.Find(file));
+            options = options with { FirstDocument = document, FirstPage = page };
+        }
+        return AppBuilder.Configure(() => new FastPdfApp(options, state, instance))
+            .UsePlatformDetect()
+            .With(WindowsDrawing())
+            .StartWithClassicDesktopLifetime(args, ShutdownMode.OnMainWindowClose);
+    }
+
+    /// <summary>
+    /// How the window reaches the screen. Drawing without the graphics card starts faster and scrolls at least as
+    /// smoothly on ordinary screens, because pages are finished pictures; very large screens need the card.
+    /// FASTPDF_DRAWING ("software" or "graphics") overrides the choice, to compare both on one computer.
+    /// </summary>
+    private static Win32PlatformOptions WindowsDrawing()
+    {
+        const long largeScreen = 5_000_000;
+        var software = Environment.GetEnvironmentVariable("FASTPDF_DRAWING") switch
+        {
+            "software" => true,
+            "graphics" => false,
+            _ => OperatingSystem.IsWindows() && (long)GetSystemMetrics(0) * GetSystemMetrics(1) < largeScreen,
+        };
+        return software
+            ? new Win32PlatformOptions { RenderingMode = [Win32RenderingMode.Software] }
+            : new Win32PlatformOptions { CompositionMode = [Win32CompositionMode.RedirectionSurface] };
+    }
+
+    /// <summary>Index 0 is the main screen's width and 1 its height, in real pixels.</summary>
+    [LibraryImport("user32")]
+    private static partial int GetSystemMetrics(int index);
+}
+
+internal sealed class FastPdfApp(StartOptions options, AppState state, SingleInstance? instance) : Application
+{
+    public override void Initialize()
+    {
+        RequestedThemeVariant = ThemeVariant.Light;
+        Timing.Stage("platform");
+        Styles.Add(new FluentTheme());
+        Styles.AddRange(Look.Styles());
+        Timing.Stage("theme");
+    }
+
+    public override void OnFrameworkInitializationCompleted()
+    {
+        if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        {
+            var window = new MainWindow(options, state);
+            instance?.Listen(window.OpenFromOtherInstance);
+            desktop.MainWindow = window;
+            Timing.Stage("window built");
+        }
+        base.OnFrameworkInitializationCompleted();
+    }
+}

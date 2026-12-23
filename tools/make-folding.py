@@ -1,0 +1,30 @@
+"""Writes src/FastPdf.Engine/FoldingTable.cs: characters that Unicode NFKC replaces, for searching.
+
+.NET's own Normalize does nothing in a program built without the ICU data files, so the table is built here.
+"""
+import pathlib
+import unicodedata
+
+SKIP = [(0xAC00, 0xD7A3), (0xD800, 0xF8FF), (0xFB50, 0xFDFF), (0xFE70, 0xFEFE)]  # Hangul, private use, Arabic forms
+
+pairs = []
+for code in range(0x80, 0x10000):
+    if any(a <= code <= b for a, b in SKIP):
+        continue
+    char = chr(code)
+    folded = unicodedata.normalize("NFKC", char)
+    if folded != char and len(folded) <= 8 and "\x00" not in folded:
+        pairs.append(char + folded)
+
+escaped = "".join(f"\\u{ord(c):04X}" for c in "\x00".join(pairs))
+path = pathlib.Path(__file__).parent.parent / "src/FastPdf.Engine/FoldingTable.cs"
+path.write_text(
+    "// Written by tools/make-folding.py. Do not edit by hand.\n"
+    "namespace FastPdf.Engine;\n\n"
+    "internal static class FoldingTable\n{\n"
+    "    /// <summary>Entries separated by a zero character: the character, then its replacement.</summary>\n"
+    f'    public const string Entries = "{escaped}";\n'
+    "}\n",
+    encoding="utf-8",
+)
+print(len(pairs), "entries")

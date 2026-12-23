@@ -1,0 +1,172 @@
+namespace FastPdf.Engine;
+
+/// <summary>A selected run of text, with one rectangle per line.</summary>
+public sealed record TextRange(int Page, int Start, int Count, IReadOnlyList<PageRect> Rects);
+
+/// <summary>One place where the searched text was found. The match is Snippet[MatchStart..][..MatchLength].</summary>
+public sealed record SearchHit(int Page, IReadOnlyList<PageRect> Rects, string Snippet, int MatchStart, int MatchLength);
+
+/// <summary>What a search found on one page.</summary>
+public sealed record PageSearch(IReadOnlyList<SearchHit> Hits, bool HasText);
+
+public sealed partial class PdfDocument
+{
+    private const int MaxCharsPerPage = 2_000_000;
+    private const int MaxHitsPerPage = 1000;
+    private const long TextCacheLimit = 40_000_000;
+
+    /// <summary>Text of pages that were searched before. Only used on the PDFium thread.</summary>
+    private readonly Dictionary<int, FoldedText> _textCache = [];
+    private long _textCacheSize;
+
+    /// <summary>Finds the text between two points. Points are in displayed page points. Null when there is no text.</summary>
+    public Task<TextRange?> SelectTextAsync(int pageIndex, (double X, double Y) from, (double X, double Y) to, CancellationToken ct = default) =>
+        PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => WithText(pageIndex, (page, text) =>
+        {
+            var a = CharAt(page, text, pageIndex, from, maxDistance: 40);
+            var b = CharAt(page, text, pageIndex, to, maxDistance: double.MaxValue);
+            return a < 0 || b < 0 ? null : MakeRange(page, text, pageIndex, Math.Min(a, b), Math.Abs(a - b) + 1);
+        }), ct);
+
+    /// <summary>All text of a page. Null when there is none.</summary>
+    public Task<TextRange?> SelectPageAsync(int pageIndex) =>
+        PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => WithText(pageIndex, (page, text) =>
+            MakeRange(page, text, pageIndex, 0, CountChars(text))));
+
+    private TextRange? MakeRange(nint page, nint text, int pageIndex, int start, int count)
+    {
+        var rects = ReadRects(text, start, count).Select(r => ToDisplay(page, pageIndex, r)).ToArray();
+        return rects.Length == 0 ? null : new TextRange(pageIndex, start, count, rects);
+    }
+
+    public Task<string> GetTextAsync(TextRange range)
+    {
+        if (!CanCopyText) throw new InvalidOperationException("這份 PDF 不允許複製文字。");
+        return PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => ReadText(range));
+    }
+
+    private string ReadText(TextRange range) => WithText(range.Page, (_, text) =>
+        ReadChars(text, range.Start, range.Start + Math.Clamp(range.Count, 0, MaxCharsPerPage)));
+
+    private static unsafe string ReadChars(nint text, int start, int end)
+    {
+        if (end <= start) return "";
+        // PDFium writes at most `count` characters and a closing zero.
+        var count = end - start;
+        var buffer = new char[count + 1];
+        fixed (char* p = buffer)
+        {
+            var written = Native.FPDFText_GetText(text, start, count, p);
+            return new string(buffer, 0, Math.Clamp(written - 1, 0, count)).Replace("\u0002\r\n", "").Replace("\u0002", "").Replace("\uFFFE", "");
+        }
+    }
+
+    /// <summary>Searches one page. Damaged pages count as pages without text.</summary>
+    public Task<PageSearch> SearchPageAsync(int pageIndex, string query, CancellationToken ct = default) =>
+        PdfWorker.Shared.RunAsync(PdfPriority.Search, () =>
+        {
+            var folded = FoldedText.FoldQuery(query);
+            if (_textCache.TryGetValue(pageIndex, out var known) &&
+                (folded.Length == 0 || !known.Text.Contains(folded, StringComparison.Ordinal)))
+                return new PageSearch([], known.Text.Length > 0);
+            try
+            {
+                return WithText(pageIndex, (page, text) => Search(page, text, pageIndex, folded));
+            }
+            catch (InvalidOperationException)
+            {
+                return new PageSearch([], false);
+            }
+        }, ct);
+
+    private PageSearch Search(nint page, nint text, int pageIndex, string query)
+    {
+        var content = FoldedTextOf(pageIndex, text);
+        var hits = new List<SearchHit>();
+        for (var at = 0; query.Length > 0 && hits.Count < MaxHitsPerPage;)
+        {
+            at = content.Text.IndexOf(query, at, StringComparison.Ordinal);
+            if (at < 0) break;
+            var start = content.Map[at];
+            var end = content.Map[at + query.Length - 1];
+            var rects = ReadRects(text, start, end - start + 1).Select(r => ToDisplay(page, pageIndex, r)).ToArray();
+            if (rects.Length > 0)
+            {
+                var from = SplitsPair(content.Text, Math.Max(0, at - 12)) ? at - 11 : Math.Max(0, at - 12);
+                var to = Math.Min(content.Text.Length, at + query.Length + 40);
+                if (SplitsPair(content.Text, to)) to--;
+                // Show the text as it is in the document, not as it was prepared for searching.
+                var before = from < at ? ReadChars(text, content.Map[from], start) : "";
+                var match = ReadChars(text, start, end + 1);
+                var after = ReadChars(text, end + 1, content.Map[to - 1] + 1);
+                hits.Add(new SearchHit(pageIndex, rects, before + match + after, before.Length, match.Length));
+            }
+            at += query.Length;
+        }
+        return new PageSearch(hits, content.Text.Length > 0);
+    }
+
+    private static bool SplitsPair(string text, int at) => at > 0 && at < text.Length && char.IsSurrogatePair(text[at - 1], text[at]);
+
+    private FoldedText FoldedTextOf(int pageIndex, nint text)
+    {
+        if (_textCache.TryGetValue(pageIndex, out var known)) return known;
+        var folded = FoldedText.Fold(CountChars(text), i => Native.FPDFText_GetUnicode(text, i));
+        if (_textCacheSize + folded.Text.Length > TextCacheLimit)
+        {
+            _textCache.Clear();
+            _textCacheSize = 0;
+        }
+        _textCache[pageIndex] = folded;
+        _textCacheSize += folded.Text.Length;
+        return folded;
+    }
+
+    private static int CountChars(nint text) => Math.Clamp(Native.FPDFText_CountChars(text), 0, MaxCharsPerPage);
+
+    private T WithText<T>(int pageIndex, Func<nint, nint, T> work) => WithPage(pageIndex, page =>
+    {
+        var text = Native.FPDFText_LoadPage(page);
+        if (text == 0) throw new InvalidOperationException($"The text of page {pageIndex + 1} is damaged.");
+        try { return work(page, text); }
+        finally { Native.FPDFText_ClosePage(text); }
+    });
+
+    /// <summary>The character at a point, or else the nearest one on the nearest line.</summary>
+    private int CharAt(nint page, nint text, int pageIndex, (double X, double Y) point, double maxDistance)
+    {
+        var (x, y) = ToPage(page, pageIndex, point);
+        var hit = Native.FPDFText_GetCharIndexAtPos(text, x, y, 4, 4);
+        if (hit >= 0) return hit;
+
+        var best = -1;
+        var bestScore = double.MaxValue;
+        for (var i = 0; i < CountChars(text); i++)
+        {
+            if (Native.FPDFText_GetCharBox(text, i, out var l, out var r, out var b, out var t) == 0 || r <= l || t <= b) continue;
+            var dx = Math.Max(0, Math.Max(l - x, x - r));
+            var dy = Math.Max(0, Math.Max(b - y, y - t));
+            if (dx > maxDistance || dy > maxDistance) continue;
+            var score = dy * 100 + dx;
+            if (score < bestScore) (best, bestScore) = (i, score);
+        }
+        return best;
+    }
+
+    private static List<FsRectF> ReadRects(nint text, int start, int count)
+    {
+        var rects = new List<FsRectF>();
+        var n = Native.FPDFText_CountRects(text, start, count);
+        for (var i = 0; i < n; i++)
+            if (Native.FPDFText_GetRect(text, i, out var l, out var t, out var r, out var b) != 0 && r > l && t > b)
+                rects.Add(new FsRectF { Left = (float)l, Top = (float)t, Right = (float)r, Bottom = (float)b });
+        return rects;
+    }
+
+    private (double X, double Y) ToPage(nint page, int pageIndex, (double X, double Y) point)
+    {
+        var (w, h) = CoordinateSpace(pageIndex);
+        Native.FPDF_DeviceToPage(page, 0, 0, w, h, 0, (int)(point.X * CoordinateScale), (int)(point.Y * CoordinateScale), out var x, out var y);
+        return (x, y);
+    }
+}

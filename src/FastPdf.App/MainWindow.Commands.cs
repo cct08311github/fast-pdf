@@ -1,0 +1,461 @@
+using System.Diagnostics;
+using System.Globalization;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input.Platform;
+using Avalonia.Platform.Storage;
+using FastPdf.Engine;
+
+namespace FastPdf.App;
+
+/// <summary>What the user can do with the open document.</summary>
+internal sealed partial class MainWindow
+{
+    /// <summary>The open annotation editor. Target is null for a note that is not on the page yet.</summary>
+    private sealed record Editing(DocTab Tab, AnnotationEditor Card, PdfAnnotation? Target, int Page, Point At);
+
+    private AnnotationKind? _tool;
+    private Editing? _editing;
+    private CancellationTokenSource? _printing;
+
+    private void UpdateCommands()
+    {
+        var document = _current?.Document;
+        _save.IsEnabled = document?.IsModified == true;
+        _print.IsEnabled = document?.CanPrint == true && OperatingSystem.IsWindows() && _printing is null;
+        _undo.IsEnabled = document?.CanUndo == true;
+        _redo.IsEnabled = document?.CanRedo == true;
+        _search.IsEnabled = document is not null;
+        foreach (var (kind, button) in _tools)
+        {
+            button.IsEnabled = document?.CanAnnotate == true;
+            button.IsChecked = _tool == kind;
+        }
+        _colorButton.IsEnabled = document?.CanAnnotate == true;
+        _colorDot.Background = Look.Brush(_state.Colors[_tool ?? AnnotationKind.Highlight]);
+    }
+
+    // Annotations
+
+    /// <summary>With text selected, marks that text once. Without, keeps the tool on until it is pressed again.</summary>
+    private async Task UseToolAsync(AnnotationKind kind, bool on)
+    {
+        if (_current is { View.Selection: { } selection } tab && kind != AnnotationKind.Note && _tool is null)
+        {
+            UpdateCommands();
+            await MarkAsync(tab, selection, kind);
+            return;
+        }
+        SetTool(on ? kind : null);
+    }
+
+    private void SetTool(AnnotationKind? tool)
+    {
+        _tool = tool;
+        if (CurrentView is { } view)
+        {
+            view.PlacingNote = tool == AnnotationKind.Note;
+            view.Focus();
+        }
+        UpdateCommands();
+    }
+
+    public async Task MarkAsync(DocTab tab, TextRange range, AnnotationKind kind)
+    {
+        if (tab is not { Document: { CanAnnotate: true } document, View: { } view }) return;
+        await document.AddMarkupAsync(range, kind, _state.Colors[kind], _state.Author);
+        view.SetSelection(null);
+        Edited(tab, range.Page);
+    }
+
+    private void Edited(DocTab tab, int page)
+    {
+        tab.View?.PageChanged(page);
+        tab.Panel?.PageChanged(page);
+        UpdateHeader(tab);
+        UpdateCommands();
+    }
+
+    public void EditAnnotation(DocTab tab, PdfAnnotation annotation)
+    {
+        if (tab is not { View: { } view, Document: { } document }) return;
+        if (!document.CanAnnotate)
+        {
+            if (annotation.Contents.Length > 0) Notify(SafeText.Line(annotation.Contents));
+            return;
+        }
+        var card = new AnnotationEditor(annotation, annotation.Color ?? _state.Colors[AnnotationKind.Highlight]);
+        OpenCard(new Editing(tab, card, annotation, annotation.Page, default), view.ToScreen(annotation.Page, annotation.Bounds));
+        view.Choose(annotation);
+    }
+
+    private void NewNote(DocTab tab, int page, Point at)
+    {
+        if (tab.View is not { } view) return;
+        SetTool(null);
+        var card = new AnnotationEditor(null, _state.Colors[AnnotationKind.Note]);
+        OpenCard(new Editing(tab, card, null, page, at), view.ToScreen(page, new PageRect(at.X, at.Y, 20, 20)));
+    }
+
+    private void OpenCard(Editing editing, Rect anchor)
+    {
+        CloseCard();
+        _editing = editing;
+        editing.Card.Finished += result => _ = RunSafely(() => FinishEditorAsync(result));
+        editing.Card.Cancelled += () => { CloseCard(); editing.Tab.View?.Focus(); };
+        Grid.SetColumn(editing.Card, 1);
+        // Styles only apply to controls that are in the window, so it goes in before it is measured.
+        _body.Children.Add(editing.Card);
+        editing.Card.Measure(Size.Infinity);
+        var (room, size) = (_host.Bounds.Size, editing.Card.DesiredSize);
+        var below = anchor.Bottom + 8;
+        var top = below + size.Height <= room.Height ? below : Math.Max(4, anchor.Y - size.Height - 8);
+        editing.Card.Margin = new Thickness(Math.Clamp(anchor.X, 4, Math.Max(4, room.Width - size.Width - 4)), Math.Min(top, Math.Max(4, room.Height - size.Height - 4)), 0, 0);
+    }
+
+    private void CloseCard()
+    {
+        if (_editing is not { } editing) return;
+        _editing = null;
+        _body.Children.Remove(editing.Card);
+        editing.Tab.View?.Choose(null);
+    }
+
+    /// <summary>Closes the editor and keeps what was typed. Null takes the editor's own content.</summary>
+    private async Task FinishEditorAsync(EditorResult? result)
+    {
+        if (_editing is not { Tab: { Document: { } document } tab } editing) return;
+        result ??= editing.Card.Result();
+        CloseCard();
+        if (editing.Target is not { } target)
+        {
+            if (result.Text.Trim().Length == 0) return;
+            await document.AddNoteAsync(editing.Page, (editing.At.X, editing.At.Y), result.Text, result.Color ?? _state.Colors[AnnotationKind.Note], _state.Author);
+        }
+        else if (result.Delete)
+        {
+            await document.DeleteAsync(target);
+        }
+        else
+        {
+            var (textChanged, color) = (target.Own && result.Text != target.Contents, target.Own ? result.Color : null);
+            if (!textChanged && color is null) return;
+            if (color is { } changed) await document.SetColorAsync(target, changed);
+            if (textChanged) await document.SetContentsAsync(target, result.Text);
+        }
+        Edited(tab, editing.Page);
+    }
+
+    /// <summary>Escape: closes the editor, then ends the tool, then clears the selection and the search.</summary>
+    private Task StopAsync()
+    {
+        if (_editing is not null) CloseCard();
+        else if (_tool is not null) SetTool(null);
+        else
+        {
+            CurrentView?.SetSelection(null);
+            CurrentPanel?.Search.Clear();
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task UndoAsync() => StepAsync(d => d.UndoAsync());
+    public Task RedoAsync() => StepAsync(d => d.RedoAsync());
+
+    private async Task StepAsync(Func<PdfDocument, Task<int?>> step)
+    {
+        await FinishEditorAsync(null);
+        if (_current is not { Document: { } document } tab || await step(document) is not { } page) return;
+        Edited(tab, page);
+        if (tab.View is { } view && view.CurrentPage != page) view.GoToPage(page);
+    }
+
+    private async Task ChangeAuthorAsync()
+    {
+        var name = await Dialogs.AskTextAsync(this, "標註上的姓名", "之後新增的標註會寫上這個姓名，看得到文件的人都看得到。", _state.Author);
+        if (SafeText.Line(name ?? "") is { Length: > 0 } author) _state.Author = author;
+        SaveState();
+    }
+
+    // Text and links
+
+    private async Task CopyAsync()
+    {
+        if (_current is not { Document: { } document, View.Selection: { } selection } || Clipboard is not { } clipboard) return;
+        if (!document.CanCopyText)
+        {
+            Notify("這份 PDF 不允許複製文字");
+            return;
+        }
+        await clipboard.SetTextAsync(await document.GetTextAsync(selection));
+        Notify("已複製文字");
+    }
+
+    private async Task SelectPageAsync()
+    {
+        if (_current is not { Document: { } document, View: { } view }) return;
+        var range = await document.SelectPageAsync(view.CurrentPage);
+        view.SetSelection(range);
+        if (range is null) Notify("這一頁沒有可選取的文字");
+    }
+
+    private void ShowViewMenu(DocTab tab)
+    {
+        if (tab is not { View: { } view, Document: { } document }) return;
+        var menu = new MenuFlyout();
+        if (view.Selection is { } selection)
+        {
+            menu.Items.Add(MenuEntry("複製（Ctrl+C）", CopyAsync));
+            if (document.CanAnnotate)
+                foreach (var kind in new[] { AnnotationKind.Highlight, AnnotationKind.Underline, AnnotationKind.StrikeOut })
+                    menu.Items.Add(MenuEntry(Look.NameOf(kind), () => MarkAsync(tab, selection, kind)));
+            menu.Items.Add(new Separator());
+        }
+        menu.Items.Add(MenuEntry("選取本頁文字（Ctrl+A）", SelectPageAsync));
+        menu.Items.Add(MenuEntry("搜尋（Ctrl+F）", () => { OpenSearch(); return Task.CompletedTask; }));
+        menu.ShowAt(view, showAtPointer: true);
+    }
+
+    /// <summary>Goes to a place in the document. A web address only opens after the user has seen it in full.</summary>
+    private async Task FollowAsync(DocTab tab, PageLink link)
+    {
+        if (link.Target is { } target && tab is { Document: { } document, View: { } view })
+        {
+            view.GoTo(target.Page, await document.LocateAsync(target));
+            return;
+        }
+        if (!Uri.TryCreate(link.Address, UriKind.Absolute, out var address) || address.Scheme is not ("http" or "https" or "mailto"))
+        {
+            Notify("這個連結不是網址，為了安全不會開啟");
+            return;
+        }
+        // The readable form can hide look-alike letters, so show what the browser really gets.
+        var shown = address.Scheme == "mailto" ? address.AbsoluteUri : new UriBuilder(address) { Host = address.IdnHost }.Uri.AbsoluteUri;
+        if (!await Dialogs.ConfirmAsync(this, "開啟連結", $"文件裡的連結要開啟：\n\n{shown}", "開啟", "取消")) return;
+        Process.Start(new ProcessStartInfo(shown) { UseShellExecute = true })?.Dispose();
+    }
+
+    // Saving
+
+    private async Task SaveCurrentAsync()
+    {
+        await FinishEditorAsync(null);
+        if (_current is { Document.IsModified: true } tab) await SaveAsync(tab);
+    }
+
+    /// <summary>True when the annotations are in a file.</summary>
+    public async Task<bool> SaveAsync(DocTab tab)
+    {
+        var document = tab.Document!;
+        string? problem = null;
+        if (document.IsSigned)
+        {
+            if (!await Dialogs.ConfirmAsync(this, "這份文件有數位簽章", "加上標註會讓簽章失效，所以只能另存成新檔案，原檔不受影響。", "另存新檔", "取消")) return false;
+            return await SaveAsAsync(tab);
+        }
+        try
+        {
+            Notify("儲存中…");
+            await document.SaveAsync();
+            Saved(tab, "已儲存");
+            return true;
+        }
+        catch (FileChangedException)
+        {
+            problem = "檔案在開啟之後被改過或移走了。為了不蓋掉別人的修改，請另存成新檔案。";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Timing.Log($"save failed: {e.GetType().Name} {e.HResult:X8}");
+            problem = $"無法寫回原檔，原檔沒有變動，標註也還在這裡。\n{Problems.Explain(e)}";
+        }
+        return await Dialogs.ConfirmAsync(this, "沒有儲存", $"{tab.Name}\n\n{problem}", "另存新檔", "返回") && await SaveAsAsync(tab);
+    }
+
+    private async Task<bool> SaveAsAsync(DocTab tab)
+    {
+        await FinishEditorAsync(null);
+        if (await AskNewFileAsync(this, "另存新檔", Path.GetFileNameWithoutExtension(tab.Path) + "-標註", tab.Path) is not { } path) return false;
+        if (_tabs.Any(t => t != tab && PageTools.SamePath(t.Path, path)))
+        {
+            await Dialogs.ShowAsync(this, "請換一個檔名", "這個檔案正在另一個頁籤開啟。");
+            return false;
+        }
+        Notify("儲存中…");
+        await tab.Document!.SaveAsAsync(path, overwrite: true);
+        tab.Path = path;
+        Saved(tab, "已另存新檔");
+        SaveState();
+        return true;
+    }
+
+    private void Saved(DocTab tab, string message)
+    {
+        UpdateHeader(tab);
+        UpdateCommands();
+        Notify(message);
+    }
+
+    /// <summary>Asks for a file name. Windows asks before an existing file is replaced.</summary>
+    public static async Task<string?> AskNewFileAsync(Window owner, string title, string name, string? near)
+    {
+        var folder = near is null ? null : await owner.StorageProvider.TryGetFolderFromPathAsync(Path.GetDirectoryName(near)!);
+        var file = await owner.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = title, SuggestedFileName = name, SuggestedStartLocation = folder, DefaultExtension = "pdf", ShowOverwritePrompt = true, FileTypeChoices = [PdfFiles],
+        });
+        return file?.TryGetLocalPath();
+    }
+
+    // Pages
+
+    public static PageTools Tools { get; } = new(Path.Combine(AppContext.BaseDirectory, "qpdf", OperatingSystem.IsWindows() ? "qpdf.exe" : "qpdf"));
+
+    private async Task MergeAsync()
+    {
+        await FinishEditorAsync(null);
+        var unsaved = _tabs.Where(t => t.IsModified).ToArray();
+        if (unsaved.Length > 0 && !await MayUsePagesAsync(unsaved)) return;
+        var start = _current?.Document is not null ? new[] { _current.Path } : [];
+        if (await new MergeWindow(Tools, start).ShowDialog<string?>(this) is { } output) Open(output);
+    }
+
+    private async Task SplitAsync()
+    {
+        if (await PagesReadyAsync() is not { } document) return;
+        if (await new SplitWindow(Tools, document).ShowDialog<int?>(this) is { } count) Notify($"已拆分成 {count} 個檔案");
+    }
+
+    private async Task OrganizeAsync()
+    {
+        if (await PagesReadyAsync() is not { } document) return;
+        if (await new OrganizeWindow(Tools, document).ShowDialog<string?>(this) is { } output) Open(output);
+    }
+
+    private async Task<PdfDocument?> PagesReadyAsync()
+    {
+        await FinishEditorAsync(null);
+        if (_current is not { Document: { } document } tab)
+        {
+            Notify("請先開啟一份 PDF");
+            return null;
+        }
+        if (!document.CanChangePages)
+        {
+            await Dialogs.ShowAsync(this, "不允許變更頁面", "這份 PDF 的權限設定不允許拆分或重排頁面。");
+            return null;
+        }
+        return !tab.IsModified || await MayUsePagesAsync([tab]) ? document : null;
+    }
+
+    /// <summary>Page tools read the files on disk, so unsaved annotations would be missing.</summary>
+    private async Task<bool> MayUsePagesAsync(IReadOnlyList<DocTab> unsaved)
+    {
+        if (!await Dialogs.ConfirmAsync(this, "請先儲存標註", $"{string.Join("、", unsaved.Select(t => t.Name))} 有還沒儲存的標註，要先儲存才能處理頁面。", "儲存並繼續", "取消")) return false;
+        foreach (var tab in unsaved)
+            if (!await SaveAsync(tab)) return false;
+        return true;
+    }
+
+    // Printing
+
+    private async Task PrintAsync()
+    {
+        await FinishEditorAsync(null);
+        if (_current is not { Document: { } document, View: { } view } || _printing is not null || !OperatingSystem.IsWindows()) return;
+        if (await new PrintWindow(document, view.CurrentPage).ShowDialog<PrintJob?>(this) is not { } job) return;
+        if (Printing.AskUser(TryGetPlatformHandle()?.Handle ?? 0) is not { } target) return;
+        await PrintAsync(document, job, target, null);
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public async Task PrintAsync(PdfDocument document, PrintJob job, PrintTarget target, string? outputFile)
+    {
+        using var stop = _printing = new CancellationTokenSource();
+        var total = job.Pages.Count;
+        var clock = Stopwatch.StartNew();
+        _cancelWork.IsVisible = true;
+        UpdateCommands();
+        Notify($"列印中 0 / {total}");
+        try
+        {
+            var progress = new Progress<int>(n => { if (_printing is not null) Notify($"列印中 {n} / {total}"); });
+            // Printing works on a copy, so that the tab can be closed or changed meanwhile.
+            PdfDocument copy;
+            try
+            {
+                copy = await document.CopyAsync();
+            }
+            catch
+            {
+                Printing.Close(target);
+                throw;
+            }
+            try { await Task.Run(() => Printing.PrintAsync(copy, job, target, outputFile, progress, stop.Token)); }
+            finally { await copy.CloseAsync(); }
+            Timing.Log($"print {total} pages {clock.ElapsedMilliseconds} ms");
+            _printing = null;
+            Notify($"已送出列印（{total} 頁）");
+        }
+        catch
+        {
+            _printing = null;
+            Notify("列印未完成");
+            throw;
+        }
+        finally
+        {
+            _cancelWork.IsVisible = false;
+            UpdateCommands();
+        }
+    }
+
+    // Program
+
+    private async Task RegisterAsync()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        if (!await Dialogs.ConfirmAsync(this, "設為預設 PDF 程式",
+                "FastPdf 會登記在你的 Windows 帳號（不影響其他人，也不需要系統管理員），接著開啟 Windows 設定。\n\n" +
+                $"請在「.pdf」那一項選 FastPdf。\n\n程式位置：{Environment.ProcessPath}\n之後搬移資料夾，要再做一次。", "登記並開啟設定", "取消")) return;
+        DefaultApp.Register(Environment.ProcessPath!);
+        DefaultApp.OpenSettings();
+    }
+
+    private async Task UnregisterAsync()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        DefaultApp.Unregister();
+        await Dialogs.ShowAsync(this, "已取消", "FastPdf 的登記已移除。Windows 下次開 PDF 時會請你選擇程式。");
+    }
+
+    private Task AboutAsync()
+    {
+        var version = typeof(MainWindow).Assembly.GetName().Version;
+        return Dialogs.ShowAsync(this, "關於 FastPdf",
+            $"FastPdf {version?.ToString(3)}\n\nPDF 顯示：PDFium（BSD 授權）\n頁面處理：qpdf（Apache 2.0 授權）\n介面：Avalonia（MIT 授權）\n\n程式不會連上網路，也不會把文件傳到任何地方。");
+    }
+
+    private async Task ScrollTestAsync()
+    {
+        if (CurrentView is not { } view) return;
+        Notify("捲動測試中，請先不要操作");
+        var r = await MeasureScrollAsync(view, 10);
+        await Dialogs.ShowAsync(this, "捲動測試結果",
+            $"最長停頓：{r.LongestGapMs:F0} 毫秒（目標 100 以下）\n超過 100 毫秒的次數：{r.GapsOver100Ms}\n" +
+            $"每秒畫面數：{r.Frames / r.Seconds:F0}\n頁面還沒畫好的比例：{r.BlankPercent:F1}%");
+    }
+
+    public static async Task<ScrollResult> MeasureScrollAsync(PdfView view, int seconds)
+    {
+        var r = await view.MeasureScrollAsync(TimeSpan.FromSeconds(seconds), 2500);
+        Timing.Log(string.Create(CultureInfo.InvariantCulture, $"scroll longest gap {r.LongestGapMs:F0} ms, over 100 ms {r.GapsOver100Ms}, {r.Frames / r.Seconds:F0} frames/s, blank {r.BlankPercent:F1}%"));
+        return r;
+    }
+
+    private async Task ShowLogAsync()
+    {
+        var lines = File.Exists(Timing.LogPath) ? await File.ReadAllLinesAsync(Timing.LogPath) : [];
+        await Dialogs.ShowAsync(this, "時間紀錄", $"{string.Join('\n', lines.TakeLast(15))}\n\n檔案位置：{Timing.LogPath}");
+    }
+}
