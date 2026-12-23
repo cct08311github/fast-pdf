@@ -8,11 +8,11 @@ public readonly record struct PageSize(float Width, float Height);
 /// <summary>A rectangle in points, measured from the top left of the page as it is displayed.</summary>
 public readonly record struct PageRect(double X, double Y, double Width, double Height);
 
-/// <summary>A selected run of text, with one rectangle per line.</summary>
-public sealed record TextRange(int Page, int Start, int Count, IReadOnlyList<PageRect> Rects);
-
-/// <summary>Part of a page to render. All values are pixels; the page itself is PageWidth x PageHeight.</summary>
-public readonly record struct RenderArea(int PageWidth, int PageHeight, int X, int Y, int Width, int Height);
+/// <summary>
+/// Part of a page to render. All values are pixels; the page itself is PageWidth x PageHeight after turning it
+/// clockwise by <paramref name="Turns"/> quarter turns.
+/// </summary>
+public readonly record struct RenderArea(int PageWidth, int PageHeight, int X, int Y, int Width, int Height, int Turns = 0);
 
 public enum OpenError { File, Format, Password, Security, TooLarge, Other }
 
@@ -23,7 +23,7 @@ public sealed class PdfOpenException(OpenError error, Exception? inner = null)
 }
 
 /// <summary>One open PDF. Every PDFium call runs on <see cref="PdfWorker"/>.</summary>
-public sealed class PdfDocument
+public sealed partial class PdfDocument
 {
     private const int CoordinateScale = 16;
     private const int SizesReadAtOpen = 20;
@@ -32,8 +32,7 @@ public sealed class PdfDocument
     /// <summary>A file can claim any page size. This limit keeps every later pixel calculation inside an int.</summary>
     private const float MaxPagePoints = 200_000;
 
-    private readonly ChunkedFileSource _source;
-    private readonly HashSet<int> _editedPages = [];
+    private readonly IByteSource _source;
     private readonly string? _password;
     private GCHandle _sourceHandle;
     private unsafe FileAccessStruct* _access;
@@ -42,8 +41,10 @@ public sealed class PdfDocument
     private nint _form;
     private bool _closed;
 
-    public string FilePath => _source.FilePath;
-    public ChunkedFileSource Source => _source;
+    /// <summary>Changes when the document is saved under another name.</summary>
+    public string FilePath { get; private set; }
+
+    public IByteSource Source => _source;
     public int PageCount { get; private set; }
 
     /// <summary>Pages past the first few hold the first page's size until <see cref="LoadPageSizesAsync"/> ends.</summary>
@@ -55,14 +56,18 @@ public sealed class PdfDocument
     public bool CanPrint { get; private set; }
     public bool CanPrintHighQuality { get; private set; }
     public bool CanAnnotate { get; private set; }
+    public bool CanCopyText { get; private set; }
+    public bool CanChangePages { get; private set; }
 
-    /// <summary>True when there are highlights that have not been saved.</summary>
-    public bool IsModified { get; private set; }
+    /// <summary>The form uses XFA, which PDFium cannot show.</summary>
+    public bool IsXfaForm { get; private set; }
 
-    private PdfDocument(ChunkedFileSource source, string? password)
+    private PdfDocument(IByteSource source, string path, string? password)
     {
         _source = source;
+        FilePath = path;
         _password = password;
+        if (source is ChunkedFileSource file) _stamp = new FileStamp(file.Length, file.LastWriteUtc);
     }
 
     public static async Task<PdfDocument> OpenAsync(string path, string? password = null, bool prefetch = true)
@@ -77,9 +82,14 @@ public sealed class PdfDocument
         {
             throw new PdfOpenException(OpenError.File, e);
         }
+        return await OpenAsync(source, path, password).ConfigureAwait(false);
+    }
+
+    private static async Task<PdfDocument> OpenAsync(IByteSource source, string path, string? password)
+    {
         if (OperatingSystem.IsWindows() && source.Length > uint.MaxValue)
         {
-            source.Dispose();
+            await source.DisposeAsync().ConfigureAwait(false);
             throw new PdfOpenException(OpenError.TooLarge);
         }
 
@@ -92,7 +102,7 @@ public sealed class PdfDocument
             source.Read(source.Length - 1, one);
         }).ConfigureAwait(false);
 
-        var document = new PdfDocument(source, password);
+        var document = new PdfDocument(source, path, password);
         try
         {
             await PdfWorker.Shared.RunAsync(PdfPriority.Visible, document.Load).ConfigureAwait(false);
@@ -141,11 +151,15 @@ public sealed class PdfDocument
 
         IsEncrypted = Native.FPDF_GetSecurityHandlerRevision(_doc) >= 0;
         IsSigned = Native.FPDF_GetSignatureCount(_doc) > 0;
-        HasForm = Native.FPDF_GetFormType(_doc) != 0;
+        var formType = Native.FPDF_GetFormType(_doc);
+        HasForm = formType != 0;
+        IsXfaForm = formType is 2 or 3;
         var permissions = (uint)Native.FPDF_GetDocPermissions(_doc).Value;
         CanPrint = (permissions & (1 << 2)) != 0;
         CanPrintHighQuality = (permissions & (1 << 11)) != 0;
         CanAnnotate = (permissions & (1 << 5)) != 0;
+        CanCopyText = (permissions & (1 << 4)) != 0;
+        CanChangePages = (permissions & (1 << 10 | 1 << 3)) != 0;
 
         if (HasForm)
         {
@@ -192,10 +206,11 @@ public sealed class PdfDocument
     /// the returned task ends. That also holds after cancellation: the task never ends while PDFium is writing.
     /// </summary>
     public Task RenderAsync(int pageIndex, RenderArea area, nint pixels, int stride, PdfPriority priority,
-        bool forPrinter = false, CancellationToken ct = default) =>
-        PdfWorker.Shared.RunAsync(priority, () => Render(pageIndex, area, pixels, stride, priority, forPrinter, ct), ct);
+        bool forPrinter = false, bool annotations = true, CancellationToken ct = default) =>
+        PdfWorker.Shared.RunAsync(priority, () => Render(pageIndex, area, pixels, stride, priority, forPrinter, annotations, ct), ct);
 
-    private unsafe void Render(int pageIndex, RenderArea area, nint pixels, int stride, PdfPriority priority, bool forPrinter, CancellationToken ct)
+    private unsafe void Render(int pageIndex, RenderArea area, nint pixels, int stride, PdfPriority priority,
+        bool forPrinter, bool annotations, CancellationToken ct)
     {
         WithPage(pageIndex, page =>
         {
@@ -207,9 +222,9 @@ public sealed class PdfDocument
             try
             {
                 Native.FPDFBitmap_FillRect(bitmap, 0, 0, area.Width, area.Height, 0xFFFFFFFF);
-                var flags = Native.RenderAnnot | (forPrinter ? Native.RenderPrinting : 0);
+                var flags = (annotations ? Native.RenderAnnot : 0) | (forPrinter ? Native.RenderPrinting : 0);
                 var pause = new PauseStruct { Version = 1, NeedToPauseNow = &NeedToPause, User = GCHandle.ToIntPtr(pauseHandle) };
-                var status = Native.FPDF_RenderPageBitmap_Start(bitmap, page, -area.X, -area.Y, area.PageWidth, area.PageHeight, 0, flags, &pause);
+                var status = Native.FPDF_RenderPageBitmap_Start(bitmap, page, -area.X, -area.Y, area.PageWidth, area.PageHeight, area.Turns & 3, flags, &pause);
                 try
                 {
                     while (status == Native.StatusToBeContinued)
@@ -225,7 +240,7 @@ public sealed class PdfDocument
                 }
                 if (status != Native.StatusDone) throw new InvalidOperationException($"PDFium could not render page {pageIndex + 1}.");
                 if (_form != 0)
-                    Native.FPDF_FFLDraw(_form, bitmap, page, -area.X, -area.Y, area.PageWidth, area.PageHeight, 0, flags);
+                    Native.FPDF_FFLDraw(_form, bitmap, page, -area.X, -area.Y, area.PageWidth, area.PageHeight, area.Turns & 3, flags);
             }
             finally
             {
@@ -234,160 +249,6 @@ public sealed class PdfDocument
             }
             return true;
         });
-    }
-
-    /// <summary>Finds the text between two points. Points are in displayed page points. Null when there is no text.</summary>
-    public Task<TextRange?> SelectTextAsync(int pageIndex, (double X, double Y) from, (double X, double Y) to, CancellationToken ct = default) =>
-        PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => WithPage(pageIndex, page =>
-        {
-            var text = Native.FPDFText_LoadPage(page);
-            if (text == 0) return null;
-            try
-            {
-                var a = CharAt(page, text, pageIndex, from);
-                var b = CharAt(page, text, pageIndex, to);
-                if (a < 0 || b < 0) return null;
-                var start = Math.Min(a, b);
-                var count = Math.Abs(a - b) + 1;
-                var rects = ReadRects(text, start, count).Select(r => ToDisplay(page, pageIndex, r)).ToArray();
-                return rects.Length == 0 ? null : new TextRange(pageIndex, start, count, rects);
-            }
-            finally
-            {
-                Native.FPDFText_ClosePage(text);
-            }
-        }), ct);
-
-    /// <summary>Adds a highlight that other PDF readers can show and print.</summary>
-    public Task AddHighlightAsync(TextRange range, (byte R, byte G, byte B) color, string author)
-    {
-        if (!CanAnnotate) throw new InvalidOperationException("This PDF does not allow comments.");
-        return PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => WithPage(range.Page, page =>
-        {
-            var text = Native.FPDFText_LoadPage(page);
-            List<FsRectF> rects;
-            try { rects = ReadRects(text, range.Start, range.Count); }
-            finally { Native.FPDFText_ClosePage(text); }
-            if (rects.Count == 0) return false;
-
-            var annot = Native.FPDFPage_CreateAnnot(page, Native.AnnotHighlight);
-            if (annot == 0) throw new InvalidOperationException("PDFium could not create the highlight.");
-            try
-            {
-                var ok = Native.FPDFAnnot_SetColor(annot, 0, color.R, color.G, color.B, 255) != 0;
-                foreach (var r in rects)
-                    ok &= Native.FPDFAnnot_AppendAttachmentPoints(annot, new FsQuad
-                    {
-                        X1 = r.Left, Y1 = r.Top, X2 = r.Right, Y2 = r.Top,
-                        X3 = r.Left, Y3 = r.Bottom, X4 = r.Right, Y4 = r.Bottom,
-                    }) != 0;
-                ok &= Native.FPDFAnnot_SetRect(annot, new FsRectF
-                {
-                    Left = rects.Min(r => r.Left), Right = rects.Max(r => r.Right),
-                    Top = rects.Max(r => r.Top), Bottom = rects.Min(r => r.Bottom),
-                }) != 0;
-                ok &= Native.FPDFAnnot_SetFlags(annot, Native.AnnotFlagPrint) != 0;
-                ok &= Native.FPDFAnnot_SetStringValue(annot, "NM", Guid.NewGuid().ToString()) != 0;
-                ok &= Native.FPDFAnnot_SetStringValue(annot, "T", author) != 0;
-                ok &= Native.FPDFAnnot_SetStringValue(annot, "M", DateTime.UtcNow.ToString("'D:'yyyyMMddHHmmss'Z'")) != 0;
-                if (!ok) throw new InvalidOperationException("PDFium could not set up the highlight.");
-            }
-            finally
-            {
-                Native.FPDFPage_CloseAnnot(annot);
-            }
-
-            DrawOnce(page);
-            _editedPages.Add(range.Page);
-            IsModified = true;
-            return true;
-        }));
-    }
-
-    /// <summary>PDFium only writes the highlight's appearance when it first draws it; other readers need that appearance.</summary>
-    private static unsafe void DrawOnce(nint page)
-    {
-        const int size = 16;
-        var pixels = stackalloc uint[size * size];
-        var bitmap = Native.FPDFBitmap_CreateEx(size, size, Native.BitmapBgrx, pixels, size * 4);
-        Native.FPDF_RenderPageBitmap(bitmap, page, 0, 0, size, size, 0, Native.RenderAnnot);
-        Native.FPDFBitmap_Destroy(bitmap);
-    }
-
-    /// <summary>Number of highlights on a page that carry their own appearance.</summary>
-    public Task<int> CountDrawnHighlightsAsync(int pageIndex) =>
-        PdfWorker.Shared.RunAsync(PdfPriority.Background, () => CountDrawnHighlights(pageIndex));
-
-    private unsafe int CountDrawnHighlights(int pageIndex) => WithPage(pageIndex, page =>
-    {
-        var found = 0;
-        for (var i = 0; i < Native.FPDFPage_GetAnnotCount(page); i++)
-        {
-            var annot = Native.FPDFPage_GetAnnot(page, i);
-            if (annot == 0) continue;
-            // The length counts the two closing zero bytes, so an empty appearance is 2.
-            if (Native.FPDFAnnot_GetSubtype(annot) == Native.AnnotHighlight &&
-                Native.FPDFAnnot_GetAP(annot, 0, null, new CULong(0)).Value > 2) found++;
-            Native.FPDFPage_CloseAnnot(annot);
-        }
-        return found;
-    });
-
-    /// <summary>
-    /// Writes a complete new file, opens it again to check it, and only then gives it its final name.
-    /// Never replaces an existing file.
-    /// </summary>
-    public async Task SaveCopyAsync(string path)
-    {
-        if (File.Exists(path)) throw new IOException("The file already exists.");
-        var temp = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, $".{Guid.NewGuid():N}.tmp");
-        try
-        {
-            var expected = await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () =>
-            {
-                ThrowIfClosed();
-                WriteTo(temp);
-                return _editedPages.ToDictionary(p => p, CountDrawnHighlights);
-            }).ConfigureAwait(false);
-
-            var check = await OpenAsync(temp, _password, prefetch: false).ConfigureAwait(false);
-            try
-            {
-                if (check.PageCount != PageCount || check.IsEncrypted != IsEncrypted)
-                    throw new IOException("The saved file does not match the original.");
-                foreach (var (page, count) in expected)
-                    if (await check.CountDrawnHighlightsAsync(page).ConfigureAwait(false) != count)
-                        throw new IOException($"The highlights on page {page + 1} were not saved correctly.");
-            }
-            finally
-            {
-                await check.CloseAsync().ConfigureAwait(false);
-            }
-            File.Move(temp, path, overwrite: false);
-            IsModified = false;
-        }
-        finally
-        {
-            File.Delete(temp);
-        }
-    }
-
-    private unsafe void WriteTo(string path)
-    {
-        using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 20);
-        var writer = new WriterState(stream);
-        var handle = GCHandle.Alloc(writer);
-        try
-        {
-            var write = new FileWriteStruct { Version = 1, WriteBlock = &WriteBlock, User = GCHandle.ToIntPtr(handle) };
-            var ok = Native.FPDF_SaveAsCopy(_doc, &write, Native.SaveNoIncremental) != 0;
-            if (!ok || writer.Error is not null) throw new IOException("The PDF could not be written.", writer.Error);
-            stream.Flush(flushToDisk: true);
-        }
-        finally
-        {
-            handle.Free();
-        }
     }
 
     public async Task CloseAsync()
@@ -440,23 +301,6 @@ public sealed class PdfDocument
     private (int W, int H) CoordinateSpace(int page) =>
         ((int)(PageSizes[page].Width * CoordinateScale), (int)(PageSizes[page].Height * CoordinateScale));
 
-    private int CharAt(nint page, nint text, int pageIndex, (double X, double Y) point)
-    {
-        var (w, h) = CoordinateSpace(pageIndex);
-        Native.FPDF_DeviceToPage(page, 0, 0, w, h, 0, (int)(point.X * CoordinateScale), (int)(point.Y * CoordinateScale), out var x, out var y);
-        return Native.FPDFText_GetCharIndexAtPos(text, x, y, 12, 12);
-    }
-
-    private static List<FsRectF> ReadRects(nint text, int start, int count)
-    {
-        var rects = new List<FsRectF>();
-        var n = Native.FPDFText_CountRects(text, start, count);
-        for (var i = 0; i < n; i++)
-            if (Native.FPDFText_GetRect(text, i, out var l, out var t, out var r, out var b) != 0 && r > l && t > b)
-                rects.Add(new FsRectF { Left = (float)l, Top = (float)t, Right = (float)r, Bottom = (float)b });
-        return rects;
-    }
-
     private PageRect ToDisplay(nint page, int pageIndex, FsRectF r)
     {
         var (w, h) = CoordinateSpace(pageIndex);
@@ -479,7 +323,7 @@ public sealed class PdfDocument
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static unsafe int ReadBlock(void* param, CULong position, byte* buffer, CULong size)
     {
-        var source = (ChunkedFileSource)GCHandle.FromIntPtr((nint)param).Target!;
+        var source = (IByteSource)GCHandle.FromIntPtr((nint)param).Target!;
         if (size.Value > int.MaxValue) return 0;
         try { return source.Read((long)position.Value, new Span<byte>(buffer, (int)size.Value)) ? 1 : 0; }
         catch (Exception) { return 0; }

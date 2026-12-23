@@ -1,7 +1,7 @@
 namespace FastPdf.Engine;
 
 /// <summary>Lower value runs first.</summary>
-public enum PdfPriority { Visible = 0, Neighbor = 1, Print = 2, Background = 3 }
+public enum PdfPriority { Visible = 0, Neighbor = 1, Print = 2, Search = 3, Background = 4 }
 
 /// <summary>
 /// The single thread that may call PDFium. PDFium is not thread-safe, so every document

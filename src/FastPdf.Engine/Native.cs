@@ -41,7 +41,8 @@ internal static unsafe partial class Native
     private const string Lib = "pdfium";
 
     public const int RenderAnnot = 0x01, RenderPrinting = 0x800;
-    public const int AnnotHighlight = 9, AnnotFlagPrint = 4;
+    public const int AnnotText = 1, AnnotLink = 2, AnnotHighlight = 9, AnnotUnderline = 10, AnnotStrikeOut = 12, AnnotPopup = 16, AnnotWidget = 20;
+    public const int AnnotFlagHidden = 2, AnnotFlagPrint = 4, AnnotFlagNoView = 32;
     public const int SaveNoIncremental = 2;
     public const int BitmapBgrx = 3;
     public const int StatusToBeContinued = 1, StatusDone = 2;
@@ -96,6 +97,36 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial CULong FPDFAnnot_GetAP(nint annot, int mode, char* buffer, CULong length);
     [LibraryImport(Lib)] public static partial nint FPDFPage_GetAnnot(nint page, int index);
     [LibraryImport(Lib)] public static partial int FPDFAnnot_GetSubtype(nint annot);
+
+    [LibraryImport(Lib)] public static partial int FPDFPage_RemoveAnnot(nint page, int index);
+    [LibraryImport(Lib)] public static partial int FPDFPage_GetAnnotIndex(nint page, nint annot);
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)] public static partial nint FPDFAnnot_GetLinkedAnnot(nint annot, string key);
+    [LibraryImport(Lib)] public static partial int FPDFAnnot_GetFlags(nint annot);
+    [LibraryImport(Lib)] public static partial int FPDFAnnot_GetRect(nint annot, out FsRectF rect);
+    [LibraryImport(Lib)] public static partial int FPDFAnnot_GetColor(nint annot, int type, out uint r, out uint g, out uint b, out uint a);
+    [LibraryImport(Lib)] public static partial nuint FPDFAnnot_CountAttachmentPoints(nint annot);
+    [LibraryImport(Lib)] public static partial int FPDFAnnot_GetAttachmentPoints(nint annot, nuint index, out FsQuad quad);
+    [LibraryImport(Lib)] public static partial int FPDFAnnot_SetAP(nint annot, int mode, char* value);
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    public static partial CULong FPDFAnnot_GetStringValue(nint annot, string key, char* buffer, CULong bytes);
+
+    [LibraryImport(Lib)] public static partial uint FPDFText_GetUnicode(nint text, int index);
+    [LibraryImport(Lib)] public static partial int FPDFText_GetText(nint text, int start, int count, char* buffer);
+    [LibraryImport(Lib)] public static partial int FPDFText_GetCharBox(nint text, int index, out double left, out double right, out double bottom, out double top);
+
+    [LibraryImport(Lib)] public static partial nint FPDFBookmark_GetFirstChild(nint doc, nint bookmark);
+    [LibraryImport(Lib)] public static partial nint FPDFBookmark_GetNextSibling(nint doc, nint bookmark);
+    [LibraryImport(Lib)] public static partial CULong FPDFBookmark_GetTitle(nint bookmark, char* buffer, CULong bytes);
+    [LibraryImport(Lib)] public static partial nint FPDFBookmark_GetDest(nint doc, nint bookmark);
+    [LibraryImport(Lib)] public static partial nint FPDFBookmark_GetAction(nint bookmark);
+    [LibraryImport(Lib)] public static partial CULong FPDFAction_GetType(nint action);
+    [LibraryImport(Lib)] public static partial nint FPDFAction_GetDest(nint doc, nint action);
+    [LibraryImport(Lib)] public static partial CULong FPDFAction_GetURIPath(nint doc, nint action, byte* buffer, CULong bytes);
+    [LibraryImport(Lib)] public static partial int FPDFDest_GetDestPageIndex(nint doc, nint dest);
+    [LibraryImport(Lib)] public static partial int FPDFDest_GetLocationInPage(nint dest, out int hasX, out int hasY, out int hasZoom, out float x, out float y, out float zoom);
+    [LibraryImport(Lib)] public static partial nint FPDFAnnot_GetLink(nint annot);
+    [LibraryImport(Lib)] public static partial nint FPDFLink_GetDest(nint doc, nint link);
+    [LibraryImport(Lib)] public static partial nint FPDFLink_GetAction(nint link);
 
     [LibraryImport(Lib)] public static partial int FPDF_SaveAsCopy(nint doc, FileWriteStruct* write, uint flags);
 }

@@ -1,0 +1,252 @@
+using System.Runtime.InteropServices;
+
+namespace FastPdf.Engine;
+
+/// <summary>The file was changed by someone else after it was opened.</summary>
+public sealed class FileChangedException() : IOException("The file changed on disk after it was opened.");
+
+public sealed partial class PdfDocument
+{
+    private const long MemoryCopyLimit = 512L << 20;
+    private const int SharingViolation = unchecked((int)0x80070020), LockViolation = unchecked((int)0x80070021);
+
+    private readonly record struct FileStamp(long Length, DateTime LastWriteUtc)
+    {
+        public static FileStamp Of(string path)
+        {
+            var info = new FileInfo(path);
+            return new FileStamp(info.Length, info.LastWriteTimeUtc);
+        }
+    }
+
+    private readonly SemaphoreSlim _saving = new(1, 1);
+    private FileStamp? _stamp;
+
+    /// <summary>Replaces the file this document came from. The old file stays complete until the new one is checked.</summary>
+    public async Task SaveAsync()
+    {
+        if (IsSigned) throw new InvalidOperationException("A signed PDF can only be saved as another file.");
+        await _saving.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_stamp is not { } opened) throw new InvalidOperationException("This document has no file.");
+            if (await Task.Run(() => !File.Exists(FilePath) || FileStamp.Of(FilePath) != opened).ConfigureAwait(false)) throw new FileChangedException();
+            await WriteAsync(FilePath, overwrite: true, opened).ConfigureAwait(false);
+        }
+        finally
+        {
+            _saving.Release();
+        }
+    }
+
+    /// <summary>Saves under another name, and carries on with that file.</summary>
+    public async Task SaveAsAsync(string path, bool overwrite)
+    {
+        await _saving.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            path = Path.GetFullPath(path);
+            if (IsSigned && string.Equals(path, Path.GetFullPath(FilePath), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("A signed PDF can only be saved as another file.");
+            await WriteAsync(path, overwrite, null).ConfigureAwait(false);
+            FilePath = path;
+        }
+        finally
+        {
+            _saving.Release();
+        }
+    }
+
+    private async Task WriteAsync(string path, bool overwrite, FileStamp? expected)
+    {
+        var folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
+        var temp = Path.Combine(folder, $".{Guid.NewGuid():N}.tmp");
+        var before = _editsSaved;
+        var written = -1;
+        try
+        {
+            var pages = await WriteCheckedAsync(temp, edits => _editsSaved = written = edits).ConfigureAwait(false);
+            await Task.Run(async () =>
+            {
+                if (expected is { } stamp && (!File.Exists(path) || FileStamp.Of(path) != stamp)) throw new FileChangedException();
+                await PutInPlaceAsync(temp, path, overwrite).ConfigureAwait(false);
+                _stamp = FileStamp.Of(path);
+            }).ConfigureAwait(false);
+            await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () =>
+            {
+                // Edits made while the file was being written still have to be checked next time.
+                if (!IsModified) _editedPages.ExceptWith(pages);
+            }).ConfigureAwait(false);
+        }
+        catch
+        {
+            await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () =>
+            {
+                if (written >= 0) _editsSaved = _editsSaved == written && before <= written ? before : -1;
+            }).ConfigureAwait(false);
+            throw;
+        }
+        finally
+        {
+            TryDelete(temp);
+        }
+    }
+
+    /// <summary>Writes a complete file and opens it again to check it. Returns the pages it checked.</summary>
+    /// <param name="onWritten">Told, on the PDFium thread, how many edits the file holds.</param>
+    private async Task<int[]> WriteCheckedAsync(string temp, Action<int> onWritten)
+    {
+        var deleted = Array.Empty<(int Page, int Index)>();
+        var expected = new Dictionary<int, List<string>>();
+        var copy = await CopyAsync(PdfPriority.Visible, () =>
+        {
+            deleted = [.. _deleted];
+            onWritten(_editsDone);
+            foreach (var page in _editedPages) expected[page] = Describe(page);
+        }, onlyWhen: () => deleted.Length > 0, otherwise: () => WriteTo(temp)).ConfigureAwait(false);
+
+        if (copy is not null)
+        {
+            try
+            {
+                // Really take out what was deleted, in a copy, so that undo still works in the open document.
+                await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () =>
+                {
+                    foreach (var group in deleted.GroupBy(d => d.Page))
+                        copy.WithPage(group.Key, page =>
+                        {
+                            foreach (var index in group.Select(d => d.Index).OrderDescending())
+                                if (Native.FPDFPage_RemoveAnnot(page, index) == 0)
+                                    throw new IOException("A deleted annotation could not be taken out of the file.");
+                            return true;
+                        });
+                    copy.WriteTo(temp);
+                }).ConfigureAwait(false);
+            }
+            finally
+            {
+                await copy.CloseAsync().ConfigureAwait(false);
+            }
+        }
+
+        PdfDocument check;
+        try { check = await OpenAsync(temp, _password, prefetch: false).ConfigureAwait(false); }
+        catch (PdfOpenException e) { throw new IOException("The saved file cannot be opened.", e); }
+        try
+        {
+            if (check.PageCount != PageCount || check.IsEncrypted != IsEncrypted)
+                throw new IOException("The saved file does not match the original.");
+            foreach (var (page, items) in expected)
+            {
+                var found = await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => check.Describe(page)).ConfigureAwait(false);
+                if (!found.SequenceEqual(items))
+                    throw new IOException($"The annotations on page {page + 1} were not saved correctly.");
+            }
+        }
+        finally
+        {
+            await check.CloseAsync().ConfigureAwait(false);
+        }
+        return [.. expected.Keys];
+    }
+
+    /// <summary>A separate document with the same content as now, so that work such as printing is not affected by later edits.</summary>
+    public async Task<PdfDocument> CopyAsync() =>
+        (await CopyAsync(PdfPriority.Print, () => { }, () => true, () => { }).ConfigureAwait(false))!;
+
+    private async Task<PdfDocument?> CopyAsync(PdfPriority priority, Action before, Func<bool> onlyWhen, Action otherwise)
+    {
+        MemorySource? memory = null;
+        string? file = null;
+        try
+        {
+            await PdfWorker.Shared.RunAsync(priority, () =>
+            {
+                ThrowIfClosed();
+                before();
+                if (!onlyWhen()) otherwise();
+                else if (_source.Length <= MemoryCopyLimit) WriteTo(memory = new MemorySource());
+                else WriteTo(file = Path.Combine(Path.GetTempPath(), $"FastPdf-{Guid.NewGuid():N}.tmp"));
+            }).ConfigureAwait(false);
+            if (memory is null && file is null) return null;
+            IByteSource source = memory is not null ? memory : new TemporaryFileSource(file!);
+            return await OpenAsync(source, FilePath, _password).ConfigureAwait(false);
+        }
+        catch
+        {
+            if (file is not null) TryDelete(file);
+            throw;
+        }
+    }
+
+    private sealed class TemporaryFileSource(string path) : IByteSource
+    {
+        private readonly ChunkedFileSource _file = new(path, prefetch: false);
+        public long Length => _file.Length;
+        public Exception? LastError => _file.LastError;
+        public bool Read(long position, Span<byte> target) => _file.Read(position, target);
+
+        public async ValueTask DisposeAsync()
+        {
+            await _file.DisposeAsync().ConfigureAwait(false);
+            TryDelete(path);
+        }
+    }
+
+    private static async Task PutInPlaceAsync(string temp, string path, bool overwrite)
+    {
+        if (!File.Exists(path))
+        {
+            File.Move(temp, path, overwrite: false);
+            return;
+        }
+        if (!overwrite) throw new IOException("The file already exists.");
+        var backup = Path.Combine(Path.GetDirectoryName(temp)!, $".{Guid.NewGuid():N}.bak");
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                File.Replace(temp, path, backup, ignoreMetadataErrors: true);
+                break;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // Windows can fail halfway, after the original has already been renamed to the backup.
+                if (!File.Exists(path) && File.Exists(backup)) File.Move(backup, path);
+                // A virus scanner or an indexer often holds a new file for a moment.
+                if (attempt == 5 || e.HResult is not (SharingViolation or LockViolation)) throw;
+                await Task.Delay(100 * attempt).ConfigureAwait(false);
+            }
+        }
+        TryDelete(backup);
+    }
+
+    private static void TryDelete(string path)
+    {
+        try { File.Delete(path); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    private void WriteTo(string path)
+    {
+        using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 20);
+        WriteTo(stream);
+        stream.Flush(flushToDisk: true);
+    }
+
+    private unsafe void WriteTo(Stream stream)
+    {
+        var writer = new WriterState(stream);
+        var handle = GCHandle.Alloc(writer);
+        try
+        {
+            var write = new FileWriteStruct { Version = 1, WriteBlock = &WriteBlock, User = GCHandle.ToIntPtr(handle) };
+            var ok = Native.FPDF_SaveAsCopy(_doc, &write, Native.SaveNoIncremental) != 0;
+            if (!ok || writer.Error is not null) throw new IOException("The PDF could not be written.", writer.Error ?? _source.LastError);
+        }
+        finally
+        {
+            handle.Free();
+        }
+    }
+}

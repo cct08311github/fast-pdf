@@ -60,17 +60,17 @@ public sealed class EngineTests : IDisposable
         var range = await doc.SelectTextAsync(0, (80, 78), (250, 78));
         Assert.NotNull(range);
         Assert.All(range.Rects, r => Assert.InRange(r.Y, 60, 90));
-        await doc.AddHighlightAsync(range, (255, 230, 60), "測試");
+        await doc.AddMarkupAsync(range, AnnotationKind.Highlight, new PdfColor(255, 230, 60), "測試");
         Assert.True(doc.IsModified);
 
         var saved = Path.Combine(_dir, "saved.pdf");
-        await doc.SaveCopyAsync(saved);
+        await doc.SaveAsAsync(saved, overwrite: false);
         Assert.False(doc.IsModified);
         await doc.CloseAsync();
         Assert.Single(Directory.GetFiles(_dir));
 
         var again = await PdfDocument.OpenAsync(saved);
-        Assert.Equal(1, await again.CountDrawnHighlightsAsync(0));
+        Assert.Single((await again.GetItemsAsync(0)).Annotations);
         Assert.True(Yellow(await Render(again, 0, printer: printer)) > 500);
         await again.CloseAsync();
     }
@@ -81,7 +81,7 @@ public sealed class EngineTests : IDisposable
         var target = Path.Combine(_dir, "keep.pdf");
         File.WriteAllText(target, "keep");
         var doc = await PdfDocument.OpenAsync(Fixture("A.pdf"));
-        await Assert.ThrowsAsync<IOException>(() => doc.SaveCopyAsync(target));
+        await Assert.ThrowsAsync<IOException>(() => doc.SaveAsAsync(target, overwrite: false));
         Assert.Equal("keep", File.ReadAllText(target));
         await doc.CloseAsync();
     }
@@ -108,7 +108,7 @@ public sealed class EngineTests : IDisposable
         var doc = await PdfDocument.OpenAsync(Fixture("E_enc_user.pdf"), "usr");
         Assert.True(doc.IsEncrypted);
         var saved = Path.Combine(_dir, "enc.pdf");
-        await doc.SaveCopyAsync(saved);
+        await doc.SaveAsAsync(saved, overwrite: false);
         await doc.CloseAsync();
         await Assert.ThrowsAsync<PdfOpenException>(() => PdfDocument.OpenAsync(saved));
 
@@ -153,9 +153,10 @@ public sealed class EngineTests : IDisposable
         var path = Path.Combine(_dir, "big.pdf");
         File.Copy(Fixture("big.pdf"), path);
         var doc = await PdfDocument.OpenAsync(path);
-        await doc.Source.Prefetch;
-        Assert.True(doc.Source.FullyCached);
-        Assert.False(doc.Source.HoldsFileOpen);
+        var source = Assert.IsType<ChunkedFileSource>(doc.Source);
+        await source.Prefetch;
+        Assert.True(source.FullyCached);
+        Assert.False(source.HoldsFileOpen);
         File.Delete(path);
         Assert.Contains(await Render(doc, 299), p => (p & 0xFFFFFF) != 0xFFFFFF);
         await doc.CloseAsync();

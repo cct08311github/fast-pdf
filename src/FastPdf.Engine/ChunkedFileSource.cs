@@ -8,7 +8,7 @@ namespace FastPdf.Engine;
 /// <see cref="FullCacheLimit"/> are normally read completely in the background, and the file is then
 /// closed so that it is not locked on the server.
 /// </summary>
-public sealed class ChunkedFileSource : IDisposable, IAsyncDisposable
+public sealed class ChunkedFileSource : IDisposable, IByteSource
 {
     public const int ChunkSize = 1 << 20;
     public const long FullCacheLimit = 256L << 20;
