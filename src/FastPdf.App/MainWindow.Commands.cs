@@ -419,6 +419,19 @@ internal sealed partial class MainWindow
         Process.Start(new ProcessStartInfo(file.Path) { UseShellExecute = true })?.Dispose();
     }
 
+    // Many files
+
+    private async Task BatchAsync()
+    {
+        await FinishEditorAsync();
+        await IdleAsync();
+        string[] start = _current is { Document: not null } tab && !Attachments.IsCopy(tab.Path) ? [tab.Path] : [];
+        var window = new BatchWindow(start, _state.Watermark);
+        await window.ShowDialog(this);
+        _state.Watermark = window.Watermark;
+        SaveState();
+    }
+
     // Printing
 
     private async Task PrintAsync()

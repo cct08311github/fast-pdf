@@ -53,6 +53,9 @@ internal static class SelfTest
                 await TryFeatures(window, folder, features);
                 lines.Add("features work");
                 await TryEditing(window, folder, Path.GetDirectoryName(features)!);
+                await TryStamps(window, folder, Path.GetDirectoryName(features)!);
+                if (FastPdf.Ocr.PageReader.IsInstalled || OperatingSystem.IsWindows()) lines.Add(await TryReading(window, folder, Path.GetDirectoryName(features)!));
+                await TryBatch(window, folder, Path.GetDirectoryName(features)!);
                 await TryRedaction(window, folder, features);
                 await TryCompare(window, folder, Path.GetDirectoryName(features)!);
                 lines.Add("editing works");
@@ -269,6 +272,135 @@ internal static class SelfTest
         var again = await PdfDocument.OpenAsync(tab.Path);
         Expect((await again.GetFieldsAsync(1)).First(f => f.Name == "name").Value == "王小明 Ming", "The saved form is not filled in.");
         await again.CloseAsync();
+    }
+
+    /// <summary>Keeps a photo of a signature and a stamp made of words, and puts both on pages.</summary>
+    private static async Task TryStamps(MainWindow window, string folder, string fixtures)
+    {
+        var photo = Path.Combine(folder, "簽名.png");
+        using (var picture = new RenderTargetBitmap(new PixelSize(600, 300)))
+        {
+            using (var context = picture.CreateDrawingContext())
+            {
+                // Grey paper with a shadow on one side.
+                var paper = new Avalonia.Media.LinearGradientBrush { EndPoint = new RelativePoint(1, 0, RelativeUnit.Relative) };
+                paper.GradientStops.Add(new Avalonia.Media.GradientStop(Avalonia.Media.Color.FromRgb(236, 232, 224), 0));
+                paper.GradientStops.Add(new Avalonia.Media.GradientStop(Avalonia.Media.Color.FromRgb(170, 166, 160), 1));
+                context.FillRectangle(paper, new Rect(0, 0, 600, 300));
+                var pen = new Avalonia.Media.Pen(new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.FromRgb(25, 40, 120)), 9, lineCap: Avalonia.Media.PenLineCap.Round);
+                context.DrawGeometry(null, pen, Avalonia.Media.Geometry.Parse("M100,190 C140,40 190,40 180,190 C200,120 240,120 250,190 C290,60 330,80 320,200 C360,120 400,130 420,180 C450,210 480,170 510,150"));
+            }
+            picture.Save(photo, new PngBitmapEncoderOptions());
+        }
+        var kept = Path.Combine(folder, "stamps");
+        if (Directory.Exists(kept)) Directory.Delete(kept, recursive: true);
+        var store = StampStore.Load(kept);
+        var path = Path.Combine(folder, "stamped.pdf");
+        File.Copy(Path.Combine(fixtures, "features.pdf"), path, overwrite: true);
+        window.Open(path);
+        await WaitFirstPage(window, path, []);
+        var (tab, document) = (window.CurrentTab!, window.CurrentDocument!);
+
+        var choose = new StampWindow(document, store);
+        choose.Show(window);
+        await choose.AddAsync(photo);
+        var red = new PdfColor(200, 30, 30);
+        store.Add("已核對", 3, new StampText(StampShape.Box, red, "已核對", "{date}", ""));
+        store.Add("日期章", 3, new StampText(StampShape.Round, red, "資訊科技部", "{roc}", "王小明"));
+        choose.Close();
+        store = StampStore.Load(kept);
+        Expect(store.Stamps is [{ Text: null }, { Text: not null }, { Text.Shape: StampShape.Round }], "The stamps were not kept.");
+        var signature = store.Picture(store.Stamps[0]);
+        Expect(signature.Width is > 380 and < 450 && signature.Pixels[3] == 0 && signature.Pixels[^1] == 0, $"The paper is still in the picture of {signature.Width} by {signature.Height} pixels.");
+        choose = new StampWindow(document, store);
+        choose.Show(window);
+        await Picture(choose, folder, "stamps");
+        choose.Close();
+        var words = new StampTextWindow();
+        words.Show(window);
+        await Picture(words, folder, "stamp-text");
+        words.Close();
+
+        await window.UseStampAsync(tab, new StampJob(signature, 120, StampReach.One, []));
+        await window.EditAtAsync(tab, 0, new Point(300, 420));
+        Expect(window.OpenCard is not null && (await document.GetContentAsync(0)).Images.Any(i => Math.Abs(i.Bounds.X - 240) < 1 && Math.Abs(i.Bounds.Width - 120) < 1), "The signature is not where it should be.");
+        await Picture(window, folder, "stamp-placed");
+        await window.FinishEditorAsync();
+        var placed = (await document.GetContentAsync(0)).Images.First(i => Math.Abs(i.Bounds.X - 240) < 1);
+        await window.DragAsync(tab, 0, placed.Bounds, placed.Bounds with { X = 380, Y = 500 });
+        Expect((await document.GetContentAsync(0)).Images.Any(i => Math.Abs(i.Bounds.X - 380) < 1), "The signature did not move.");
+        await window.UseStampAsync(tab, new StampJob(store.Picture(store.Stamps[1]), 90, StampReach.SamePlace, [0, 1, 2]));
+        await window.EditAtAsync(tab, 0, new Point(120, 700));
+        await window.UseStampAsync(tab, new StampJob(store.Picture(store.Stamps[2]), 90, StampReach.Seam, [0, 1, 2]));
+        window.SetEditTool(EditTool.None);
+        for (var page = 0; page < 3; page++) Expect((await document.GetContentAsync(page)).Images.Count(i => i.Bounds.Width < 100 && i.Bounds.Y >= 0 && i.Bounds.Y + i.Bounds.Height <= document.PageSizes[page].Height) >= 2, $"Page {page + 1} has not all stamps.");
+        Expect(await window.SaveAsync(tab), "Saving the stamped file failed.");
+        await Picture(window, folder, "stamped");
+    }
+
+    /// <summary>Reads a scan, finds its text, and makes a Word document out of it.</summary>
+    private static async Task<string> TryReading(MainWindow window, string folder, string fixtures)
+    {
+        Expect(FastPdf.Ocr.PageReader.IsInstalled, "The files for reading scans are missing.");
+        var path = Path.Combine(folder, "scan.pdf");
+        File.Copy(Path.Combine(fixtures, "scan-new.pdf"), path, overwrite: true);
+        window.Open(path);
+        await WaitFirstPage(window, path, []);
+        var (tab, document) = (window.CurrentTab!, window.CurrentDocument!);
+        var ask = new ReadScansWindow(document, 0);
+        ask.Show(window);
+        await Picture(ask, folder, "read-scans");
+        ask.Close();
+        var clock = Stopwatch.StartNew();
+        var result = await window.ReadScansAsync(tab, [0, 1, 2]);
+        clock.Stop();
+        Expect(result is { PagesRead: 3, Characters: > 850 and < 950, NothingFound.Count: 0 } && ReadScansWindow.Describe(result).Length > 0, $"The scan was not read well: {result}");
+        var library = FastPdf.Ocr.PageReader.LibraryPath;
+        Expect(!OperatingSystem.IsWindows() || PageTools.SamePath(Path.GetDirectoryName(library)!, FastPdf.Ocr.PageReader.Folder!), $"The wrong library runs the networks: {library}");
+        var hits = 0;
+        for (var page = 0; page < 3; page++) hits += (await document.SearchPageAsync(page, "鍵盤")).Hits.Count;
+        Expect(hits > 5, $"The word is only in {hits} places.");
+        Expect(await window.SaveAsync(tab), "Saving the file with text failed.");
+        window.SetPanel(true, PanelSection.Search);
+        window.CurrentPanel!.Search.Start("鍵盤");
+        await Until(() => !window.CurrentPanel!.Search.IsRunning, "The search did not end.");
+        await Picture(window, folder, "read-search");
+        window.CurrentPanel!.Search.Start("");
+        window.SetPanel(false, null);
+        var word = await WordWindow.SaveAsync(document, [0, 1, 2], Path.Combine(folder, "scan.docx"), null, CancellationToken.None);
+        Expect(word.PicturePages.Count == 0, "The scan is still a picture in Word.");
+        return string.Create(CultureInfo.InvariantCulture, $"reading scans: {clock.Elapsed.TotalSeconds / 3:F1} s a page, {Process.GetCurrentProcess().PeakWorkingSet64 >> 20} MB at most, with {library}");
+    }
+
+    /// <summary>Does several kinds of work with a folder that also has a damaged file in it.</summary>
+    private static async Task TryBatch(MainWindow window, string folder, string fixtures)
+    {
+        var from = Path.Combine(folder, "batch-in");
+        var to = Path.Combine(folder, "batch-out");
+        foreach (var place in new[] { from, to })
+            if (Directory.Exists(place)) Directory.Delete(place, recursive: true);
+        Directory.CreateDirectory(to);
+        Directory.CreateDirectory(Path.Combine(from, "sub"));
+        File.Copy(Path.Combine(fixtures, "A.pdf"), Path.Combine(from, "A.pdf"));
+        File.Copy(Path.Combine(fixtures, "features.pdf"), Path.Combine(from, "sub", "A.pdf"));
+        await File.WriteAllTextAsync(Path.Combine(from, "damaged.pdf"), "not a PDF");
+        var before = await File.ReadAllBytesAsync(Path.Combine(from, "A.pdf"));
+
+        var batch = new BatchWindow([], WatermarkSettings.Default);
+        batch.Show(window);
+        await batch.AddAsync([from, Path.Combine(from, "sub", "A.pdf")]);
+        await batch.RunAsync(BatchWork.Watermark, to, CancellationToken.None);
+        Expect(batch.Summary() == "完成 2 個檔案，1 個沒有完成。", $"The batch says: {batch.Summary()}");
+        await batch.RunAsync(BatchWork.Word, to, CancellationToken.None);
+        await Picture(batch, folder, "batch");
+        await batch.RunAsync(BatchWork.Markups, to, CancellationToken.None);
+        batch.Close();
+        var made = Directory.GetFiles(to).Select(f => Path.GetFileName(f)!).Order(StringComparer.Ordinal).ToArray();
+        Expect(made.Length == 5 && made.Contains("A-浮水印.pdf") && made.Contains("A-浮水印 (2).pdf") && made.Contains("A.docx") && made.Contains("A (2).docx"), $"The batch made: {string.Join(", ", made)}");
+        Expect(Convert.ToHexString(before) == Convert.ToHexString(await File.ReadAllBytesAsync(Path.Combine(from, "A.pdf"))), "The batch changed an original.");
+        var marked = await PdfDocument.OpenAsync(Path.Combine(to, "A-浮水印.pdf"));
+        Expect((await marked.SearchPageAsync(0, "機密")).Hits.Count == 1, "The watermark is missing.");
+        await marked.CloseAsync();
     }
 
     /// <summary>Marks parts, makes the new file without them, and looks for the rest of the text in the whole folder.</summary>

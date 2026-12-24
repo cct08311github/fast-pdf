@@ -184,6 +184,8 @@ public sealed partial class PdfDocument
         var unreadable = 0;
         // PDFium knows better than a fixed distance where words end.
         var space = false;
+        // How much text that was read from a scan leans, because the paper was not straight.
+        var slopes = new List<double>();
         var looks = new Dictionary<(nint, double, uint, bool), TextLook>();
         var known = new HashSet<TextLook>();
         var count = CountChars(text);
@@ -221,8 +223,9 @@ public sealed partial class PdfDocument
             var font = Native.FPDFTextObj_GetFont(obj);
             // Letters with an outline in their own colour are how some programs make bold.
             var mode = Native.FPDFTextObj_GetTextRenderMode(obj);
-            const int filledAndOutlined = 2;
+            const int filledAndOutlined = 2, invisible = 3;
             var thick = mode == filledAndOutlined;
+            if (mode == invisible) slopes.Add(matrix.B / matrix.A);
             size = Math.Round(size * 2) / 2;
             if (!looks.TryGetValue((font, size, r << 16 | g << 8 | b, thick), out var look))
             {
@@ -242,6 +245,10 @@ public sealed partial class PdfDocument
             space = false;
             glyphs.Add(glyph);
         }
+        slopes.Sort();
+        if (slopes.Count > 0 && slopes[slopes.Count / 2] is var slope && slope != 0)
+            for (var i = 0; i < glyphs.Count; i++)
+                glyphs[i] = glyphs[i] with { X = glyphs[i].X + glyphs[i].Baseline * slope, Right = glyphs[i].Right + glyphs[i].Baseline * slope, Baseline = glyphs[i].Baseline - glyphs[i].X * slope };
         return (glyphs, unreadable);
     }
 

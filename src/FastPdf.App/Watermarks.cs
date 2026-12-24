@@ -87,9 +87,14 @@ internal static class Watermarks
     /// <summary>Reads a picture file and makes it smaller when it has far more detail than a page needs.</summary>
     public static WatermarkImage ReadImage(string path)
     {
-        const string problem = "這個檔案不是可用的圖片，請改用 PNG 或 JPG。";
         if (new FileInfo(path).Length > MaxImageFile) throw new InvalidOperationException("圖片檔案太大，請改用較小的圖片。");
-        using var data = SKData.CreateCopy(File.ReadAllBytes(path));
+        return ReadImage(File.ReadAllBytes(path));
+    }
+
+    public static WatermarkImage ReadImage(byte[] file)
+    {
+        const string problem = "這個檔案不是可用的圖片，請改用 PNG 或 JPG。";
+        using var data = SKData.CreateCopy(file);
         using var codec = SKCodec.Create(data) ?? throw new InvalidOperationException(problem);
         if ((long)codec.Info.Width * codec.Info.Height > MaxImagePixels) throw new InvalidOperationException("圖片尺寸太大，請改用較小的圖片。");
         using var full = SKBitmap.Decode(codec, new SKImageInfo(codec.Info.Width, codec.Info.Height, SKColorType.Bgra8888, SKAlphaType.Premul)) ?? throw new InvalidOperationException(problem);
@@ -114,14 +119,19 @@ internal static class Watermarks
             using var picture = SKImage.FromBitmap(full);
             canvas.DrawImage(picture, 0, 0, new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear));
         }
-        using var pixmap = result.PeekPixels();
-        var info = new SKImageInfo(result.Width, result.Height, SKColorType.Bgra8888, SKAlphaType.Unpremul);
+        return ToImage(result);
+    }
+
+    public static WatermarkImage ToImage(SKBitmap bitmap)
+    {
+        using var pixmap = bitmap.PeekPixels();
+        var info = new SKImageInfo(bitmap.Width, bitmap.Height, SKColorType.Bgra8888, SKAlphaType.Unpremul);
         var pixels = new byte[info.BytesSize];
         unsafe
         {
             fixed (byte* p = pixels)
-                if (!pixmap.ReadPixels(info, (nint)p, info.RowBytes)) throw new InvalidOperationException(problem);
+                if (!pixmap.ReadPixels(info, (nint)p, info.RowBytes)) throw new InvalidOperationException("無法使用這張圖片。");
         }
-        return new WatermarkImage(pixels, result.Width, result.Height);
+        return new WatermarkImage(pixels, bitmap.Width, bitmap.Height);
     }
 }

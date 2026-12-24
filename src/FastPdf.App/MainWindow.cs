@@ -45,6 +45,8 @@ internal sealed partial class MainWindow : Window
         _state = state;
         Title = "FastPdf";
         Qpdf.Shared = QpdfTool;
+        FastPdf.Ocr.PageReader.Folder = Environment.GetEnvironmentVariable("FASTPDF_TEST_OCR") is { Length: > 0 } && _options.SelfTestFolder is not null
+            ? Environment.GetEnvironmentVariable("FASTPDF_TEST_OCR") : Path.Combine(AppContext.BaseDirectory, "ocr");
         var (width, height) = (options.Settings?.WindowWidth ?? 1260, options.Settings?.WindowHeight ?? 850);
         if (Screens.Primary is { } screen)
         {
@@ -81,10 +83,11 @@ internal sealed partial class MainWindow : Window
         // Always with its text: the picture alone does not say what is in this menu.
         _pageTools = MenuButton(Look.Face(Look.PagesIcon, Look.Label("合併／拆分")), "合併／拆分", "合併、拆分、重排、刪除與擷取頁面",
             [("合併多個 PDF…", MergeAsync), ("拆分成多個檔案…", SplitAsync), ("重排、刪除或擷取頁面…", OrganizeAsync)]);
-        _edit = MenuButton(Look.Face(Look.EditIcon, Look.Label("編輯")), "編輯", "修改內文、加文字、遮蓋再重打、浮水印、清除機密資料",
+        _edit = MenuButton(Look.Face(Look.EditIcon, Look.Label("編輯")), "編輯", "修改內文、加文字、遮蓋再重打、浮水印、印章與簽名、辨識掃描文字、清除機密資料",
             [
                 ("修改內文與圖片", () => StartEditingAsync(EditTool.Content)), ("加文字", () => StartEditingAsync(EditTool.Text)),
                 ("遮蓋再重打", () => StartEditingAsync(EditTool.Cover)), ("加浮水印…", AddWatermarkAsync),
+                ("蓋印章或簽名…", StampAsync), ("辨識掃描文字…", ReadScansAsync),
                 ("清除機密資料…", StartRedactingAsync),
             ]);
         _word = BarButton("轉成 Word", Look.WordIcon, "把這份 PDF 轉成可以編輯的 Word 文件", ToWordAsync);
@@ -92,6 +95,7 @@ internal sealed partial class MainWindow : Window
             [
                 ("另存新檔…（Ctrl+Shift+S）", async () => { if (_current is { Document: not null } tab) await SaveAsAsync(tab); }),
                 ("對照閱讀與比對兩份 PDF…（Ctrl+Shift+D）", CompareAsync), ("匯出螢光筆與筆記…", ExportMarkupsAsync),
+                ("批次處理多個檔案…", BatchAsync),
                 ("搜尋資料夾…（Ctrl+Shift+F）", SearchFolderAsync), ("標註上的姓名…", ChangeAuthorAsync), ("設為預設 PDF 程式…", RegisterAsync), ("取消 PDF 關聯", UnregisterAsync), ("檔案總管與 Outlook 的預覽…", PreviewPaneAsync),
                 ("捲動測試（10 秒）", ScrollTestAsync), ("時間紀錄", ShowLogAsync), ("關於 FastPdf", AboutAsync),
             ]);
@@ -287,12 +291,14 @@ internal sealed partial class MainWindow : Window
         merge.Click += (_, _) => _ = RunSafely(MergeAsync);
         var folder = new Button { Content = "搜尋資料夾…", Padding = new Thickness(18, 8), HorizontalAlignment = HorizontalAlignment.Center };
         folder.Click += (_, _) => _ = RunSafely(SearchFolderAsync);
+        var batch = new Button { Content = "批次處理多個檔案…", Padding = new Thickness(18, 8), HorizontalAlignment = HorizontalAlignment.Center };
+        batch.Click += (_, _) => _ = RunSafely(BatchAsync);
         return new StackPanel
         {
             Spacing = 14, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
             Children =
             {
-                open, merge, folder,
+                open, merge, folder, batch,
                 new TextBlock { Text = "也可以把檔案或郵件附件直接拖進這個視窗", Foreground = Look.QuietInk, HorizontalAlignment = HorizontalAlignment.Center },
             },
         };

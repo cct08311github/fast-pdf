@@ -9,7 +9,7 @@ using FastPdf.Engine;
 namespace FastPdf.App;
 
 /// <summary>What a click or a drag on the page does while the user edits.</summary>
-internal enum EditTool { None, Content, Text, Cover, Redact }
+internal enum EditTool { None, Content, Text, Cover, Redact, Stamp }
 
 /// <summary>Text that is still being typed, as it will look on the page. Hides is what it replaces.</summary>
 internal sealed record Draft(PlacedText Item, IReadOnlyList<PlacedRun> Runs, PageRect? Hides);
@@ -66,6 +66,9 @@ internal sealed partial class PdfView
             InvalidateVisual();
         }
     }
+
+    /// <summary>How large the stamp is that a click puts on the page, in points.</summary>
+    public Size StampSize { get; set; }
 
     /// <summary>Text that is being typed. Null takes it away.</summary>
     public Draft? Draft
@@ -199,6 +202,7 @@ internal sealed partial class PdfView
         }
         var (page, point) = ToPage(at);
         var under = _editTool == EditTool.Redact ? _contents.GetValueOrDefault(page) is { } content ? LineAt(content, point)?.Bounds : null : AreaAt(page, point);
+        if (_editTool == EditTool.Stamp) under = new PageRect(point.X - StampSize.Width / 2, point.Y - StampSize.Height / 2, StampSize.Width, StampSize.Height);
         (int, PageRect)? hover = _editTool != EditTool.Text && under is { } area ? (page, area) : null;
         if (hover != _hover)
         {
@@ -208,7 +212,7 @@ internal sealed partial class PdfView
         Cursor = _editTool switch
         {
             EditTool.Text => Typing,
-            EditTool.Cover or EditTool.Redact => Cross,
+            EditTool.Cover or EditTool.Redact or EditTool.Stamp => Cross,
             _ => GripAt(at) switch
             {
                 { X: 0 } => Moving,
@@ -240,7 +244,7 @@ internal sealed partial class PdfView
     private void EditReleased((int Page, Point Point) from, Grip? grip, (int Page, PageRect Area)? band)
     {
         InvalidateVisual();
-        if (!_dragging) EditClicked?.Invoke(from.Page, from.Point);
+        if (!_dragging || _editTool == EditTool.Stamp) EditClicked?.Invoke(from.Page, from.Point);
         else if (grip is not null && _frame is { } to) ItemDragged?.Invoke(grip.Page, grip.From, to.Area);
         else if (band is { Area: { Width: > 2, Height: > 2 } area }) AreaDrawn?.Invoke(from.Page, area);
     }
@@ -253,7 +257,7 @@ internal sealed partial class PdfView
         {
             for (var page = first; page <= last; page++)
             {
-                if (_editTool is EditTool.Text or EditTool.Redact || !_contents.TryGetValue(page, out var content)) continue;
+                if (_editTool is EditTool.Text or EditTool.Redact or EditTool.Stamp || !_contents.TryGetValue(page, out var content)) continue;
                 foreach (var area in content.Lines.Select(l => l.Bounds).Concat(content.Images.Select(i => i.Bounds)).Concat(content.Placed.Select(p => p.Bounds)))
                     context.DrawRectangle(null, FaintPen, ToScreen(page, area).Inflate(1.5), 2, 2);
             }

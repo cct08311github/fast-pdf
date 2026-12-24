@@ -41,7 +41,7 @@ internal sealed class WordWindow : ToolWindow
                 _all, _this, _some, _pages,
                 new TextBlock
                 {
-                    Text = "段落、標題、表格、圖片和頁首頁尾會重建成可以編輯的內容，排版可能和原稿略有不同，請核對後再使用。掃描頁沒有文字，會以圖片放進 Word。",
+                    Text = "段落、標題、表格、圖片和頁首頁尾會重建成可以編輯的內容，排版可能和原稿略有不同，請核對後再使用。掃描頁要先用「編輯」裡的「辨識掃描文字」，不然會以圖片放進 Word。",
                     TextWrapping = TextWrapping.Wrap, Foreground = Look.QuietInk, Margin = new Thickness(0, 6, 0, 0),
                 },
             },
@@ -93,12 +93,13 @@ internal sealed class WordWindow : ToolWindow
         if (result.PicturePages.Count > 0) text += $"\n\n有 {result.PicturePages.Count} 頁只有圖片，沒有可以編輯的文字（掃描頁、直排文字，或字型沒有文字資料）：第 {Names(result.PicturePages)} 頁。";
         if (result.DamagedPages.Count > 0) text += $"\n\n有 {result.DamagedPages.Count} 頁已經損壞，在 Word 裡是空白的：第 {Names(result.DamagedPages)} 頁。";
         return text;
+    }
 
-        static string Names(IReadOnlyList<int> pages)
-        {
-            const int most = 12;
-            var list = PageRanges.Join(pages.Select(p => p + 1));
-            return string.Join("、", list.Take(most)) + (list.Count > most ? "…" : "");
-        }
+    /// <summary>Page numbers for a sentence. The pages count from 0.</summary>
+    public static string Names(IEnumerable<int> pages)
+    {
+        const int most = 12;
+        var list = PageRanges.Join(pages.Select(p => p + 1));
+        return string.Join("、", list.Take(most)) + (list.Count > most ? "…" : "");
     }
 }

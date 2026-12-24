@@ -30,7 +30,7 @@ internal abstract class ToolWindow : Window
             using var stop = _running = new CancellationTokenSource();
             _go.IsEnabled = false;
             try { await RunAsync(stop.Token); }
-            catch (OperationCanceledException) { Tell("已取消，沒有留下任何新檔案。"); }
+            catch (OperationCanceledException) { Tell(Cancelled); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException) { Tell($"沒有完成。{Problems.Explain(e)}"); }
             finally
             {
@@ -44,6 +44,9 @@ internal abstract class ToolWindow : Window
     }
 
     private bool _finished;
+
+    /// <summary>What the user hears after stopping the work.</summary>
+    protected virtual string Cancelled => "已取消，沒有留下任何新檔案。";
 
     protected abstract Task RunAsync(CancellationToken ct);
 

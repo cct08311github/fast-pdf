@@ -37,6 +37,7 @@ jobs:
         shell: pwsh
         run: |
           $env:FASTPDF_TEST_QPDF = (Resolve-Path artifacts/FastPdf/qpdf/qpdf.exe).Path
+          $env:FASTPDF_TEST_OCR = (Resolve-Path artifacts/FastPdf/ocr).Path
           dotnet test --project tests/FastPdf.Tests
       - name: Run the program and measure it
         shell: pwsh
