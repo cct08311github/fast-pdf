@@ -16,7 +16,7 @@ internal sealed class HiddenData
 
     private const int ObjectsPerCall = 400;
 
-    private static readonly HashSet<string> Everywhere = ["/Metadata", "/PieceInfo", "/AF", "/Alternates", "/OPI"];
+    private static readonly HashSet<string> Everywhere = ["/Metadata", "/PieceInfo", "/AF", "/Alternates", "/OPI", "/Ref", "/LastModified"];
 
     /// <summary>All that a page needs to look the way it does.</summary>
     private static readonly HashSet<string> OfPages = ["/Type", "/Parent", "/MediaBox", "/CropBox", "/BleedBox", "/TrimBox", "/ArtBox", "/Rotate", "/UserUnit", "/Group", "/Resources", "/Contents"];
@@ -288,14 +288,17 @@ internal sealed class HiddenData
                     _unclear.Add(key);
                     continue;
                 }
-                var data = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
-                var filter = FilterOf(dict);
-                if ((filter == "/DCTDecode" ? PhotoData.CleanJpeg(data) : filter == "/JPXDecode" ? PhotoData.CleanJpeg2000(data) : null) is not { } clean) _unclear.Add(key);
-                else if (clean.Length != data.Length)
+                // qpdf gives such a stream as it is, with every filter still on it.
+                var filters = Follow(dict["/Filter"]) is JsonArray several ? several.Select(f => TextOf(Follow(f))).ToArray() : [TextOf(Follow(dict["/Filter"]))];
+                var data = PhotoData.Unwrap(await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false), filters.AsSpan(..^1), Follow(dict["/DecodeParms"]) is null);
+                var filter = filters[^1];
+                if ((data is null ? null : filter == "/DCTDecode" ? PhotoData.CleanJpeg(data) : filter == "/JPXDecode" ? PhotoData.CleanJpeg2000(data) : null) is not { } clean) _unclear.Add(key);
+                else if (clean.Length != data!.Length)
                 {
                     await File.WriteAllBytesAsync(path, clean, ct).ConfigureAwait(false);
                     Drop(dict, false);
                     dict.Remove("/Length");
+                    if (filters.Length > 1) dict["/Filter"] = filter;
                     _objects[key] = new JsonObject { ["stream"] = new JsonObject { ["datafile"] = path, ["dict"] = dict.DeepClone() } };
                     _changed.Add(key);
                     continue;
@@ -307,7 +310,7 @@ internal sealed class HiddenData
 
     private string? FilterOf(JsonObject dict) => Follow(dict["/Filter"]) switch
     {
-        JsonArray { Count: > 0 } many => TextOf(many[^1]),
+        JsonArray { Count: > 0 } many => TextOf(Follow(many[^1])),
         var one => TextOf(one),
     };
 

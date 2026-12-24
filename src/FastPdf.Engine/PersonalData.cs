@@ -24,13 +24,18 @@ internal static partial class PersonalData
     [GeneratedRegex("護照[^0-9a-z]{0,10}(?<v>[a-z]{0,2}[0-9]{7,9})" + End, Options, 2000)] private static partial Regex Passport();
     [GeneratedRegex("(?:統一編號|統編|稅籍編號)[^0-9a-z]{0,8}(?<v>[0-9]{8})(?![0-9])", Options, 2000)] private static partial Regex TaxId();
     [GeneratedRegex("(?:帳號|帳戶|賬號|账号|账户|account(?: no\\.?| number)?|a/c)[^0-9a-z]{0,12}(?<v>[0-9](?:[ -]?[0-9]){5,19})(?![0-9])", Options, 2000)] private static partial Regex LabelledAccount();
-    [GeneratedRegex("(?<![0-9a-z.,/-])(?:[0-9]{10,19}|[0-9]{2,6}(?:-[0-9]{2,9}){1,4}|[0-9]{4}(?: [0-9]{4}){3}|[0-9]{4} [0-9]{6} [0-9]{4,5})(?![0-9a-z,/-]|\\.[0-9]| [0-9])", Options, 2000)] private static partial Regex LongNumber();
+    [GeneratedRegex("(?<![0-9a-z.,/-])(?:[0-9]{10,19}|[0-9]{2,6}(?:-[0-9]{2,9}){1,4}|[0-9]{4}(?: [0-9]{4}){3}|[0-9]{4} [0-9]{6} [0-9]{4,5})(?![0-9a-z,/-]|\\.[0-9]|(?<= [0-9]{4,5}) [0-9])", Options, 2000)] private static partial Regex LongNumber();
+    /// <summary>Other numbers often follow in the same line, such as the month until which the card is valid.</summary>
+    [GeneratedRegex("(?<![0-9a-z.,/-])(?:[0-9]{13,19}|[0-9]{4}(?<s>[ -])[0-9]{4}\\k<s>[0-9]{4}\\k<s>[0-9]{1,7}|3[47][0-9]{2}(?<t>[ -])[0-9]{6}\\k<t>[0-9]{5})(?![0-9a-z])", Options, 2000)] private static partial Regex CardNumber();
     [GeneratedRegex("(?<![0-9])(?:\\+?886[ -]?|0)9[0-9]{2}[ -]?[0-9]{3}[ -]?[0-9]{3}(?![0-9])", Options, 2000)] private static partial Regex Mobile();
     [GeneratedRegex("(?<![0-9])(?:\\(0[2-8][0-9]{0,2}\\) ?|0[2-8][0-9]{0,2}[ -]|\\+?886[ -][2-8][0-9]{0,2}[ -])[0-9]{3,4}[ -]?[0-9]{3,4}(?: ?(?:#|分機|ext\\.?) ?[0-9]{1,5})?(?![0-9])", Options, 2000)] private static partial Regex Phone();
     [GeneratedRegex("(?<![a-z0-9._%+-])[a-z0-9._%+-]{1,64}@[a-z0-9-]{1,63}(?:\\.[a-z0-9-]{1,63}){1,5}", Options, 2000)] private static partial Regex Email();
     [GeneratedRegex("(?<v>" + Chinese + "{2}[縣市][^,;。，；、\\n]{2,40}?[0-9一二三四五六七八九十百]{1,5}號(?:之[0-9]{1,3})?(?:,? ?(?:地下)?[0-9一二三四五六七八九十]{1,3}樓(?:之[0-9]{1,3})?)?)", Options, 2000)] private static partial Regex Address();
     [GeneratedRegex("(?:出生|生日)[^0-9]{0,12}?(?<v>(?:民國 ?)?[0-9]{2,4} ?[年./-] ?[0-9]{1,2} ?[月./-] ?[0-9]{1,2}日?)(?![0-9])", Options, 2000)] private static partial Regex Birthday();
     [GeneratedRegex("(?:姓名|戶名|立書人|申請人|聯絡人)[:： ]{1,3}(?<v>" + Chinese + "{2,4}?)(?=身分|身份|性別|電話|手機|生日|出生|先生|小姐|女士|地址|帳號|統一|職稱|部門|日期|[^\\u4e00-\\u9fff]|$)", Options, 2000)] private static partial Regex Name();
+
+    /// <summary>The space between a label and a name is gone by now. Only a usual family name tells it from other words.</summary>
+    [GeneratedRegex("(?:姓名|戶名)(?<v>[陳林黃張李王吳劉蔡楊許鄭謝洪郭邱曾廖賴徐周葉蘇莊呂江何蕭羅高潘簡朱鍾游彭詹胡施沈余盧梁趙顏柯翁魏孫戴范方宋鄧杜傅侯曹薛丁卓阮馬董溫唐藍石蔣田康鄒白涂尤巫韓龔嚴袁鐘黎金阿陸倪夏童邵柳錢湯]" + Chinese + "{1,3}?)(?=身分|身份|性別|電話|手機|生日|出生|先生|小姐|女士|地址|帳號|統一|職稱|部門|日期|[^\\u4e00-\\u9fff]|$)", Options, 2000)] private static partial Regex NameWithoutColon();
 
     /// <summary>In the order of the text. No two overlap; the more telling kind wins.</summary>
     public static List<Match> Find(string text)
@@ -53,11 +58,12 @@ internal static partial class PersonalData
         Add(PersonalDataKind.Account, LabelledAccount());
         Add(PersonalDataKind.Mobile, Mobile());
         Add(PersonalDataKind.Phone, Phone());
-        Add(PersonalDataKind.Card, LongNumber(), v => Compact(v) is { Length: >= 13 and <= 19 } digits && HasLuhnCheckDigit(digits) ? true : null);
+        Add(PersonalDataKind.Card, CardNumber(), v => Compact(v) is { Length: >= 13 and <= 19 } digits && HasLuhnCheckDigit(digits) ? true : null);
         Add(PersonalDataKind.Account, LongNumber(), v => Compact(v).Length >= 10 ? false : null);
         Add(PersonalDataKind.Address, Address());
         Add(PersonalDataKind.Birthday, Birthday());
         Add(PersonalDataKind.Name, Name());
+        Add(PersonalDataKind.Name, NameWithoutColon());
         found.Sort((a, b) => a.Start.CompareTo(b.Start));
         return found;
     }

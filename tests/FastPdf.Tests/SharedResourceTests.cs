@@ -147,19 +147,53 @@ public sealed class SharedResourceTests : IDisposable
     private static byte[] With(byte[] jpeg, byte marker, string contents) =>
         [.. jpeg.AsSpan(0, 2), 0xFF, marker, (byte)((contents.Length + 2) >> 8), (byte)(contents.Length + 2), .. Encoding.Latin1.GetBytes(contents), .. jpeg.AsSpan(2)];
 
-    [Fact]
-    public async Task What_a_camera_wrote_into_a_photo_is_taken_out_and_the_photo_stays()
+    private static byte[] Ascii85(byte[] data)
+    {
+        var text = new StringBuilder();
+        for (var i = 0; i < data.Length; i += 4)
+        {
+            var count = Math.Min(4, data.Length - i);
+            uint value = 0;
+            for (var k = 0; k < 4; k++) value = value << 8 | (k < count ? data[i + k] : 0u);
+            var digits = new char[5];
+            for (var k = 4; k >= 0; k--, value /= 85) digits[k] = (char)('!' + value % 85);
+            text.Append(value == 0 && count == 4 && digits.All(d => d == '!') ? "z" : new string(digits, 0, count + 1)).Append(i % 60 == 0 ? "\n" : "");
+        }
+        return Encoding.ASCII.GetBytes(text + "~>");
+    }
+
+    private static byte[] Zip(byte[] data)
+    {
+        var output = new MemoryStream();
+        using (var zip = new System.IO.Compression.ZLibStream(output, System.IO.Compression.CompressionLevel.Fastest)) zip.Write(data);
+        return output.ToArray();
+    }
+
+    [Theory]
+    [InlineData("/DCTDecode")]
+    [InlineData("[ /DCTDecode ]")]
+    [InlineData("[ /ASCII85Decode /DCTDecode ]")]
+    [InlineData("[ /ASCIIHexDecode /DCTDecode ]")]
+    [InlineData("[ /FlateDecode /DCTDecode ]")]
+    [InlineData("[ /ASCII85Decode /FlateDecode /DCTDecode ]")]
+    public async Task What_a_camera_wrote_into_a_photo_is_taken_out_and_the_photo_stays(string filter)
     {
         var plain = Jpeg();
         var photo = With(With(With(plain, 0xE1, "Exif\0\0SECRETplace"), 0xED, "Photoshop 3.0\0SECRETauthor"), 0xFE, "SECRETcomment");
         photo = [.. photo, .. "SECRETsecondpicture"u8];
         Assert.Equal(PhotoData.CleanJpeg(plain), PhotoData.CleanJpeg(photo));
+        var packed = photo;
+        if (filter.Contains("Flate")) packed = Zip(packed);
+        if (filter.Contains("85")) packed = Ascii85(packed);
+        if (filter.Contains("Hex")) packed = Encoding.ASCII.GetBytes(Convert.ToHexString(packed) + ">");
         var objects = Objects("shared");
-        objects[13] = Stream("/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", photo);
+        objects[13] = Stream($"/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter {filter}", packed);
         var doc = await PdfDocument.OpenAsync(Write("a.pdf", objects));
         var result = await doc.SaveRedactedAsync(At("clean.pdf"), [new RedactionArea(0, new PageRect(0, 0, 300, 200))], allPictures: false);
         Assert.Empty(result.OtherPictures);
-        Assert.DoesNotContain("SECRET", await Unpacked(At("clean.pdf")));
+        var text = await Unpacked(At("clean.pdf"));
+        Assert.DoesNotContain("SECRET", text);
+        Assert.Contains(Encoding.Latin1.GetString(PhotoData.CleanJpeg(plain)!), text);
         await doc.CloseAsync();
     }
 

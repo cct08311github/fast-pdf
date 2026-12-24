@@ -9,6 +9,84 @@ namespace FastPdf.Engine;
 internal static class PhotoData
 {
     private const int Header = 18;
+    private const int MostBytes = 500 << 20;
+
+    /// <summary>Takes other filters off a photo. Returns null when one of them is not known here.</summary>
+    public static byte[]? Unwrap(byte[] data, ReadOnlySpan<string?> filters, bool withoutSettings)
+    {
+        if (filters.Length > 0 && !withoutSettings) return null;
+        foreach (var filter in filters)
+        {
+            var next = filter switch
+            {
+                "/ASCII85Decode" => Ascii85(data),
+                "/ASCIIHexDecode" => Hex(data),
+                "/FlateDecode" => Inflate(data),
+                _ => null,
+            };
+            if (next is null) return null;
+            data = next;
+        }
+        return data;
+    }
+
+    private static byte[]? Ascii85(byte[] data)
+    {
+        using var output = new MemoryStream(data.Length);
+        Span<byte> group = stackalloc byte[4];
+        var (value, count) = (0UL, 0);
+        foreach (var b in data)
+        {
+            if (b == '~') break;
+            if (b is 0 or 9 or 10 or 12 or 13 or 32) continue;
+            if (b == 'z' && count == 0)
+            {
+                output.Write([0, 0, 0, 0]);
+                continue;
+            }
+            if (b is < (byte)'!' or > (byte)'u') return null;
+            value = value * 85 + b - '!';
+            if (++count < 5) continue;
+            if (value > uint.MaxValue) return null;
+            BinaryPrimitives.WriteUInt32BigEndian(group, (uint)value);
+            output.Write(group);
+            (value, count) = (0, 0);
+        }
+        if (count == 1) return null;
+        if (count > 0)
+        {
+            for (var i = count; i < 5; i++) value = value * 85 + 84;
+            if (value > uint.MaxValue) return null;
+            BinaryPrimitives.WriteUInt32BigEndian(group, (uint)value);
+            output.Write(group[..(count - 1)]);
+        }
+        return output.ToArray();
+    }
+
+    private static byte[]? Hex(byte[] data)
+    {
+        var digits = data.TakeWhile(b => b != '>').Where(b => b is not (0 or 9 or 10 or 12 or 13 or 32)).Select(b => (char)b).ToList();
+        if (digits.Any(d => !char.IsAsciiHexDigit(d))) return null;
+        if (digits.Count % 2 == 1) digits.Add('0');
+        return Convert.FromHexString(digits.ToArray());
+    }
+
+    private static byte[]? Inflate(byte[] data)
+    {
+        using var output = new MemoryStream();
+        try
+        {
+            using var zip = new System.IO.Compression.ZLibStream(new MemoryStream(data), System.IO.Compression.CompressionMode.Decompress);
+            var buffer = new byte[1 << 16];
+            for (int count; (count = zip.Read(buffer)) > 0;)
+            {
+                output.Write(buffer, 0, count);
+                if (output.Length > MostBytes) return null;
+            }
+        }
+        catch (InvalidDataException) { return null; }
+        return output.ToArray();
+    }
 
     /// <summary>Returns null when the file is not built the way it should be.</summary>
     public static byte[]? CleanJpeg(byte[] data)

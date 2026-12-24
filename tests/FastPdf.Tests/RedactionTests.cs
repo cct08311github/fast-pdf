@@ -244,6 +244,11 @@ public sealed class RedactionTests : IDisposable
     [InlineData("住臺北市中正區範例路一段12號3樓之1，", "臺北市中正區範例路一段12號3樓之1", PersonalDataKind.Address)]
     [InlineData("出生日期：民國80年1月2日", "民國80年1月2日", PersonalDataKind.Birthday)]
     [InlineData("姓名：王小明 性別：男", "王小明", PersonalDataKind.Name)]
+    [InlineData("姓名 王小明 性別 男", "王小明", PersonalDataKind.Name)]
+    [InlineData("戶名　陳大文", "陳大文", PersonalDataKind.Name)]
+    [InlineData("4111-1111-1111-1111 12/28", "4111-1111-1111-1111", PersonalDataKind.Card)]
+    [InlineData("4111 1111 1111 1111 12/28 500", "4111 1111 1111 1111", PersonalDataKind.Card)]
+    [InlineData("123456789012 5,000", "123456789012", PersonalDataKind.Account)]
     public void Personal_data_is_found(string text, string expected, PersonalDataKind kind)
     {
         var folded = FoldedText.FoldQuery(text);
@@ -255,7 +260,30 @@ public sealed class RedactionTests : IDisposable
     [InlineData("金額 1,234,567,890 元，日期 2026-12-24，第 12345678 號")]
     [InlineData("利率 1.2345678901 與比率 0.1234567890123")]
     [InlineData("本公司地址與電話請見官網")]
+    [InlineData("請填寫姓名及聯絡方式，戶名須與證件相符")]
     public void Ordinary_numbers_are_not_personal_data(string text) => Assert.Empty(PersonalData.Find(FoldedText.FoldQuery(text)));
+
+    [Fact]
+    public async Task Areas_without_a_size_are_refused()
+    {
+        var doc = await PdfDocument.OpenAsync(MakeFile());
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => doc.SaveRedactedAsync(At("clean.pdf"), [new RedactionArea(0, new PageRect(50, 50, -20, 10))], allPictures: false));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => doc.SaveRedactedAsync(At("clean.pdf"), [new RedactionArea(0, new PageRect(50, 50, 20, double.NaN))], allPictures: false));
+        await doc.CloseAsync();
+    }
+
+    [Theory]
+    [InlineData(1, 200)]
+    [InlineData(200, 1)]
+    [InlineData(0.2, 0.2)]
+    [InlineData(3, 3)]
+    public async Task Very_narrow_areas_are_black_too(double width, double height)
+    {
+        var doc = await PdfDocument.OpenAsync(MakeFile());
+        var result = await doc.SaveRedactedAsync(At("clean.pdf"), [new RedactionArea(0, new PageRect(60.3, 60.3, width, height))], allPictures: false);
+        Assert.Equal([0], result.Pages);
+        await doc.CloseAsync();
+    }
 
     [Fact]
     public async Task A_folder_is_searched_with_its_subfolders()

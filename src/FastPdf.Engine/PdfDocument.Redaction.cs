@@ -99,7 +99,7 @@ public sealed partial class PdfDocument
         Func<byte[], int, int, byte[]?>? jpeg = null, IProgress<int>? progress = null, CancellationToken ct = default)
     {
         if (areas.Count == 0 && !allPictures) throw new ArgumentException("No areas.", nameof(areas));
-        if (areas.Any(a => a.Page < 0 || a.Page >= PageCount)) throw new ArgumentOutOfRangeException(nameof(areas));
+        if (areas.Any(a => a.Page < 0 || a.Page >= PageCount || !(a.Bounds is { Width: > 0, Height: > 0 }))) throw new ArgumentOutOfRangeException(nameof(areas));
         if (!CanEditContent) throw new InvalidOperationException("這份 PDF 的權限設定不允許修改內容。");
         path = Path.GetFullPath(path);
         if (FilePath.Length > 0 && PageTools.SamePath(path, FilePath)) throw new PageToolException(PageToolError.ReplacesSource, "The new file cannot replace its source.");
@@ -139,9 +139,12 @@ public sealed partial class PdfDocument
         }
         finally
         {
-            if (source is not null) await source.CloseAsync().ConfigureAwait(false);
-            TryDelete(original);
-            TryDelete(draft);
+            try { if (source is not null) await source.CloseAsync().ConfigureAwait(false); }
+            finally
+            {
+                TryDelete(original);
+                TryDelete(draft);
+            }
         }
     }
 
@@ -351,8 +354,16 @@ public sealed partial class PdfDocument
             {
                 await PdfWorker.Shared.RunAsync(PdfPriority.Print, () => check.CheckPlain(page, pictures.Contains(page)), ct).ConfigureAwait(false);
                 var (now, width, height) = await check.PaintAsync(page, CompareDpi, ct).ConfigureAwait(false);
+                var narrow = new List<PageRect>();
                 foreach (var area in marked[page])
-                    if (!IsBlack(now, width, height, check.PageSizes[page], area)) throw new IOException($"檢查時發現第 {page + 1} 頁的標示範圍沒有完全塗黑，已放棄。");
+                    if (IsBlack(now, width, height, check.PageSizes[page], area) is not { } black) narrow.Add(area);
+                    else if (!black) throw NotBlack(page);
+                if (narrow.Count > 0)
+                {
+                    // No whole pixel lies in these, so look at the picture in its own size.
+                    var (large, largeWidth, largeHeight) = await check.PaintAsync(page, PictureDpi, ct).ConfigureAwait(false);
+                    if (!narrow.All(a => IsDarkInTheMiddle(large, largeWidth, largeHeight, check.PageSizes[page], a))) throw NotBlack(page);
+                }
                 if (pictures.Contains(page)) continue;
                 var (before, oldWidth, oldHeight) = await source.PaintAsync(page, CompareDpi, ct).ConfigureAwait(false);
                 if ((width, height) != (oldWidth, oldHeight) || LooksDifferent(before, now, width, height)) different.Add(page);
@@ -363,6 +374,8 @@ public sealed partial class PdfDocument
         {
             await check.CloseAsync().ConfigureAwait(false);
         }
+
+        static IOException NotBlack(int page) => new($"檢查時發現第 {page + 1} 頁的標示範圍沒有完全塗黑，已放棄。");
     }
 
     private void CheckPlain(int pageIndex, bool picture) => WithPage(pageIndex, page =>
@@ -381,15 +394,28 @@ public sealed partial class PdfDocument
         return ok ? true : throw new IOException($"檢查時發現第 {pageIndex + 1} 頁還有不該留下的資料，已放棄。");
     });
 
-    private static bool IsBlack(byte[] pixels, int width, int height, PageSize page, PageRect area)
+    /// <summary>Null when the area is so narrow that no whole pixel lies in it.</summary>
+    private static bool? IsBlack(byte[] pixels, int width, int height, PageSize page, PageRect area)
     {
         const byte nearlyBlack = 48;
         var (left, top, right, bottom) = PixelsOf(area, page, width, height, false);
+        if (right <= left || bottom <= top) return null;
         for (var y = top; y < bottom; y++)
             for (var x = left; x < right; x++)
                 for (var c = 0; c < 3; c++)
                     if (pixels[(y * width + x) * 4 + c] > nearlyBlack) return false;
         return true;
+    }
+
+    private static bool IsDarkInTheMiddle(byte[] pixels, int width, int height, PageSize page, PageRect area)
+    {
+        const byte dark = 128;
+        var (left, right, top, bottom) = (Math.Max(0, area.X), Math.Min(page.Width, area.X + area.Width), Math.Max(0, area.Y), Math.Min(page.Height, area.Y + area.Height));
+        // Nothing of an area beside the page can be in the file.
+        if (right <= left || bottom <= top) return true;
+        var (x, y) = (Math.Clamp((int)((left + right) / 2 * width / page.Width), 0, width - 1), Math.Clamp((int)((top + bottom) / 2 * height / page.Height), 0, height - 1));
+        var at = (y * width + x) * 4;
+        return pixels[at] < dark && pixels[at + 1] < dark && pixels[at + 2] < dark;
     }
 
     /// <summary>
