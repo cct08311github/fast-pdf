@@ -1,6 +1,6 @@
 # fast-pdf
 
-Windows 用的快速 PDF 閱讀與編輯工具：多頁籤、搜尋（含整個資料夾）、螢光筆與便利貼、修改內文與圖片、填寫表單、浮水印、轉成可以編輯的 Word 檔、兩版比對、匯出筆記、清除機密資料、合併與拆分、列印，並可在檔案總管與 Outlook 直接預覽。
+Windows 用的快速 PDF 閱讀與編輯工具：多頁籤、搜尋（含整個資料夾）、螢光筆與便利貼、修改內文與圖片、填寫表單、浮水印、轉成可以編輯的 Word 檔、掃描檔文字辨識、印章與簽名圖、批次處理、兩版比對、匯出筆記、清除機密資料、合併與拆分、列印，並可在檔案總管與 Outlook 直接預覽。
 
 - 下載：[Releases](https://github.com/cct08311github/fast-pdf/releases) 的 `FastPdf-<版本>-win-x64.zip`，解壓縮後執行 `FastPdf.exe`。操作方式見 [使用說明](tools/使用說明.txt)。
 - 規格與架構：https://claude.ai/artifact/W4JG7nAM3vxYoqCBHddY3X
@@ -10,12 +10,14 @@ Windows 用的快速 PDF 閱讀與編輯工具：多頁籤、搜尋（含整個�
 | 位置 | 內容 |
 |---|---|
 | `src/FastPdf.Engine` | 唯一呼叫 PDFium 的部分：單一執行緒、依優先順序排隊；另以獨立程序呼叫 qpdf 處理頁面與內容 |
+| `src/FastPdf.Ocr` | 在本機辨識掃描頁的文字：找出文字行、辨識、排出閱讀順序 |
 | `src/FastPdf.App` | Avalonia 視窗、列印、頁籤還原、單一執行個體 |
 | `src/FastPdf.Preview` | 檔案總管與 Outlook 的預覽元件，由 Windows 載入，只讀不寫 |
 | `tests/FastPdf.Tests` | 引擎與頁面工具的測試，含損壞檔案 |
 | `tools/pack.ps1` | 在 Windows 上建置程式資料夾與下載用的 zip |
 | `tools/check-windows.ps1` | 在 Windows 上實際操作程式、截圖並量時間 |
 | `tools/check-preview.ps1` | 在 Windows 上以 64 位元、32 位元的測試視窗與檔案總管檢查預覽，包括整台電腦的登記 |
+| `tools/make-empty-font.py` | 產生辨識文字用的空白字型 |
 | `tools/make-compare.py` | 產生比對測試用的虛構文件 |
 | `licenses` | 開放原始碼元件的授權文字，隨程式一起發佈 |
 
@@ -28,7 +30,7 @@ Windows 用的快速 PDF 閱讀與編輯工具：多頁籤、搜尋（含整個�
 ./tools/check-windows.ps1 -Program artifacts/FastPdf/FastPdf.exe -Results artifacts/results
 ```
 
-`dotnet test --project tests/FastPdf.Tests` 執行測試。頁面工具與編輯的測試需要環境變數 `FASTPDF_TEST_QPDF` 指向 qpdf 執行檔，沒有設定時會略過。
+`dotnet test --project tests/FastPdf.Tests` 執行測試。頁面工具與編輯的測試需要環境變數 `FASTPDF_TEST_QPDF` 指向 qpdf 執行檔，文字辨識的測試另外需要 `FASTPDF_TEST_OCR` 指向模型資料夾（`tools/pack.ps1` 產生的 `artifacts/FastPdf/ocr`）。沒有設定時會略過。
 
 每個 pull request 由 GitHub Actions 建置並檢查，成品在該次執行頁面的 `FastPdf-win-x64`。
 
@@ -46,11 +48,13 @@ Windows 用的快速 PDF 閱讀與編輯工具：多頁籤、搜尋（含整個�
 - 程式不連網路。連結要使用者確認後才交給瀏覽器開啟，PDF 內的其他動作不會執行。
 - PDFium 不含 JavaScript 與 XFA；表單可以填寫，但不會執行其中的計算。
 - 程式庫只從程式資料夾與 System32 載入，不從 PDF 所在的資料夾載入。
+- 文字辨識在本機執行，頁面內容不會離開電腦。它的程式庫只從程式的 `ocr` 資料夾以完整路徑載入。
+- 印章與簽名圖以 Windows 帳號加密（DPAPI）存放。蓋上的印章只是圖片，不是電子簽章。
 - 密碼不寫入磁碟，也不出現在命令列上。
 - 當機回報不含文件內容；列印佇列與時間紀錄不含檔名。`state.txt` 會記錄開過的檔案路徑。
 - Outlook 預覽需要系統管理員執行一次。那個步驟只接受同一次建置產生的兩個程式庫（比對指紋，數位簽章不影響比對），複製到只有系統管理員能改的資料夾，也不在使用者的資料夾寫入任何檔案。
 - 發佈的 zip 附有來源證明，可用 `gh attestation verify FastPdf-<版本>-win-x64.zip --repo cct08311github/fast-pdf` 檢查。
-- 套件版本由 `packages.lock.json` 鎖定，還原時檢查已知漏洞；qpdf 的下載要符合指定的雜湊值。
+- 套件版本由 `packages.lock.json` 鎖定，還原時檢查已知漏洞；qpdf 與辨識模型的下載要符合指定的雜湊值。
 
 已知限制：PDFium 與視窗在同一個程序內，沒有另外的沙箱；程式沒有數位簽章。
 

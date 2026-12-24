@@ -29,6 +29,7 @@ internal sealed partial class MainWindow
         {
             await ChangeAsync(tab, async document =>
             {
+                await document.LoadPageSizesAsync();
                 await document.PlacePicturesAsync(Seam(job, document.PageSizes));
                 return new PageChange(job.Pages[0], true);
             });
@@ -48,6 +49,8 @@ internal sealed partial class MainWindow
         var pages = job.Reach == StampReach.SamePlace ? job.Pages : [page];
         await ChangeAsync(tab, async d =>
         {
+            // The sizes of the other pages may still be on their way.
+            if (pages.Count > 1) await d.LoadPageSizesAsync();
             await d.PlacePicturesAsync([.. pages.Select(p => new PlacedPicture(p, OnPage(area, d.PageSizes[page], d.PageSizes[p]), job.Image))]);
             return new PageChange(page, pages.Count > 1);
         });
@@ -69,7 +72,7 @@ internal sealed partial class MainWindow
         {
             if (Math.Abs(before - after) < 1) return start;
             var moved = start + length / 2 > before / 2 ? after - (before - start) : start;
-return Math.Clamp(moved, 0, Math.Max(0, after - length));
+            return Math.Clamp(moved, 0, Math.Max(0, after - length));
         }
     }
 
