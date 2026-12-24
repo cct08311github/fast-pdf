@@ -114,6 +114,24 @@ public sealed class TurnedPageTests : IDisposable
     }
 
     [Fact]
+    public async Task A_reply_that_was_deleted_first_is_not_saved_after_its_note_comes_back()
+    {
+        var doc = await PdfDocument.OpenAsync(Write("/Annots [10 0 R 11 0 R]", "",
+            "<< /Type /Annot /Subtype /Text /Rect [100 100 120 120] /P 3 0 R /F 4 /Contents (NOTE) >>",
+            "<< /Type /Annot /Subtype /Text /Rect [200 100 220 120] /P 3 0 R /F 4 /IRT 10 0 R /Contents (REPLY) >>"));
+        async Task<PdfAnnotation> Get(string text) => (await doc.GetItemsAsync(0)).Annotations.Single(a => a.Contents == text);
+        await doc.DeleteAsync(await Get("REPLY"));
+        await doc.DeleteAsync(await Get("NOTE"));
+        await doc.UndoAsync();
+        var file = Path.Combine(_dir, "saved.pdf");
+        await doc.SaveAsAsync(file, overwrite: false);
+        var saved = System.Text.Encoding.Latin1.GetString(await File.ReadAllBytesAsync(file));
+        Assert.Contains("(NOTE)", saved);
+        Assert.DoesNotContain("REPLY", saved);
+        await doc.CloseAsync();
+    }
+
+    [Fact]
     public async Task A_hidden_reply_stays_hidden_when_its_note_comes_back()
     {
         var doc = await PdfDocument.OpenAsync(Write("/Annots [10 0 R 11 0 R]", "",

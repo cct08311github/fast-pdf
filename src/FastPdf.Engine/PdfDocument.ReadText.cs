@@ -96,7 +96,9 @@ internal static class TextLayer
         StreamObject(EmptyFont.Data, $"/Length1 {EmptyFont.Data.Length} ");
         // Every code shows the same empty glyph, number 1. Some programs ignore characters that use number 0.
         StreamObject([.. Enumerable.Range(0, 0x20000).Select(i => (byte)(i & 1))], "");
-        StreamObject(Encoding.ASCII.GetBytes("""
+        // A range may only differ in its last byte, and a list may have at most a hundred. Some programs insist on that.
+        var ranges = string.Join('\n', Enumerable.Range(0, 256).Select(i => $"<{i:X2}00> <{i:X2}FF> <{i:X2}00>").Chunk(100).Select(c => $"{c.Length} beginbfrange\n{string.Join('\n', c)}\nendbfrange"));
+        StreamObject(Encoding.ASCII.GetBytes($"""
             /CIDInit /ProcSet findresource begin
             12 dict begin
             begincmap
@@ -106,9 +108,7 @@ internal static class TextLayer
             1 begincodespacerange
             <0000> <FFFF>
             endcodespacerange
-            1 beginbfrange
-            <0000> <FFFF> <0000>
-            endbfrange
+            {ranges}
             endcmap
             CMapName currentdict /CMap defineresource pop
             end

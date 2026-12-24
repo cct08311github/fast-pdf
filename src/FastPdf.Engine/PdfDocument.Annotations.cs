@@ -253,7 +253,8 @@ public sealed partial class PdfDocument
 
     public Task DeleteAsync(PdfAnnotation target) => EditAsync(target.Page, page =>
     {
-        var group = WithLinked(page, target.Index);
+        // A reply that was deleted before stays deleted when this is undone.
+        var group = WithLinked(page, target.Index).Where(i => i == target.Index || !_deleted.Contains((target.Page, i))).ToArray();
         // Closed pop-up windows can be hidden from the start, and have to stay so.
         var hidden = new HashSet<int>();
         foreach (var index in group)
