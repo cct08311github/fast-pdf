@@ -107,15 +107,17 @@ internal static class Watermarks
         {
             canvas.Clear(SKColors.Transparent);
             canvas.Scale((float)result.Width / width, (float)result.Height / height);
-            var (degrees, x, y) = codec.EncodedOrigin switch
+            canvas.Concat(codec.EncodedOrigin switch
             {
-                SKEncodedOrigin.RightTop => (90f, width, 0f),
-                SKEncodedOrigin.BottomRight => (180f, width, height),
-                SKEncodedOrigin.LeftBottom => (270f, 0f, height),
-                _ => (0f, 0f, 0f),
-            };
-            canvas.Translate(x, y);
-            canvas.RotateDegrees(degrees);
+                SKEncodedOrigin.TopRight => new SKMatrix(-1, 0, width, 0, 1, 0, 0, 0, 1),
+                SKEncodedOrigin.BottomRight => new SKMatrix(-1, 0, width, 0, -1, height, 0, 0, 1),
+                SKEncodedOrigin.BottomLeft => new SKMatrix(1, 0, 0, 0, -1, height, 0, 0, 1),
+                SKEncodedOrigin.LeftTop => new SKMatrix(0, 1, 0, 1, 0, 0, 0, 0, 1),
+                SKEncodedOrigin.RightTop => new SKMatrix(0, -1, width, 1, 0, 0, 0, 0, 1),
+                SKEncodedOrigin.RightBottom => new SKMatrix(0, -1, width, -1, 0, height, 0, 0, 1),
+                SKEncodedOrigin.LeftBottom => new SKMatrix(0, 1, 0, -1, 0, height, 0, 0, 1),
+                _ => SKMatrix.Identity,
+            });
             using var picture = SKImage.FromBitmap(full);
             canvas.DrawImage(picture, 0, 0, new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear));
         }

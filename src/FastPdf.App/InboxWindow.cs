@@ -92,7 +92,7 @@ internal sealed class InboxWindow : Window
         _again.IsEnabled = _filter.IsEnabled = inbox.Folder is not null;
         _status.Text = inbox.Folder is null ? "選擇資料夾後，新的 PDF 放進去就會列在這裡。"
             : _watcher.Problem is { } problem ? $"目前讀不到這個資料夾，會自動再試。{Problems.Explain(problem)}"
-            : !_watcher.HasLooked ? "讀取中…" : files.Count == 0 ? "資料夾裡沒有 PDF。" : $"{files.Count} 份，未讀 {inbox.Unread}，待辦 {todo}";
+            : !_watcher.HasLooked ? "讀取中…" : files.Count == 0 ? "資料夾裡沒有 PDF。" : $"{files.Count} 份，未讀 {inbox.Unread}，待辦 {todo}{(files.Count >= Inbox.MaxFiles ? "。檔案太多，只列出最近修改的" : "")}";
         var chosen = (_list.SelectedItem as InboxFile)?.Name;
         InboxFile[] shown = [.. files.Where(f => _filter.SelectedIndex switch { 1 => !f.IsRead, 2 => f.IsToDo, _ => true })];
         if (_list.ItemsSource is InboxFile[] now && now.AsSpan().SequenceEqual(shown)) return;

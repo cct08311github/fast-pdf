@@ -6,6 +6,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using FastPdf.Engine;
+using SkiaSharp;
 
 namespace FastPdf.App;
 
@@ -55,6 +56,7 @@ internal static class SelfTest
                 await TryEditing(window, folder, Path.GetDirectoryName(features)!);
                 await TryStamps(window, folder, Path.GetDirectoryName(features)!);
                 if (FastPdf.Ocr.PageReader.IsInstalled || OperatingSystem.IsWindows()) lines.Add(await TryReading(window, folder, Path.GetDirectoryName(features)!));
+                TryTurnedPhotos();
                 await TryBatch(window, folder, Path.GetDirectoryName(features)!);
                 await TryRedaction(window, folder, features);
                 await TryCompare(window, folder, Path.GetDirectoryName(features)!);
@@ -186,6 +188,37 @@ internal static class SelfTest
         window.Open(merged);
         await WaitFirstPage(window, merged, []);
         Expect(window.CurrentDocument!.PageCount == 6 && parts.Count == 2, "The page tools gave the wrong pages.");
+    }
+
+    /// <summary>A photo is upright, whichever way the camera noted that it was held.</summary>
+    private static void TryTurnedPhotos()
+    {
+        using var stored = new SKBitmap(new SKImageInfo(80, 40, SKColorType.Bgra8888, SKAlphaType.Opaque));
+        using (var canvas = new SKCanvas(stored))
+        {
+            canvas.Clear(SKColors.White);
+            using var red = new SKPaint { Color = SKColors.Red };
+            using var blue = new SKPaint { Color = SKColors.Blue };
+            canvas.DrawRect(0, 0, 40, 20, red);
+            canvas.DrawRect(40, 0, 40, 20, blue);
+        }
+        using var data = stored.Encode(SKEncodedImageFormat.Jpeg, 95);
+        var jpeg = data.ToArray();
+        // Where the two upper corners as they are stored belong, for each note.
+        string[] expected = ["RB..", "BR..", "..BR", "..RB", "R.B.", ".R.B", ".B.R", "B.R."];
+        for (var note = 1; note <= expected.Length; note++)
+        {
+            byte[] exif = [0xFF, 0xE1, 0, 34, (byte)'E', (byte)'x', (byte)'i', (byte)'f', 0, 0, (byte)'M', (byte)'M', 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, (byte)note, 0, 0, 0, 0, 0, 0];
+            var image = Watermarks.ReadImage([.. jpeg[..2], .. exif, .. jpeg[2..]]);
+            char At(int x, int y)
+            {
+                var p = image.Pixels.AsSpan((y * image.Width + x) * 4, 3);
+                return p[2] > 180 && p[0] < 80 ? 'R' : p[0] > 180 && p[2] < 80 ? 'B' : '.';
+            }
+            var (left, right, top, bottom) = (image.Width / 4, image.Width * 3 / 4, image.Height / 4, image.Height * 3 / 4);
+            var found = string.Concat(At(left, top), At(right, top), At(left, bottom), At(right, bottom));
+            Expect(found == expected[note - 1] && image.Width > image.Height == note < 5, $"A photo with note {note} is turned wrongly: {found}.");
+        }
     }
 
     /// <summary>Fails in a way that no tool window expects.</summary>

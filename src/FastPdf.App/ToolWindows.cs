@@ -190,19 +190,21 @@ internal sealed class MergeWindow : ToolWindow
 
     protected override async Task RunAsync(CancellationToken ct)
     {
-        if (_entries.Count < 2)
+        // The list can still change while the files are joined.
+        var entries = _entries.ToArray();
+        if (entries.Length < 2)
         {
             Tell("請至少加入兩個檔案。");
             return;
         }
-        if (await AskOutputAsync("合併後的檔案", Path.GetFileNameWithoutExtension(_entries[0].Path) + "-合併", _entries[0].Path) is not { } output) return;
-        if (_entries.Any(e => PageTools.SamePath(e.Path, output)))
+        if (await AskOutputAsync("合併後的檔案", Path.GetFileNameWithoutExtension(entries[0].Path) + "-合併", entries[0].Path) is not { } output) return;
+        if (entries.Any(e => PageTools.SamePath(e.Path, output)))
         {
             Tell("新檔案不能蓋掉要合併的檔案，請換一個檔名。");
             return;
         }
         Tell("合併中…");
-        await _tools.MergeAsync([.. _entries.Select(e => e.Path)], output, overwrite: true, ct);
+        await _tools.MergeAsync([.. entries.Select(e => e.Path)], output, overwrite: true, ct);
         Finish(output);
     }
 }

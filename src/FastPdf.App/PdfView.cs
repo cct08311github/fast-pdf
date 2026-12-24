@@ -334,7 +334,9 @@ internal sealed partial class PdfView : Control
         var s = Scaling;
         var whole = WholePageArea(_document, page, _zoom, s, _turns);
         var (width, height) = (whole.Width, whole.Height);
-        if ((long)width * height <= WholePagePixels) return whole;
+        // Of pages that are lower than the window, many are drawn at once.
+        var most = Math.Max(WholePagePixels / 16, WholePagePixels * Math.Min(1, height / Math.Max(1, Bounds.Height * s)));
+        if ((long)width * height <= most) return whole;
 
         var marginX = Bounds.Width / 2;
         var marginY = Bounds.Height / 2;

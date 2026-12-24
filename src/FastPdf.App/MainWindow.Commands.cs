@@ -19,7 +19,7 @@ internal sealed partial class MainWindow
         var document = _current?.Document;
         _save.IsEnabled = document?.IsModified == true;
         _print.IsEnabled = document?.CanPrint == true && OperatingSystem.IsWindows() && _printing is null;
-        var marking = _editTool == EditTool.Redact;
+        var marking = CurrentView?.EditTool == EditTool.Redact;
         _undo.IsEnabled = marking ? _current?.MarkSteps.Count > 0 : document?.CanUndo == true;
         _redo.IsEnabled = !marking && document?.CanRedo == true;
         UpdateMarks();
@@ -123,7 +123,7 @@ internal sealed partial class MainWindow
     {
         await FinishEditorAsync();
         if (_current is not { Document: not null } tab) return;
-        if (_editTool == EditTool.Redact)
+        if (tab.View?.EditTool == EditTool.Redact)
         {
             // While marking, a step is a mark. Redo has nothing to do then.
             if (back) UndoMarks(tab);
@@ -383,7 +383,7 @@ internal sealed partial class MainWindow
         var unsaved = _tabs.Where(t => t.IsModified).ToArray();
         if (unsaved.Length > 0 && !await MayUsePagesAsync(unsaved)) return;
         var start = _current?.Document is not null ? new[] { _current.Path } : [];
-        if (await new MergeWindow(Tools, start).ShowDialog<string?>(this) is { } output) Open(output);
+        if (await new MergeWindow(Tools, start).ShowDialog<string?>(this) is { } output) await OpenNewestAsync(output);
     }
 
     private async Task SplitAsync()
@@ -395,7 +395,7 @@ internal sealed partial class MainWindow
     private async Task OrganizeAsync()
     {
         if (await PagesReadyAsync() is not { } document) return;
-        if (await new OrganizeWindow(Tools, document).ShowDialog<string?>(this) is { } output) Open(output);
+        if (await new OrganizeWindow(Tools, document).ShowDialog<string?>(this) is { } output) await OpenNewestAsync(output);
     }
 
     private async Task<PdfDocument?> PagesReadyAsync()

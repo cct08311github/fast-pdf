@@ -44,6 +44,8 @@ public static class Comparison
     private const double SmallDpi = 75, PictureDpi = 150;
     /// <summary>With more pages than this, a page is only looked for near its place.</summary>
     private const int MostPairs = 900, NearPages = 8;
+    /// <summary>With more pages than this between the equal ones, their pictures would take too much memory, and each page is compared with the one in its place.</summary>
+    private const int MostKept = 800;
     /// <summary>Pages that differ more than this are not the same page.</summary>
     private const double OtherPage = 0.5;
     /// <summary>Pages that differ less than this surely belong together.</summary>
@@ -314,10 +316,12 @@ public static class Comparison
             (olds[^(last + 1)], news[^(last + 1)]) = (a, b);
             break;
         }
-        for (var i = first; i < oldPages.Length - last; i++) olds[i] ??= await Small(old, oldPages[i]).ConfigureAwait(false);
-        for (var i = first; i < newPages.Length - last; i++) news[i] ??= await Small(@new, newPages[i]).ConfigureAwait(false);
+        var byPlace = oldPages.Length + newPages.Length - 2 * (first + last) > MostKept;
+        for (var i = first; !byPlace && i < oldPages.Length - last; i++) olds[i] ??= await Small(old, oldPages[i]).ConfigureAwait(false);
+        for (var i = first; !byPlace && i < newPages.Length - last; i++) news[i] ??= await Small(@new, newPages[i]).ConfigureAwait(false);
         var pairs = Enumerable.Range(0, first).Select(i => (Old: i, New: i)).ToList();
-        pairs.AddRange((await Task.Run(() => Pair(olds[first..^last]!, news[first..^last]!, ct), ct).ConfigureAwait(false)).Select(p => (p.Old < 0 ? -1 : p.Old + first, p.New < 0 ? -1 : p.New + first)));
+        var between = byPlace ? InPlace(oldPages.Length - first - last, newPages.Length - first - last) : await Task.Run(() => Pair(olds[first..^last]!, news[first..^last]!, ct), ct).ConfigureAwait(false);
+        pairs.AddRange(between.Select(p => (p.Old < 0 ? -1 : p.Old + first, p.New < 0 ? -1 : p.New + first)));
         pairs.AddRange(Enumerable.Range(0, last).Select(i => (oldPages.Length - last + i, newPages.Length - last + i)));
         Array.Clear(olds);
         Array.Clear(news);
@@ -326,6 +330,8 @@ public static class Comparison
         var (lastOld, lastNew) = (oldPages.Length > 0 ? oldPages[0] : 0, newPages.Length > 0 ? newPages[0] : 0);
         foreach (var (x, y) in pairs)
         {
+            // More are not shown.
+            if (result.Count > MostDifferences) break;
             if (x >= 0) lastOld = oldPages[x];
             if (y >= 0) lastNew = newPages[y];
             if (y < 0) result.Add(new Difference(DifferenceKind.Removed, "", "", [new(lastOld, [])], newPages.Length > 0 ? [new(lastNew, [])] : []) { IsPicture = true });
@@ -351,6 +357,9 @@ public static class Comparison
         try { return await document.PaintGrayAsync(page, dpi, ct).ConfigureAwait(false); }
         catch (InvalidOperationException) { return new GrayPicture([255], 1, 1); }
     }
+
+    private static List<(int Old, int New)> InPlace(int olds, int news) =>
+        [.. Enumerable.Range(0, Math.Max(olds, news)).Select(i => (i < olds ? i : -1, i < news ? i : -1))];
 
     /// <summary>Which page became which one. -1 stands for a page that only one document has.</summary>
     private static List<(int Old, int New)> Pair(GrayPicture[] a, GrayPicture[] b, CancellationToken ct)

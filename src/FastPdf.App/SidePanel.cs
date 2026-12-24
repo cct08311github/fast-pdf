@@ -89,6 +89,7 @@ internal sealed class SidePanel : DockPanel
     public void AllPagesChanged()
     {
         _pages?.AllPagesChanged();
+        _ = _annotations?.LoadAsync();
         Search.Repeat();
     }
 
@@ -133,6 +134,11 @@ internal sealed class ContentsList : Decorator
     {
         try { _items = await _document.GetOutlineAsync(); }
         catch (OperationCanceledException) { return; }
+        catch (Exception e) when (e is InvalidOperationException or IOException)
+        {
+            Child = SidePanel.Message("讀不到這份文件的目錄。");
+            return;
+        }
         if (_items.Count == 0)
         {
             Child = SidePanel.Message("這份文件沒有目錄。");
@@ -225,7 +231,11 @@ internal sealed class AnnotationList : Decorator
     private readonly ObservableCollection<Row> _rows = [];
     private readonly ListBox _list;
     private readonly TextBlock _message = SidePanel.Message("讀取標註中…");
+    private const int MaxRows = 10_000;
+    private readonly DockPanel _content = new();
+    private readonly TextBlock _more = SidePanel.Message($"標註太多，只列出前 {MaxRows} 個。");
     private bool _finished;
+    private int _load;
 
     public AnnotationList(PdfDocument document, Action<PdfAnnotation> picked)
     {
@@ -237,33 +247,48 @@ internal sealed class AnnotationList : Decorator
             _list.SelectedItem = null;
             picked(row.Annotation);
         };
+        _more.IsVisible = false;
+        DockPanel.SetDock(_more, Dock.Top);
+        _content.Children.AddRange([_more, _list]);
         Child = _message;
-        _ = Load();
+        _ = LoadAsync();
     }
 
-    private async Task Load()
+    public async Task LoadAsync()
     {
-        for (var page = 0; page < _document.PageCount; page++) await Reload(page);
+        var load = ++_load;
+        for (var page = 0; page < _document.PageCount && (_rows.Count < MaxRows || _finished); page++)
+        {
+            if (!await ReloadAsync(page) || load != _load) return;
+        }
         _finished = true;
         Update();
     }
 
-    public async Task Reload(int page)
+    public Task Reload(int page) => ReloadAsync(page);
+
+    /// <summary>False when the document is closed.</summary>
+    private async Task<bool> ReloadAsync(int page)
     {
         IReadOnlyList<(PdfAnnotation Annotation, string Excerpt)> found;
         try { found = await _document.ListAnnotationsAsync(page); }
-        catch (Exception e) when (e is OperationCanceledException or InvalidOperationException or IOException) { return; }
-        var at = 0;
+        catch (OperationCanceledException) { return false; }
+        catch (Exception e) when (e is InvalidOperationException or IOException) { return true; }
+        // Most often the page comes after all others.
+        var at = _rows.Count > 0 && _rows[^1].Annotation.Page < page ? _rows.Count : 0;
         while (at < _rows.Count && _rows[at].Annotation.Page < page) at++;
         while (at < _rows.Count && _rows[at].Annotation.Page == page) _rows.RemoveAt(at);
-        foreach (var (annotation, excerpt) in found) _rows.Insert(at++, new Row(annotation, excerpt));
+        var room = Math.Max(0, MaxRows - _rows.Count);
+        if (found.Count > room) _more.IsVisible = true;
+        foreach (var (annotation, excerpt) in found.Take(room)) _rows.Insert(at++, new Row(annotation, excerpt));
         if (found.Count > 0 || _finished) Update();
+        return true;
     }
 
     private void Update()
     {
         _message.Text = "這份文件沒有標註。選取文字後按工具列的「螢光筆」，就會加上第一個標註。";
-        Child = _rows.Count > 0 ? _list : _message;
+        Child = _rows.Count > 0 ? _content : _message;
     }
 
     private static Control RowOf(Row row)
@@ -303,6 +328,7 @@ internal sealed class SearchPanel : DockPanel
     private string _query = "";
     private int _current = -1;
     private SearchHit? _wanted;
+    private bool _changing;
 
     /// <summary>The user pressed Escape in the search box.</summary>
     public event Action? Closed;
@@ -320,7 +346,7 @@ internal sealed class SearchPanel : DockPanel
         _document = document;
         _view = view;
         _list = SidePanel.Rows<SearchHit>(_hits, RowOf);
-        _list.SelectionChanged += (_, _) => { if (_list.SelectedIndex >= 0 && _list.SelectedIndex != _current) Go(_list.SelectedIndex); };
+        _list.SelectionChanged += (_, _) => { if (!_changing && _list.SelectedIndex >= 0 && _list.SelectedIndex != _current) Go(_list.SelectedIndex); };
         _box.TextChanged += (_, _) => { _wait.Stop(); _wait.Start(); };
         _wait.Tick += (_, _) => { _wait.Stop(); if (Query != _query) Start(Query); };
         _box.KeyDown += (_, e) =>
@@ -404,8 +430,11 @@ internal sealed class SearchPanel : DockPanel
         var at = old.Length > 0 ? _hits.IndexOf(old[0]) : _hits.Count;
         var chosen = _current;
         _current = -1;
+        // The list may choose another row by itself, which must not move the pages.
+        _changing = true;
         foreach (var hit in old) _hits.Remove(hit);
         foreach (var hit in found.Hits.Reverse()) _hits.Insert(at, hit);
+        _changing = false;
         if (found.Hits.Count > 0) _byPage[page] = [.. found.Hits];
         else _byPage.Remove(page);
         _current = Math.Min(Math.Max(0, chosen), _hits.Count - 1);
@@ -423,7 +452,9 @@ internal sealed class SearchPanel : DockPanel
             for (var i = 0; i < count && _hits.Count < MaxHits; i++)
             {
                 var page = (start + i) % count;
-                var found = await _document.SearchPageAsync(page, query, stop.Token);
+                PageSearch found;
+                try { found = await _document.SearchPageAsync(page, query, stop.Token); }
+                catch (InvalidOperationException) { found = new PageSearch([], false); }
                 if (_running != stop) return;
                 hasText |= found.HasText;
                 if (found.Hits.Count > 0)

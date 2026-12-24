@@ -14,7 +14,8 @@ public sealed record InboxFile(string Name, DateTime Changed, long Size, DateTim
 /// </summary>
 public sealed class Inbox
 {
-    private const int MaxFiles = 20_000, MaxGone = 2_000;
+    public const int MaxFiles = 20_000;
+    private const int MaxGone = 2_000;
 
     private readonly string _store;
     private readonly Dictionary<string, InboxFile> _files = new(StringComparer.OrdinalIgnoreCase);
@@ -85,13 +86,13 @@ public sealed class Inbox
         Save();
     }
 
-    /// <summary>Lists the PDFs of a folder, without its subfolders. Can take long when a server does not answer.</summary>
+    /// <summary>Lists the PDFs of a folder, without its subfolders, or the ones that changed last when there are very many. Can take long when a server does not answer.</summary>
     public static IReadOnlyList<FoundFile> Look(string folder)
     {
         var options = new EnumerationOptions { IgnoreInaccessible = false, AttributesToSkip = FileAttributes.Hidden | FileAttributes.System };
         return [.. new DirectoryInfo(folder).EnumerateFiles("*", options)
             .Where(f => f.Extension.Equals(".pdf", StringComparison.OrdinalIgnoreCase) && !f.Name.AsSpan().ContainsAny('\t', '\n', '\r'))
-            .Take(MaxFiles).Select(f => new FoundFile(f.Name, f.LastWriteTimeUtc, f.Length))];
+            .Select(f => new FoundFile(f.Name, f.LastWriteTimeUtc, f.Length)).OrderByDescending(f => f.Changed).Take(MaxFiles)];
     }
 
     /// <summary>Takes in what is in the folder now. Gives the files that became unread, and says whether anything changed.</summary>

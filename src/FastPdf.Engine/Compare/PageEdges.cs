@@ -50,7 +50,7 @@ internal static class PageEdges
                 var (first, down) = (lines[i].First, lines[i].Bottom / sizes[p].Height);
                 if (end - first is 0 or > MostWords || down is > EdgePart and < 1 - EdgePart) continue;
                 var text = words.GetRange(first, end - first).ConvertAll(w => w.Text);
-                result.Add(new Line(p, first, end, (down < 0.5 ? "^" : "_") + string.Join(' ', text.Select(t => Number(t) is null ? t : "#")), [.. text.Select(Number).OfType<double>()]));
+                result.Add(new Line(p, first, end, (down < 0.5 ? "^" : "_") + string.Join(' ', text.Select(t => Number(t) is not null ? "#" : t.StartsWith('#') ? "#" + t : t)), [.. text.Select(Number).OfType<double>()]));
             }
         }
         return result;

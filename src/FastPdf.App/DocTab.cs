@@ -29,6 +29,9 @@ internal sealed class DocTab(string path)
     public List<RedactionArea> Marks { get; } = [];
     public Stack<int> MarkSteps { get; } = [];
 
+    /// <summary>There are marks that no new file was made with yet.</summary>
+    public bool HasUnusedMarks { get; set; }
+
     /// <summary>What to do once the document is open.</summary>
     public Action? WhenOpen { get; set; }
 

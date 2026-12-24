@@ -118,7 +118,11 @@ internal sealed partial class MainWindow
     {
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
-        OpenFiles(paths);
+        _ = RunSafely(() =>
+        {
+            OpenFiles(paths);
+            return Task.CompletedTask;
+        });
     });
 
     private DocTab AddTab(string path)
@@ -135,6 +139,8 @@ internal sealed partial class MainWindow
     private void Show(DocTab? tab, Task<PdfDocument>? loading = null)
     {
         if (_current != tab || tab is null) _ = RunSafely(() => FinishEditorAsync());
+        // A stamp for chosen pages belongs to the document it was chosen for. With no document there is no edit tool.
+        if (_editTool != EditTool.None && (tab is null || _current != tab && _stamp is { Reach: StampReach.SamePlace })) SetEditTool(EditTool.None);
         _current = tab;
         foreach (var t in _tabs) t.Header.IsSelected = t == tab;
         _host.Child = tab is null ? null : (Control?)tab.View ?? Waiting(tab);
@@ -412,8 +418,14 @@ internal sealed partial class MainWindow
                 continue;
             }
             var unsaved = closing().Where(t => t.IsModified).ToArray();
-            if (unsaved.Length == 0) return true;
-            if (await AskAboutAsync(unsaved) is { } answer) return answer;
+            if (unsaved.Length > 0)
+            {
+                if (await AskAboutAsync(unsaved) is not { } answer) continue;
+                if (!answer) return false;
+            }
+            var marked = closing().Where(t => t.HasUnusedMarks && t.Marks.Count > 0).Select(t => t.Name).ToArray();
+            return marked.Length == 0 || await Dialogs.ConfirmAsync(this, "標示還沒使用",
+                $"{string.Join("、", marked)} 有標示要清除的範圍，但還沒有產生新檔。關閉後標示會消失，原檔裡的機密資料也還在。", "仍要關閉", "返回");
         }
     }
 
@@ -441,7 +453,7 @@ internal sealed partial class MainWindow
         SaveSettings();
         SaveState();
         if (_closeConfirmed || _options.SelfTestFolder is not null) return;
-        if (!_tabs.Any(t => t.IsModified || t.IsSaving) && _printing is null && _editing is null && _changing.CurrentCount > 0) return;
+        if (!_tabs.Any(t => t.IsModified || t.IsSaving || t.HasUnusedMarks) && _printing is null && _editing is null && _changing.CurrentCount > 0) return;
         e.Cancel = true;
         _ = RunSafely(async () =>
         {

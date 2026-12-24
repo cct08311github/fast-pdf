@@ -50,7 +50,7 @@ internal static class Batch
                 try
                 {
                     draft = Path.Combine(folder, $"FastPdf-{Guid.NewGuid():N}.tmp");
-                    text = await WorkAsync(document, work, marks, draft, Working, ct);
+                    text = await WorkAsync(document, work, marks, watermark.Under, draft, Working, ct);
                 }
                 // A document that was saved keeps the new file open, so it is closed before the file gets its name.
                 finally { await document.CloseAsync(); }
@@ -75,7 +75,7 @@ internal static class Batch
     }
 
     /// <summary>Writes the new file, or nothing when there is nothing to do. Returns what the user should know.</summary>
-    private static async Task<string> WorkAsync(PdfDocument document, BatchWork work, Func<PageSize, IReadOnlyList<WatermarkMark>>? marks, string draft, Action<string> working, CancellationToken ct)
+    private static async Task<string> WorkAsync(PdfDocument document, BatchWork work, Func<PageSize, IReadOnlyList<WatermarkMark>>? marks, bool under, string draft, Action<string> working, CancellationToken ct)
     {
         var signed = document.IsSigned ? "。原檔有數位簽章，新檔的簽章已經失效" : "";
         int[] all = [.. Enumerable.Range(0, document.PageCount)];
@@ -83,7 +83,7 @@ internal static class Batch
         {
             if (!document.CanEditContent) throw new InvalidOperationException("權限設定不允許修改內容。");
             working("加浮水印…");
-            await document.AddWatermarkAsync(marks!, all, false, ct);
+            await document.AddWatermarkAsync(marks!, all, under, ct);
             await document.SaveAsAsync(draft, overwrite: false);
             return $"完成{signed}";
         }
@@ -137,7 +137,7 @@ internal static class Batch
         }
     }
 
-    private static void Remove(string draft)
+    internal static void Remove(string draft)
     {
         try { File.Delete(draft); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }

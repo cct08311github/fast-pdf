@@ -41,6 +41,7 @@ internal sealed class InboxWatcher
         _watch++;
         // A look into the folder from before may still wait for its server.
         _looking = null;
+        _seeing.Clear();
         _timer.Start();
         Changed?.Invoke();
         _ = LookAsync();

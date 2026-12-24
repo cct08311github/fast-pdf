@@ -68,7 +68,7 @@ internal sealed class MarkupWindow : ToolWindow
         }
         catch
         {
-            File.Delete(draft);
+            Batch.Remove(draft);
             throw;
         }
     }

@@ -171,4 +171,74 @@ public sealed class CompareTests(ITestOutputHelper output)
         Assert.Contains(first.Edges, e => !e.Top && e.Words.SequenceEqual(["Page", "#", "of", "3"]));
         Assert.Contains(second.Edges, e => !e.Top && e.Words.SequenceEqual(["Page", "#", "of", "3"]));
     }
+
+    [Fact]
+    public void A_number_sign_in_a_header_is_not_taken_for_a_number()
+    {
+        var sizes = Enumerable.Repeat(new PageSize(595, 842), 4).ToArray();
+        var pages = Pages(["item 5", "text", "text"], ["item #", "text", "text"], ["item 5", "text", "text"], ["item #", "text", "text"]);
+        var (first, second) = PageEdges.Find((pages, sizes), (pages, sizes));
+        Assert.Equal(first.Edges.Count, second.Edges.Count);
+        Assert.Contains(first.Edges, e => e.Words.SequenceEqual(["item", "#"]));
+    }
+
+    [Theory]
+    [InlineData(40)]
+    [InlineData(-40)]
+    public void Something_new_at_the_edge_of_a_moved_scan_is_found(int moved)
+    {
+        const int side = 800;
+        GrayPicture Draw(int by, bool stamped)
+        {
+            var pixels = new byte[side * side];
+            pixels.AsSpan().Fill(255);
+            void Box(int x, int y, int width, int height)
+            {
+                for (var v = y; v < y + height; v++) pixels.AsSpan(v * side + x, width).Clear();
+            }
+            for (var i = 0; i < 8; i++) Box(200 + i * 13 + by, 200 + i * 45 + by, 150 + i * 21, 12);
+            // In the strip that the other scan does not have.
+            if (stamped) Box(300, by > 0 ? 2 : side - 34, 120, 32);
+            return new GrayPicture(pixels, side, side);
+        }
+        Assert.Empty(GrayPicture.Compare(Draw(0, false), Draw(moved, false), TestContext.Current.CancellationToken));
+        var (_, found) = Assert.Single(GrayPicture.Compare(Draw(0, false), Draw(moved, true), TestContext.Current.CancellationToken));
+        Assert.InRange(found.X * side, 260, 300);
+        Assert.InRange((found.X + found.Width) * side, 420, 460);
+        Assert.True(moved > 0 ? found.Y == 0 : found.Y + found.Height > 0.99);
+    }
+
+    [Fact]
+    public async Task Hundreds_of_other_pages_without_text_are_compared_by_their_place()
+    {
+        const int count = 450;
+        var folder = Directory.CreateTempSubdirectory("fastpdf").FullName;
+        async Task<PdfDocument> Make(string name, params int[] marked)
+        {
+            byte[] Bytes(string text) => System.Text.Encoding.Latin1.GetBytes(text);
+            var objects = new SortedDictionary<int, byte[]>
+            {
+                [1] = Bytes("<< /Type /Catalog /Pages 2 0 R >>"),
+                [2] = Bytes($"<< /Type /Pages /Count {count} /Kids [{string.Join(' ', Enumerable.Range(10, count).Select(i => $"{i} 0 R"))}] >>"),
+                [3] = MadeFile.Stream("", Bytes("10 10 30 30 re f")),
+                [4] = MadeFile.Stream("", Bytes("10 10 30 30 re f 60 60 30 30 re f")),
+            };
+            for (var i = 0; i < count; i++) objects[10 + i] = Bytes($"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents {(marked.Contains(i) ? 4 : 3)} 0 R >>");
+            var path = Path.Combine(folder, name);
+            await File.WriteAllBytesAsync(path, MadeFile.Pdf(objects), TestContext.Current.CancellationToken);
+            return await PdfDocument.OpenAsync(path);
+        }
+        var (a, b) = (await Make("a.pdf"), await Make("b.pdf", 0, 200, count - 1));
+        try
+        {
+            var result = await Comparison.RunAsync(a, b, null, TestContext.Current.CancellationToken);
+            Assert.Equal([0, 200, count - 1], result.Differences.Select(d => d.New[0].Page));
+        }
+        finally
+        {
+            await a.CloseAsync();
+            await b.CloseAsync();
+            Directory.Delete(folder, true);
+        }
+    }
 }

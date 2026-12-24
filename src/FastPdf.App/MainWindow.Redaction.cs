@@ -63,9 +63,14 @@ internal sealed partial class MainWindow
     private void Mark(DocTab tab, IEnumerable<RedactionArea> areas)
     {
         var before = tab.Marks.Count;
+        var known = new HashSet<RedactionArea>(tab.Marks);
         foreach (var area in areas)
-            if (!tab.Marks.Contains(area)) tab.Marks.Add(area);
-        if (tab.Marks.Count > before) tab.MarkSteps.Push(before);
+            if (known.Add(area)) tab.Marks.Add(area);
+        if (tab.Marks.Count > before)
+        {
+            tab.MarkSteps.Push(before);
+            tab.HasUnusedMarks = true;
+        }
         MarksChanged(tab);
     }
 
@@ -131,10 +136,11 @@ internal sealed partial class MainWindow
         var window = new CleanFileWindow(document, tab.Marks);
         window.MoreMarks += areas => Mark(tab, areas);
         if (await window.ShowDialog<CleanFile?>(this) is not { } file) return;
+        tab.HasUnusedMarks = false;
         if (await Dialogs.ConfirmAsync(this, "新檔已經產生", file.Summary, "開啟新檔", "關閉"))
         {
             SetEditTool(EditTool.None);
-            Open(file.Path);
+            await OpenNewestAsync(file.Path);
         }
     }
 

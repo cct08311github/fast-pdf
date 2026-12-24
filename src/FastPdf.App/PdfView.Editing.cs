@@ -229,16 +229,19 @@ internal sealed partial class PdfView
         {
             // At least a corner stays on the page, so that it can be found again.
             const double keep = 12;
-            return r with { X = Math.Clamp(r.X + dx, keep - r.Width, page.Width - keep), Y = Math.Clamp(r.Y + dy, keep - r.Height, page.Height - keep) };
+            return r with { X = Within(r.X + dx, keep - r.Width, page.Width - keep), Y = Within(r.Y + dy, keep - r.Height, page.Height - keep) };
         }
         var width = Math.Max(MinSide, r.Width + dx * grip.X);
         var height = Math.Max(MinSide, r.Height + dy * grip.Y);
-        if (grip.KeepShape)
+        if (grip.KeepShape && r is { Width: > 0, Height: > 0 })
         {
             var scale = Math.Max(Math.Max(width / r.Width, height / r.Height), MinSide / Math.Min(r.Width, r.Height));
             (width, height) = (r.Width * scale, r.Height * scale);
         }
         return new PageRect(grip.X < 0 ? r.X + r.Width - width : r.X, grip.Y < 0 ? r.Y + r.Height - height : r.Y, width, height);
+
+        // A page can be smaller than what has to stay on it.
+        static double Within(double value, double least, double most) => Math.Clamp(value, Math.Min(least, most), Math.Max(least, most));
     }
 
     private void EditReleased((int Page, Point Point) from, Grip? grip, (int Page, PageRect Area)? band)
