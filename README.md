@@ -1,6 +1,6 @@
 # fast-pdf
 
-Windows 用的快速 PDF 閱讀與編輯工具：多頁籤、搜尋（含整個資料夾）、螢光筆與便利貼、修改內文與圖片、填寫表單、浮水印、轉成可以編輯的 Word 檔、清除機密資料、合併與拆分、列印，並可在檔案總管與 Outlook 直接預覽。
+Windows 用的快速 PDF 閱讀與編輯工具：多頁籤、搜尋（含整個資料夾）、螢光筆與便利貼、修改內文與圖片、填寫表單、浮水印、轉成可以編輯的 Word 檔、兩版比對、匯出筆記、清除機密資料、合併與拆分、列印，並可在檔案總管與 Outlook 直接預覽。
 
 - 下載：[Releases](https://github.com/cct08311github/fast-pdf/releases) 的 `FastPdf-<版本>-win-x64.zip`，解壓縮後執行 `FastPdf.exe`。操作方式見 [使用說明](tools/使用說明.txt)。
 - 規格與架構：https://claude.ai/artifact/W4JG7nAM3vxYoqCBHddY3X
@@ -16,6 +16,7 @@ Windows 用的快速 PDF 閱讀與編輯工具：多頁籤、搜尋（含整個�
 | `tools/pack.ps1` | 在 Windows 上建置程式資料夾與下載用的 zip |
 | `tools/check-windows.ps1` | 在 Windows 上實際操作程式、截圖並量時間 |
 | `tools/check-preview.ps1` | 在 Windows 上以 64 位元、32 位元的測試視窗與檔案總管檢查預覽，包括整台電腦的登記 |
+| `tools/make-compare.py` | 產生比對測試用的虛構文件 |
 | `licenses` | 開放原始碼元件的授權文字，隨程式一起發佈 |
 
 ## 建置與測試

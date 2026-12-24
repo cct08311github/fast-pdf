@@ -274,7 +274,7 @@ internal sealed class DocxWriter(double left, double right)
     /// <summary>Word counts in twentieths of a point.</summary>
     private static string T(double points) => ((int)Math.Round(points * 20)).ToString(CultureInfo.InvariantCulture);
 
-    private static string Escape(string text)
+    internal static string Escape(string text)
     {
         var result = new StringBuilder(text.Length);
         for (var i = 0; i < text.Length; i++)

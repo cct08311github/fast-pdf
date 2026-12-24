@@ -383,6 +383,42 @@ internal sealed partial class MainWindow
         Process.Start(new ProcessStartInfo(file.Path) { UseShellExecute = true })?.Dispose();
     }
 
+    // Two documents beside each other, and lists of what was marked
+
+    private CompareWindow? _compare;
+
+    private Task CompareAsync()
+    {
+        if (_compare is { } open)
+        {
+            open.Activate();
+            return Task.CompletedTask;
+        }
+        var window = _compare = new CompareWindow(_current?.Path, [.. _tabs.Select(t => t.Path)], path => _tabs.Any(t => t.IsModified && PageTools.SamePath(t.Path, path)));
+        window.Closed += (_, _) => _compare = null;
+        window.Show(this);
+        return Task.CompletedTask;
+    }
+
+    private async Task ExportMarkupsAsync()
+    {
+        await FinishEditorAsync();
+        await IdleAsync();
+        if (_current is not { Document: { } document })
+        {
+            Notify("請先開啟一份 PDF");
+            return;
+        }
+        if (!document.CanCopyText)
+        {
+            await Dialogs.ShowAsync(this, "不允許複製內容", "這份 PDF 的權限設定不允許複製文字，所以不能匯出標註的原文。");
+            return;
+        }
+        if (await new MarkupWindow(document).ShowDialog<WordFile?>(this) is not { } file) return;
+        if (!await Dialogs.ConfirmAsync(this, "已匯出", file.Summary, "開啟檔案", "關閉")) return;
+        Process.Start(new ProcessStartInfo(file.Path) { UseShellExecute = true })?.Dispose();
+    }
+
     // Printing
 
     private async Task PrintAsync()

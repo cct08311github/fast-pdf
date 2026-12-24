@@ -54,6 +54,7 @@ internal static class SelfTest
                 lines.Add("features work");
                 await TryEditing(window, folder, Path.GetDirectoryName(features)!);
                 await TryRedaction(window, folder, features);
+                await TryCompare(window, folder, Path.GetDirectoryName(features)!);
                 lines.Add("editing works");
             }
 
@@ -271,6 +272,45 @@ internal static class SelfTest
     }
 
     /// <summary>Marks parts, makes the new file without them, and looks for the rest of the text in the whole folder.</summary>
+    private static async Task TryCompare(MainWindow window, string folder, string fixtures)
+    {
+        var compare = new CompareWindow(null, [Path.Combine(fixtures, "features.pdf"), Path.Combine(fixtures, "A.pdf")], _ => false);
+        compare.Show(window);
+        await Picture(compare, folder, "compare-empty");
+        await compare.LoadAsync(Path.Combine(fixtures, "contract-old.pdf"), Path.Combine(fixtures, "contract-new.pdf"));
+        var (old, @new) = compare.Views;
+        await Until(() => old!.IsDrawn && @new!.IsDrawn, "The two documents did not appear.");
+        @new!.Focus();
+        @new.ScrollBy(0, 700);
+        Expect(@new.Position > 0.3 && Math.Abs(old!.Position - @new.Position) < 0.01, $"The documents do not scroll together: {old!.Position} and {@new.Position}.");
+        await compare.CompareAsync();
+        Expect(compare.Result is { Differences.Count: 7 }, $"The comparison is not as expected: {compare.Summary}");
+        compare.Step(1);
+        await Picture(compare, folder, "compare-text");
+        for (var i = 0; i < 4; i++) compare.Step(1);
+        Expect(old.CurrentPage != @new.CurrentPage, "A difference on two different pages was not shown.");
+        await Picture(compare, folder, "compare-other-page");
+        await compare.LoadAsync(Path.Combine(fixtures, "scan-old.pdf"), Path.Combine(fixtures, "scan-new.pdf"));
+        await compare.CompareAsync();
+        Expect(compare.Result is { Differences.Count: 3 }, $"The comparison of pictures is not as expected: {compare.Summary}");
+        compare.Step(-1);
+        await Until(() => compare.Views is { Old.IsDrawn: true, New.IsDrawn: true }, "The scans did not appear.");
+        await Picture(compare, folder, "compare-scan");
+        compare.Close();
+
+        var document = window.CurrentDocument!;
+        var range = (await document.SelectPageAsync(1))!;
+        await document.AddMarkupAsync(range, AnnotationKind.Highlight, AppState.Palette[1].Color, "selftest");
+        var marks = await FastPdf.Engine.Markups.MarkupList.ReadAsync(document);
+        Expect(marks.Count > 0, "No marks were read.");
+        foreach (var kind in new[] { "docx", "xlsx" }) await MarkupWindow.SaveAsync(marks, "自我測試", Path.Combine(folder, $"marks.{kind}"), kind == "docx", default);
+        await document.UndoAsync();
+        var export = new MarkupWindow(document);
+        export.Show(window);
+        await Picture(export, folder, "export-marks");
+        export.Close();
+    }
+
     private static async Task TryRedaction(MainWindow window, string folder, string file)
     {
         const string secret = "外匯風險管理";

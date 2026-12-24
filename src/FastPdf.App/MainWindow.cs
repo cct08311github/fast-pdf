@@ -91,6 +91,7 @@ internal sealed partial class MainWindow : Window
         var more = MenuButton(Look.Icon(Look.MoreIcon), "更多", "更多功能",
             [
                 ("另存新檔…（Ctrl+Shift+S）", async () => { if (_current is { Document: not null } tab) await SaveAsAsync(tab); }),
+                ("對照閱讀與比對兩份 PDF…（Ctrl+Shift+D）", CompareAsync), ("匯出螢光筆與筆記…", ExportMarkupsAsync),
                 ("搜尋資料夾…（Ctrl+Shift+F）", SearchFolderAsync), ("標註上的姓名…", ChangeAuthorAsync), ("設為預設 PDF 程式…", RegisterAsync), ("取消 PDF 關聯", UnregisterAsync), ("檔案總管與 Outlook 的預覽…", PreviewPaneAsync),
                 ("捲動測試（10 秒）", ScrollTestAsync), ("時間紀錄", ShowLogAsync), ("關於 FastPdf", AboutAsync),
             ]);
@@ -373,6 +374,7 @@ internal sealed partial class MainWindow : Window
             (control | shift, Key.S) when document is not null => () => _ = RunSafely(() => SaveAsAsync(_current!)),
             (control, Key.P) when _print.IsEnabled => () => _ = RunSafely(PrintAsync),
             (control | shift, Key.F) => () => _ = RunSafely(SearchFolderAsync),
+            (control | shift, Key.D) => () => _ = RunSafely(CompareAsync),
             (control, Key.F) when document is not null => OpenSearch,
             (KeyModifiers.None, Key.F3) => () => _current?.Panel?.Search.Next(1),
             (shift, Key.F3) => () => _current?.Panel?.Search.Next(-1),
