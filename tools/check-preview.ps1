@@ -29,6 +29,24 @@ foreach ($shell in "$env:windir\System32", "$env:windir\SysWOW64") {
     Get-Process prevhost -ErrorAction SilentlyContinue | ForEach-Object { "Still running: prevhost $($_.Id), memory $([int]($_.WorkingSet64 / 1MB)) MB" }
 }
 
+# With few rights, as File Explorer runs previews on an ordinary computer.
+$low = "$env:TEMP\low rights"
+New-Item -ItemType Directory -Force "$low\temp" | Out-Null
+Copy-Item "$env:windir\System32\WindowsPowerShell\v1.0\powershell.exe" $low
+& "$env:windir\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command "Add-Type -Path '$PSScriptRoot\preview-host.cs' -ReferencedAssemblies System.Windows.Forms, System.Drawing -OutputAssembly '$low\host.dll'"
+Set-Content "$low\run.ps1" @"
+`$ErrorActionPreference = 'Stop'
+Add-Type -Path '$low\host.dll'
+[PreviewHost]::Run('$handler', @('$fixtures\A.pdf', '$fixtures\big.pdf'), '$low\temp')
+"@ -Encoding utf8BOM
+& "$env:windir\System32\icacls.exe" $low /setintegritylevel '(OI)(CI)low' /T | Out-Null
+$temp = $env:TEMP
+$env:TEMP = $env:TMP = "$low\temp"
+'Host with few rights'
+& "$low\powershell.exe" -NoProfile -STA -ExecutionPolicy Bypass -File "$low\run.ps1" 2>&1 | ForEach-Object { "$_" } | Tee-Object "$Results\log-low.txt"
+if ($LASTEXITCODE -ne 0 -or -not (Select-String 'rights level 4096' "$Results\log-low.txt")) { $failed += 'low rights' }
+$env:TEMP = $env:TMP = $temp
+
 . "$PSScriptRoot/show-picture.ps1"
 Add-Type -AssemblyName System.Drawing
 foreach ($name in 'A-64', 'big-64-end', 'big-64-zoomed', 'big-64-narrow', 'E_enc_user-64', 'broken-64') {

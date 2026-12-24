@@ -133,7 +133,14 @@ internal sealed class PreviewWindow
     {
         var handle = Handle;
         if (handle != 0) Win32.DestroyWindow(handle);
-        Release().Wait(TimeSpan.FromSeconds(2));
+        // The stream belongs to the other program, which may need an answer from this thread before it lets go. A plain
+        // wait would block that answer.
+        var released = Release();
+        if (released.IsCompleted) return;
+        const uint dispatchCalls = 8, longestMs = 2000;
+        var done = ((IAsyncResult)released).AsyncWaitHandle.SafeWaitHandle;
+        Win32.CoWaitForMultipleHandles(dispatchCalls, longestMs, 1, [done.DangerousGetHandle()], out _);
+        GC.KeepAlive(done);
     }
 
     private Task Release()
@@ -354,6 +361,8 @@ internal sealed class PreviewWindow
             last = page;
             int width = layout.PageWidth(page), height = layout.PageHeight(page);
             int x = (Math.Max(layout.Width, _width) - width) / 2 - _left, y = (int)(layout.Top(page) - _top);
+            // A thin line, because the pane is often as white as the page.
+            Fill(dc, new Rect { Left = x - 1, Top = y - 1, Right = x + width + 1, Bottom = y + height + 1 }, 0x00C8C8C8);
             if (_shown.GetValueOrDefault(page) is { Failed: false } image)
             {
                 const uint copy = 0x00CC0020;

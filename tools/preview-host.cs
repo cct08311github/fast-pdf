@@ -39,6 +39,24 @@ public static class PreviewHost
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
     [DllImport("user32")] static extern bool SetProcessDPIAware();
 
+    [DllImport("kernel32")] static extern IntPtr OpenProcess(uint access, bool inherit, uint process);
+    [DllImport("advapi32")] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32")] static extern bool GetTokenInformation(IntPtr token, int kind, IntPtr buffer, int size, out int needed);
+
+    /// <summary>4096 is low, 8192 is an ordinary program, 12288 is an administrator.</summary>
+    static int Level(uint process)
+    {
+        const uint queryLimited = 0x1000, query = 8;
+        const int integrity = 25, size = 256;
+        IntPtr token;
+        if (!OpenProcessToken(OpenProcess(queryLimited, false, process), query, out token)) return -1;
+        var buffer = Marshal.AllocHGlobal(size);
+        int needed;
+        if (!GetTokenInformation(token, integrity, buffer, size, out needed)) return -1;
+        var id = new System.Security.Principal.SecurityIdentifier(Marshal.ReadIntPtr(buffer));
+        return int.Parse(id.Value.Substring(id.Value.LastIndexOf('-') + 1));
+    }
+
     static Form form;
     static Panel pane;
 
@@ -90,7 +108,7 @@ public static class PreviewHost
         ((IOleWindow)instance).GetWindow(out window);
         uint process;
         GetWindowThreadProcessId(window, out process);
-        Console.WriteLine("{0}: handler ready after {1} ms, content after {2} ms, shown by {3} ({4})", name, created, first, Process.GetProcessById((int)process).ProcessName, process);
+        Console.WriteLine("{0}: handler ready after {1} ms, content after {2} ms, shown by {3} ({4}), rights level {5}", name, created, first, Process.GetProcessById((int)process).ProcessName, process, Level(process));
 
         if (name.StartsWith("big"))
         {
@@ -159,11 +177,13 @@ public static class PreviewHost
             Pump(random.Next(0, 40));
             var clock = Stopwatch.StartNew();
             if (i % 5 != 4) preview.Unload();
+            if (clock.ElapsedMilliseconds > 200) Console.WriteLine("Slow close: number {0}, {1}, {2} ms", i, Path.GetFileName(files[i % files.Length]), clock.ElapsedMilliseconds);
             slowest = Math.Max(slowest, clock.ElapsedMilliseconds);
             Marshal.FinalReleaseComObject(instance);
             Marshal.FinalReleaseComObject(stream);
         }
         Console.WriteLine("{0} files clicked quickly, slowest close {1} ms", rounds, slowest);
+        Expect(slowest < 1000, "Closing a preview takes too long.");
         form.Close();
     }
 

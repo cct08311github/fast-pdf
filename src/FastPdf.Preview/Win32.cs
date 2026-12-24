@@ -79,6 +79,8 @@ internal static unsafe partial class Win32
     [LibraryImport("ole32")] public static partial int CoMarshalInterThreadInterfaceInStream(in Guid id, nint instance, out nint stream);
     [LibraryImport("ole32")] public static partial int CoGetInterfaceAndReleaseStream(nint stream, in Guid id, out nint instance);
 
+    [LibraryImport("ole32")] public static partial int CoWaitForMultipleHandles(uint flags, uint milliseconds, uint count, ReadOnlySpan<nint> handles, out uint index);
+
     [LibraryImport("user32", SetLastError = true)] public static partial ushort RegisterClassExW(WindowClass* type);
     [LibraryImport("user32", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     public static partial nint CreateWindowExW(uint extended, string type, string? title, uint style, int x, int y, int width, int height, nint parent, nint menu, nint instance, nint data);
