@@ -20,6 +20,30 @@ function Invoke-Program([string]$Command) {
 }
 $machineClasses = "HKLM:\SOFTWARE\Classes\CLSID\$handler", "HKLM:\SOFTWARE\Classes\WOW6432Node\CLSID\$handler"
 $machineLists = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\PreviewHandlers', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\PreviewHandlers'
+
+# The step that runs as administrator takes only the libraries of this build, but a company may sign them.
+$copy = "$env:TEMP\changed copy"
+$cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=FastPdf test' -CertStoreLocation Cert:\CurrentUser\My
+foreach ($name in 'FastPdfPreview.dll', 'pdfium.dll') {
+    Copy-Item (Split-Path $Program) $copy -Recurse
+    $bytes = [IO.File]::ReadAllBytes("$copy\$name")
+    $bytes[$bytes.Length / 2] = $bytes[$bytes.Length / 2] -bxor 1
+    [IO.File]::WriteAllBytes("$copy\$name", $bytes)
+    $run = Start-Process "$copy\FastPdf.exe" -ArgumentList '--install-preview' -PassThru -Wait
+    if ($run.ExitCode -eq 0 -or (Test-Path "$env:ProgramFiles\FastPdf Preview") -or (Test-Path $machineClasses[0])) { throw "A changed $name was installed." }
+    "A changed $name is refused with $('{0:X8}' -f $run.ExitCode)"
+    Remove-Item $copy -Recurse -Force
+}
+Copy-Item (Split-Path $Program) $copy -Recurse
+Get-Item "$copy\*.exe", "$copy\*.dll" | ForEach-Object {
+    if (-not (Set-AuthenticodeSignature $_ $cert).SignerCertificate) { throw "$_ could not be signed." }
+}
+$run = Start-Process "$copy\FastPdf.exe" -ArgumentList '--install-preview' -PassThru -Wait
+if ($run.ExitCode -ne 0) { throw "Signed libraries are refused with $('{0:X8}' -f $run.ExitCode)." }
+'Signed libraries are accepted'
+Remove-Item $copy -Recurse -Force
+Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)"
+
 Invoke-Program '--install-preview'
 Invoke-Program '--install-preview'
 $shared = foreach ($class in $machineClasses) { (Get-ItemProperty "$class\InprocServer32").'(default)' }

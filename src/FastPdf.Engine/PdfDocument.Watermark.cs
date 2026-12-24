@@ -79,7 +79,7 @@ public sealed partial class PdfDocument
                         Native.FPDFPageObj_SetMatrix(shown, ToNative(new Affine(scale, 0, 0, scale, 0, 0).Then(place)));
                         Native.FPDFPage_InsertObject(page, shown);
                     }
-                    Generate(page);
+                    Generate(version, page);
                 }
                 finally
                 {
@@ -106,7 +106,7 @@ public sealed partial class PdfDocument
             try
             {
                 Native.FPDFPage_InsertObject(page, NewImage(small.Doc, image, opacity));
-                Generate(page);
+                Generate(small, page);
             }
             finally { Native.FPDF_ClosePage(page); }
             var picture = Native.FPDF_NewXObjectFromPage(doc, small.Doc, 0);

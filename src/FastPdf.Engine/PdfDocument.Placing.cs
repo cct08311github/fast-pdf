@@ -54,7 +54,7 @@ public sealed partial class PdfDocument
             void Undo(nint p)
             {
                 TakeAway(p, item.Id);
-                Generate(p);
+                Generate(_version, p);
             }
             Do(page);
             Record(new Edit(item.Page, Do, Undo));
@@ -78,7 +78,7 @@ public sealed partial class PdfDocument
             {
                 TakeAway(page, old.Id);
                 if (item is not null) Draw(page, item with { Id = old.Id }, runs);
-                else Generate(page);
+                else Generate(_version, page);
                 return true;
             });
             Compare(before, old.Page, Grown(old), item is null ? null : Grown(item));
@@ -88,8 +88,9 @@ public sealed partial class PdfDocument
         static PageRect Grown(PlacedText t) => new(t.Bounds.X - t.Size, t.Bounds.Y - t.Size / 2, t.Bounds.Width + 2 * t.Size, t.Bounds.Height + t.Size);
     }
 
-    private static void Generate(nint page)
+    private static void Generate(FileVersion version, nint page)
     {
+        if (!EveryPageExists(version.Doc)) throw new InvalidOperationException("這份 PDF 有些頁面已經損壞，所以不能加上文字或修改內容。");
         if (Native.FPDFPage_GenerateContent(page) == 0) throw new InvalidOperationException("無法修改這一頁。");
     }
 
@@ -116,7 +117,7 @@ public sealed partial class PdfDocument
             var matrix = new Affine(display.A, display.B, -display.C, -display.D, x, y);
             InsertText(page, run.Font, matrix, item.Size, (item.Color.R, item.Color.G, item.Color.B, 255), mark);
         }
-        Generate(page);
+        Generate(_version, page);
     }
 
     private void InsertText(nint page, FontRun run, Affine matrix, double size, (uint R, uint G, uint B, uint Alpha) color, (string Id, string Data)? mark)

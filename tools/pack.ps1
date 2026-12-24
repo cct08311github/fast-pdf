@@ -8,10 +8,26 @@ $folder = "$Output/FastPdf"
 $qpdf = 'qpdf-12.4.4-msvc64'
 $qpdfHash = '1923ff288877af3ed67dcf3cfa2ef17eebb7e7b230f6775beeb2aa85dbd6cdad'
 
-dotnet publish "$root/src/FastPdf.App" -c Release -r win-x64 -o $folder
-if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
+# The same as OriginalFiles.Fingerprint: a checksum that stays the same when somebody signs the file.
+function Get-Fingerprint([string]$Path) {
+    $file = [IO.File]::ReadAllBytes((Resolve-Path $Path).Path)
+    $header = [BitConverter]::ToInt32($file, 0x3C) + 24
+    if ([BitConverter]::ToUInt16($file, $header) -ne 0x20B) { throw "$Path is not a 64-bit library." }
+    $end = [BitConverter]::ToUInt32($file, $header + 144)
+    if ($end -eq 0) { $end = $file.Length }
+    $plain = [byte[]]::new(($end + 7) -band -bnot 7)
+    [Array]::Copy($file, $plain, $end)
+    [Array]::Clear($plain, $header + 64, 4)
+    [Array]::Clear($plain, $header + 144, 8)
+    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($plain))
+}
+
+# The preview comes first, because the program only installs exactly these two libraries for the whole computer.
 dotnet publish "$root/src/FastPdf.Preview" -c Release -r win-x64 -o "$Output/preview"
 if ($LASTEXITCODE -ne 0) { throw 'The build of the preview failed.' }
+$prints = "-p:PreviewFingerprint=$(Get-Fingerprint "$Output/preview/FastPdfPreview.dll")", "-p:PdfiumFingerprint=$(Get-Fingerprint "$Output/preview/pdfium.dll")"
+dotnet publish "$root/src/FastPdf.App" -c Release -r win-x64 -o $folder @prints
+if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
 Copy-Item "$Output/preview/FastPdfPreview.dll" $folder
 Remove-Item "$folder/*.pdb"
 

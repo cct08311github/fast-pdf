@@ -43,7 +43,7 @@ FastPdf 1.3 使用說明
   Outlook 只使用登記在整台電腦的預覽器，所以 Windows 會要求系統管理員同意一次。沒有完成這一步時，
   Outlook 會顯示「無法預覽此檔案，因為沒有安裝預覽器」，檔案總管則不受影響。
   沒有系統管理員權限時，請公司的資訊人員以系統管理員身分執行：FastPdf.exe --install-preview
-  這會把兩個預覽元件複製到 Program Files\FastPdf Preview。移除：FastPdf.exe --remove-preview
+  這會先確認兩個預覽元件是原本的檔案，再複製到 Program Files\FastPdf Preview。移除：FastPdf.exe --remove-preview
   預覽只能看，不會改到檔案。可以用滾輪、PageUp／PageDown 捲動，按 Ctrl+滾輪 縮放。有密碼的檔案要開啟後才能看。
   檔案總管顯示「預覽的檔案可能會損害電腦」之類的訊息時，是 Windows 擋下了從網際網路下載的檔案。
   確定檔案可靠時，在檔案上按右鍵 →「內容」→ 勾選「解除封鎖」；可能要重新登入 Windows 才生效。

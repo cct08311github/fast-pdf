@@ -236,7 +236,7 @@ public sealed partial class PdfDocument
         try
         {
             foreach (var run in runs) Native.FPDFPage_InsertObject(page, NewText(version, run, new Affine(1, 0, 0, 1, 0, 0), 12, (0, 0, 0, 255)));
-            Generate(page);
+            Generate(version, page);
         }
         finally { Native.FPDF_ClosePage(page); }
     }

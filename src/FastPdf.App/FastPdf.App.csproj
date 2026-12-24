@@ -17,6 +17,11 @@
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.2" />
     <ProjectReference Include="../FastPdf.Engine/FastPdf.Engine.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- tools/pack.ps1 gives these. Without them the program refuses to install the preview for the whole computer. -->
+    <AssemblyMetadata Include="FastPdfPreview.dll" Value="$(PreviewFingerprint)" Condition="'$(PreviewFingerprint)' != ''" />
+    <AssemblyMetadata Include="pdfium.dll" Value="$(PdfiumFingerprint)" Condition="'$(PdfiumFingerprint)' != ''" />
+  </ItemGroup>
   <ItemGroup Condition="'$(RuntimeIdentifier)' == 'win-x64'">
     <!-- Windows loads this program's own dependencies from System32 only, even before Main runs. -->
     <LinkerArg Include="/DEPENDENTLOADFLAG:0x800" />

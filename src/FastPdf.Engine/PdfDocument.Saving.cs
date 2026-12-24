@@ -250,6 +250,19 @@ public sealed partial class PdfDocument
         if (!WriteTo(_doc, stream, out var error)) throw new IOException("PDF 寫入失敗。", error ?? _source.LastError);
     }
 
+    /// <summary>
+    /// A damaged file can list pages that it does not have. Something new in the file can then get the number of such a
+    /// page, and PDFium ends the whole program when it goes through all pages and finds something else there. It does
+    /// that to make fonts smaller and to write a changed page, so those two steps are left out for such a file.
+    /// </summary>
+    private static bool EveryPageExists(nint doc)
+    {
+        var count = Native.FPDF_GetPageCount(doc);
+        for (var i = 0; i < count; i++)
+            if (Native.FPDF_GetPageSizeByIndexF(doc, i, out _) == 0) return false;
+        return true;
+    }
+
     private static unsafe bool WriteTo(nint doc, Stream stream, out Exception? error)
     {
         var writer = new WriterState(stream);
@@ -257,7 +270,8 @@ public sealed partial class PdfDocument
         try
         {
             var write = new FileWriteStruct { Version = 1, WriteBlock = &WriteBlock, User = GCHandle.ToIntPtr(handle) };
-            var ok = Native.FPDF_SaveAsCopy(doc, &write, Native.SaveNoIncremental | Native.SaveSubsetNewFonts) != 0;
+            var flags = Native.SaveNoIncremental | (EveryPageExists(doc) ? Native.SaveSubsetNewFonts : 0u);
+            var ok = Native.FPDF_SaveAsCopy(doc, &write, flags) != 0;
             error = writer.Error;
             return ok && error is null;
         }
