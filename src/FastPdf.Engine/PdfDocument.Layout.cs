@@ -80,6 +80,8 @@ public sealed partial class PdfDocument
         var (rules, fills, images, drawings) = (new List<Rule>(), new List<(PageRect, PdfColor)>(), new List<LayoutImage>(), new List<PageRect>());
         var (glyphs, unreadable) = ReadGlyphs(text, toDisplay, drawings);
         var size = PageSizes[pageIndex];
+        // A few forms that hold each other can stand for millions of parts.
+        var room = MaxObjects;
         var index = -1;
         foreach (var obj in ObjectsOf(page))
         {
@@ -98,12 +100,13 @@ public sealed partial class PdfDocument
 
         void Visit(nint obj, Affine outer, int depth, int top)
         {
+            if (--room < 0) return;
             switch (Native.FPDFPageObj_GetType(obj))
             {
                 case Native.ObjectForm when depth < MaxFormDepth:
                     var inner = MatrixOf(obj).Then(outer);
                     var count = Math.Min(Native.FPDFFormObj_CountObjects(obj), MaxObjects);
-                    for (var i = 0; i < count; i++) Visit(Native.FPDFFormObj_GetObject(obj, new CULong((uint)i)), inner, depth + 1, top);
+                    for (var i = 0; i < count && room > 0; i++) Visit(Native.FPDFFormObj_GetObject(obj, new CULong((uint)i)), inner, depth + 1, top);
                     break;
                 case Native.ObjectImage:
                     if (BoundsOf(obj, outer) is { Width: > 2, Height: > 2 } area) images.Add(new LayoutImage(area, depth == 0 ? top : -1));
@@ -338,6 +341,7 @@ public sealed partial class PdfDocument
     public Task<WatermarkImage> ReadPictureAsync(int pageIndex, PageRect area, double dotsPerPoint, bool withText = true, CancellationToken ct = default) =>
         PdfWorker.Shared.RunAsync(PdfPriority.Print, () => WithPage(pageIndex, page =>
         {
+            dotsPerPoint = Math.Min(dotsPerPoint, Math.Sqrt(MaxPicturePixels / Math.Max(1, area.Width * area.Height)));
             int width = Math.Max(1, (int)Math.Ceiling(area.Width * dotsPerPoint)), height = Math.Max(1, (int)Math.Ceiling(area.Height * dotsPerPoint));
             var pixels = new byte[width * height * 4];
             // The page is loaded only for this picture, so taking things away changes nothing in the document.

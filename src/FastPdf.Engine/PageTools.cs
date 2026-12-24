@@ -1,6 +1,6 @@
 namespace FastPdf.Engine;
 
-public enum PageToolError { FileExists, ReplacesSource, Encrypted, NotAllowed, NotStarted, Failed }
+public enum PageToolError { FileExists, ReplacesSource, Encrypted, NotAllowed, NotStarted, Failed, TooMuch }
 
 /// <summary>The page tool stopped. With <see cref="PageToolError.Failed"/> the message comes from qpdf.</summary>
 public sealed class PageToolException(PageToolError error, string message) : IOException(message)

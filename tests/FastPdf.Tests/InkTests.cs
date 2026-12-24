@@ -76,6 +76,18 @@ public sealed class InkTests : IDisposable
     }
 
     [Fact]
+    public async Task A_dot_stays_when_its_color_changes()
+    {
+        var doc = await PdfDocument.OpenAsync(Copy("features.pdf"));
+        await doc.AddInkAsync(0, [new InkStroke(Red, 6, [(300, 300)])], "");
+        var width = (int)doc.PageSizes[0].Width;
+        await doc.SetColorAsync((await doc.GetItemsAsync(0)).Annotations.Single(a => a.Kind == AnnotationKind.Ink), Blue);
+        Assert.Equal(0x1E64DCu, (await Render(doc, 0))[300 * width + 300] & 0xFFFFFF);
+        await doc.UndoAsync();
+        Assert.Equal(0xE02828u, (await Render(doc, 0))[300 * width + 300] & 0xFFFFFF);
+    }
+
+    [Fact]
     public async Task Too_many_points_are_refused()
     {
         var doc = await PdfDocument.OpenAsync(Copy("A.pdf"));

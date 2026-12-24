@@ -25,7 +25,7 @@ internal sealed class ContentStream
 
     private readonly record struct Token(Kind Kind, int Start, int End, byte[]? Bytes = null, double Number = 0);
 
-    private const int MaxNesting = 512;
+    private const int MaxNesting = 512, MaxSettings = 500;
 
     private readonly byte[] _data;
     private readonly List<(int Start, int End, byte[] New)> _changes = [];
@@ -76,10 +76,16 @@ internal sealed class ContentStream
             double Number(int fromEnd) => operands.Count >= fromEnd ? operands[^fromEnd].Number : 0;
             string Raw() => Encoding.Latin1.GetString(_data, start, token.End - start);
             NoteUse(name, operands);
+            if (_namesOnly)
+            {
+                if (name == "BI") SkipInlineImage();
+                operands.Clear();
+                continue;
+            }
             switch (name)
             {
                 case "q":
-                    if (saved.Count > MaxNesting && !_namesOnly) throw new InvalidDataException("Too many nested states.");
+                    if (saved.Count > MaxNesting) throw new InvalidDataException("Too many nested states.");
                     saved.Push(state);
                     OpenStates++;
                     break;
@@ -91,7 +97,11 @@ internal sealed class ContentStream
                 case "Tc": state = state with { CharSpace = Number(1) }; break;
                 case "Tw": state = state with { WordSpace = Number(1) }; break;
                 case "Tf": state = state with { Font = operands.Count >= 2 ? Raw() : "" }; break;
-                case "gs": state = state with { Settings = [.. state.Settings.Where(s => s != Raw()), Raw()] }; break;
+                case "gs":
+                    var setting = Raw();
+                    state = state with { Settings = [.. state.Settings.Where(s => s != setting), setting] };
+                    if (state.Settings.Count > MaxSettings) throw new InvalidDataException("Too many settings.");
+                    break;
                 case "g" or "rg" or "k": state = state with { Fill = Raw() }; break;
                 case "cs": state = state with { Fill = Raw() }; break;
                 case "sc" or "scn": state = state with { Fill = state.Fill is { } space && space.EndsWith("cs", StringComparison.Ordinal) ? $"{space} {Raw()}" : state.Fill?.Contains(" cs ") == true ? $"{state.Fill[..(state.Fill.IndexOf(" cs ", StringComparison.Ordinal) + 3)]} {Raw()}" : Raw() }; break;

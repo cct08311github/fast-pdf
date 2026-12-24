@@ -154,7 +154,8 @@ internal sealed class CleanFileWindow : ToolWindow
     private readonly List<RedactionArea> _marks;
     private readonly CheckBox _all = new()
     {
-        Content = new TextBlock { Text = "整份文件都轉成圖片（其他頁面裡看不見的文字也會清除，但全部不能搜尋和複製）", TextWrapping = TextWrapping.Wrap },
+        IsChecked = true,
+        Content = new TextBlock { Text = "整份文件都轉成圖片（建議）\n取消勾選時，其他頁面仍可以搜尋和複製，但新檔可能留有看不見的文字，字型資料裡也可能看得出清除的部分用過哪些字。", TextWrapping = TextWrapping.Wrap },
     };
     private readonly TextBlock _count = new() { FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap };
     private bool _askedAboutRest;
@@ -229,7 +230,8 @@ internal sealed class CleanFileWindow : ToolWindow
     {
         var text = $"{SafeText.FileName(path)}\n\n已清除 {result.Areas} 處。檢查過新檔：標示的範圍都是黑色，那些頁面沒有任何文字，附件、書籤和便利貼也沒有帶過去。";
         if (all) text += "\n\n整份文件都已轉成圖片。";
-        else if (result.OtherPictures.Count > 0)
+        else text += "\n\n沒有標示的頁面仍是文字。看不見的文字會留著，字型資料裡也可能看得出清除的部分用過哪些字（沒有順序）。要交給外部時，建議改用整份轉成圖片。";
+        if (!all && result.OtherPictures.Count > 0)
             text += $"\n\n第 {string.Join("、", PageRanges.Join(result.OtherPictures.Select(p => p + 1)).Take(12))} 頁沒有標示，但裡面有隱藏或特殊的內容，為了安全也轉成圖片。";
         return text + "\n\n交出檔案前，請打開新檔從頭看一次。";
     }

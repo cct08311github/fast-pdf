@@ -121,18 +121,19 @@ public sealed partial class PdfDocument
             }
 
             var codes = FontOf(part.Index);
+            var font = FontHandleOf(part);
             double Advance(byte[] code, uint unicode) =>
-                WidthOf(codes, part.Font, unicode) * part.Size + state.CharSpace + (code is [32] ? state.WordSpace : 0);
+                WidthOf(codes, font, unicode) * part.Size + state.CharSpace + (code is [32] ? state.WordSpace : 0);
 
             double at = 0, old = 0;
             var missing = new StringBuilder();
             void AddMissing()
             {
                 if (missing.Length == 0) return;
-                var name = FontNameOf(part.Font);
-                var weight = Native.FPDFFont_GetWeight(part.Font);
+                var name = FontNameOf(font);
+                var weight = Native.FPDFFont_GetWeight(font);
                 var bold = weight >= 600 || name.Contains("bold", StringComparison.OrdinalIgnoreCase);
-                var serif = (Native.FPDFFont_GetFlags(part.Font) & 2) != 0;
+                var serif = (Native.FPDFFont_GetFlags(font) & 2) != 0;
                 if (state.Font.Length == 0) throw new ContentChangeException(NotSafe);
                 if (_ready is null) Missing.AddRange(fonts(missing.ToString(), name, bold, serif));
                 for (var left = missing.Length; left > 0 && _used < Missing.Count; _used++)
@@ -205,12 +206,15 @@ public sealed partial class PdfDocument
             return shift + (at - old) * scale;
         }
 
+        /// <summary>From the page that is open now. PDFium can let go of a font together with the page it was read from.</summary>
+        private nint FontHandleOf(TextPart part) => Native.FPDFTextObj_GetFont(_objects[part.Index]);
+
         private double LengthOf(TextPart part, double scale)
         {
             var list = _characters[_objects[part.Index]];
             var (first, last) = (list[0], list[^1]);
             var along = ((last.X - first.X) * part.Matrix.A + (last.Y - first.Y) * part.Matrix.B) / (scale * scale);
-            return along + GlyphWidth(part.Font, last.Unicode) * part.Size;
+            return along + GlyphWidth(FontHandleOf(part), last.Unicode) * part.Size;
         }
 
         private static double GlyphWidth(nint font, uint unicode) =>

@@ -31,7 +31,7 @@ public sealed class TextLine
 }
 
 /// <summary>One text object of a line. Index counts only the text objects of the page.</summary>
-internal sealed record TextPart(int Index, string Text, Affine Matrix, double Size, nint Font);
+internal sealed record TextPart(int Index, string Text, Affine Matrix, double Size);
 
 /// <summary>A picture that is part of the page.</summary>
 public sealed record PageImage(int Page, PageRect Bounds)
@@ -101,14 +101,15 @@ public sealed partial class PdfDocument
             if (!IsUsable(box) || scale < 1e-6 || height < 0.5) continue;
             var content = new StringBuilder();
             foreach (var c in list) content.Append(Readable(c.Unicode));
-            var part = new TextPart(index, content.ToString(), matrix, size, Native.FPDFTextObj_GetFont(obj));
+            var part = new TextPart(index, content.ToString(), matrix, size);
+            var font = Native.FPDFTextObj_GetFont(obj);
             // Along the writing direction, and across it.
             var (ux, uy) = (matrix.A / scale, matrix.B / scale);
             double Along(double x, double y) => x * ux + y * uy;
             double[] ends = [Along(left, bottom), Along(left, top), Along(right, bottom), Along(right, top)];
             // The room that the last character takes, which for some is much more than its ink.
             var last = list[^1];
-            var width = Native.FPDFFont_GetGlyphWidth(part.Font, last.Unicode, size, out var w) != 0 ? w * scale : 0;
+            var width = Native.FPDFFont_GetGlyphWidth(font, last.Unicode, size, out var w) != 0 ? w * scale : 0;
             pieces.Add(new Piece(part, box, obj, Along(matrix.E, matrix.F), Math.Max(ends.Max(), Along(last.X, last.Y) + width), -matrix.E * uy + matrix.F * ux, height));
         }
 
@@ -155,7 +156,7 @@ public sealed partial class PdfDocument
         return new TextLine
         {
             Page = pageIndex, Text = text.ToString(), Map = [.. map], Parts = [.. pieces.Select(p => p.Part)], Change = _changes,
-            Bounds = ToDisplay(page, pageIndex, Union(pieces.Select(p => p.Box))), FontName = FontNameOf(main.Part.Font),
+            Bounds = ToDisplay(page, pageIndex, Union(pieces.Select(p => p.Box))), FontName = FontNameOf(Native.FPDFTextObj_GetFont(main.Object)),
             FontSize = main.Height, Baseline = ToDisplay(page, pageIndex, Spot(main.Part.Matrix)).Y, Color = new PdfColor((byte)r, (byte)g, (byte)b),
         };
     }

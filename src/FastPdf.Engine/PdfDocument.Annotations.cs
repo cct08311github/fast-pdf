@@ -269,22 +269,22 @@ public sealed partial class PdfDocument
     {
         var group = new List<int> { index };
         var count = Math.Min(Native.FPDFPage_GetAnnotCount(page), MaxAnnotationsPerPage);
+        var links = new List<(int From, int To)>();
         for (var i = 0; i < count; i++)
-        {
-            if (group.Contains(i)) continue;
             WithAnnot(page, i, annot =>
             {
                 foreach (var key in new[] { "Parent", "IRT" })
                 {
                     var linked = Native.FPDFAnnot_GetLinkedAnnot(annot, key);
                     if (linked == 0) continue;
-                    if (group.Contains(Native.FPDFPage_GetAnnotIndex(page, linked))) group.Add(i);
+                    links.Add((i, Native.FPDFPage_GetAnnotIndex(page, linked)));
                     Native.FPDFPage_CloseAnnot(linked);
-                    break;
                 }
             });
-        }
-        return [.. group];
+        // A reply can come before what it answers, and can have replies of its own.
+        for (var at = 0; at < group.Count; at++)
+            foreach (var (from, _) in links.Where(l => l.To == group[at] && !group.Contains(l.From)).ToArray()) group.Add(from);
+        return [.. group.Distinct()];
     }
 
     public Task SetColorAsync(PdfAnnotation target, PdfColor color)
@@ -323,14 +323,16 @@ public sealed partial class PdfDocument
 
     private static unsafe bool WriteColor(nint page, nint annot, PdfColor color)
     {
+        var subtype = Native.FPDFAnnot_GetSubtype(annot);
+        var ink = subtype == Native.AnnotInk ? ReadUtf16((buffer, bytes) => Native.FPDFAnnot_GetAP(annot, 0, buffer, bytes), MaxInkPoints * 40) : "";
         // The color can only be set while there is no appearance.
         Native.FPDFAnnot_SetAP(annot, 0, null);
         var ok = Native.FPDFAnnot_SetColor(annot, 0, color.R, color.G, color.B, 255) != 0;
         ok &= Native.FPDFAnnot_SetStringValue(annot, ColorKey, $"{color.R:X2}{color.G:X2}{color.B:X2}") != 0;
-        var subtype = Native.FPDFAnnot_GetSubtype(annot);
         string? own = null;
         if (subtype == Native.AnnotText) own = Native.FPDFAnnot_GetRect(annot, out var r) != 0 ? NoteDrawing(r, color, Native.FPDFPage_GetRotation(page)) : null;
         else if (subtype is Native.AnnotUnderline or Native.AnnotStrikeOut) own = TurnedLines(annot, subtype == Native.AnnotUnderline, color);
+        else if (ink.Length > 0) own = Recolored(ink, color);
         // PDFium draws the others itself.
         if (own is null) return ok && subtype != Native.AnnotText;
         fixed (char* drawing = own) ok &= Native.FPDFAnnot_SetAP(annot, 0, drawing) != 0;

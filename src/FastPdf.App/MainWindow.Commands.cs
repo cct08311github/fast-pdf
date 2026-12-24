@@ -266,8 +266,9 @@ internal sealed partial class MainWindow
         await FinishEditorAsync();
         await IdleAsync();
         var incomplete = tab.Document!.IsIncomplete;
-        if (incomplete && !await Dialogs.ConfirmAsync(this, "內容可能不完整",
-            $"{tab.Name}\n\n讀取這份檔案時連線中斷過，有些頁面或圖片可能沒讀到，所以不會存回原檔，原檔沒有變動。\n\n如果要保留剛才的修改，可以另存成新檔案，再和原檔核對。沒有要保留的修改時，請關閉頁籤後重新開啟。", "另存新檔", "返回")) return false;
+        Task<bool> TakeIncompleteAsync() => Dialogs.ConfirmAsync(this, "內容可能不完整",
+            $"{tab.Name}\n\n讀取這份檔案時連線中斷過，有些頁面或圖片可能沒讀到，所以不會存回原檔，原檔沒有變動。\n\n如果要保留剛才的修改，可以另存成新檔案，再和原檔核對。沒有要保留的修改時，請關閉頁籤後重新開啟。", "另存新檔", "返回");
+        if (incomplete && !await TakeIncompleteAsync()) return false;
         string path;
         while (true)
         {
@@ -293,6 +294,13 @@ internal sealed partial class MainWindow
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 Timing.Log($"save failed: {e.GetType().Name} {e.HResult:X8}");
+                // Only this attempt may have found out that the connection is gone. Another place would not help then.
+                if (!incomplete && tab.Document!.IsIncomplete)
+                {
+                    if (!await TakeIncompleteAsync()) return false;
+                    incomplete = true;
+                    continue;
+                }
                 if (!await Dialogs.ConfirmAsync(this, "沒有儲存", $"{tab.Name}\n\n新檔沒有寫成，修改還在這裡。\n{Problems.Explain(e)}", "換個位置", "返回")) return false;
             }
         }
@@ -583,6 +591,11 @@ internal sealed partial class MainWindow
         if (PreviewPane.IsRegistered(library))
         {
             var note = PreviewPane.IsUsed() ? "目前由 FastPdf 顯示 PDF 預覽。" : NotUsed;
+            if (PreviewPane.IsOnMachine() && PreviewPane.IsOldOnMachine())
+            {
+                if (await Dialogs.ConfirmAsync(this, title, $"{note}\n\n這台電腦共用的預覽元件還是舊版，沒有新版的修正。要更新嗎？Windows 會要求系統管理員同意。", "更新", "以後再說")) await AddPreviewAsync(library);
+                return;
+            }
             if (PreviewPane.IsOnMachine())
             {
                 if (await Dialogs.ConfirmAsync(this, title, $"{note}\n\n要取消嗎？取消後會改回原本的預覽程式。", "取消預覽功能", "保留")) await RemovePreviewAsync();
@@ -605,8 +618,13 @@ internal sealed partial class MainWindow
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private async Task AddPreviewAsync(string library)
     {
+        if (PreviewPane.IsOnServer(library))
+        {
+            await Dialogs.ShowAsync(this, "請先複製到這台電腦", "FastPdf 現在放在網路位置，其他人可能換掉裡面的檔案，所以不能從這裡啟用預覽。\n\n請把整個資料夾複製到這台電腦，再從那裡開啟 FastPdf 啟用。");
+            return;
+        }
         PreviewPane.Register(library);
-        var outlook = PreviewPane.IsOnMachine() || await PreviewPane.RunAsAdministratorAsync(PreviewPane.InstallCommand) && PreviewPane.IsOnMachine();
+        var outlook = PreviewPane.IsOnMachine() && !PreviewPane.IsOldOnMachine() || await PreviewPane.RunAsAdministratorAsync(PreviewPane.InstallCommand) && PreviewPane.IsOnMachine();
         await Dialogs.ShowAsync(this, outlook ? "預覽功能已啟用" : "檔案總管可以預覽，Outlook 還不行",
             (PreviewPane.IsUsed() ? "" : NotUsed + "\n\n") + "檔案總管：按 Alt+P 開啟預覽窗格，再點 PDF。\n" +
             (outlook ? "Outlook：請先完全關閉再重新開啟，然後點一下附件。"

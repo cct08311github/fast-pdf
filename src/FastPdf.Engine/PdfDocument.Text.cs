@@ -101,7 +101,7 @@ public sealed partial class PdfDocument
     private SearchHit? MakeHit(nint page, nint text, int pageIndex, FoldedText content, int at, int length)
     {
         var start = content.Map[at];
-        var end = content.Map[at + length - 1];
+        var end = LastOf(content.Map[at + length - 1]);
         var rects = ReadRects(text, start, end - start + 1).Select(r => ToDisplay(page, pageIndex, r)).ToArray();
         if (rects.Length == 0) return null;
         var from = SplitsPair(content.Text, Math.Max(0, at - 12)) ? at - 11 : Math.Max(0, at - 12);
@@ -110,8 +110,11 @@ public sealed partial class PdfDocument
         // Show the text as it is in the document, not as it was prepared for searching.
         var before = from < at ? ReadChars(text, content.Map[from], start) : "";
         var match = ReadChars(text, start, end + 1);
-        var after = ReadChars(text, end + 1, content.Map[to - 1] + 1);
+        var after = ReadChars(text, end + 1, LastOf(content.Map[to - 1]) + 1);
         return new SearchHit(pageIndex, rects, before + match + after, before.Length, match.Length);
+
+        // Rare characters take two places, and the map has the first one.
+        int LastOf(int place) => Native.FPDFText_GetUnicode(text, place) is >= 0xD800 and <= 0xDBFF && Native.FPDFText_GetUnicode(text, place + 1) is >= 0xDC00 and <= 0xDFFF ? place + 1 : place;
     }
 
     private static bool SplitsPair(string text, int at) => at > 0 && at < text.Length && char.IsSurrogatePair(text[at - 1], text[at]);

@@ -9,7 +9,7 @@ internal sealed partial class SingleInstance : IDisposable
 {
     private static readonly string Name = $"FastPdf-{Environment.UserName}-{SessionId()}";
 
-    private const int MaxMessageBytes = 64 * 1024;
+    private const int MaxMessageBytes = 1 << 20;
 
     private readonly Mutex? _mutex;
     private readonly CancellationTokenSource _stop = new();

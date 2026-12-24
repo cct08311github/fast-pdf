@@ -37,8 +37,8 @@ public sealed class PageReader : IDisposable
             EnableCpuMemArena = false,
             LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR,
         };
-        _finding = new InferenceSession(Path.Combine(Folder!, FindingFile), options);
-        try { _reading = new InferenceSession(Path.Combine(Folder!, ReadingFile), options); }
+        _finding = Open(FindingFile, options);
+        try { _reading = Open(ReadingFile, options); }
         catch
         {
             _finding.Dispose();
@@ -46,6 +46,12 @@ public sealed class PageReader : IDisposable
         }
         _finder = new LineFinder(_finding);
         _reader = new LineReader(_reading);
+    }
+
+    private static InferenceSession Open(string name, SessionOptions options)
+    {
+        try { return new InferenceSession(Path.Combine(Folder!, name), options); }
+        catch (OnnxRuntimeException) { throw new InvalidOperationException($"文字辨識的檔案 {name} 不完整或已損壞，請重新解壓縮整個程式資料夾。"); }
     }
 
     /// <summary>The lines in reading order. Places are in pixels of the picture.</summary>

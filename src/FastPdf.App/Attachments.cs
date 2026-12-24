@@ -40,7 +40,7 @@ internal static class Attachments
         stem = string.Concat(stem.Select(c => c < ' ' || "<>:\"|?*".Contains(c) ? '_' : c)).Trim(' ', '.');
         if (stem.Length > LongestName) stem = stem[..LongestName].TrimEnd(' ', '.');
         // Windows keeps a few names, such as CON and COM1, for devices.
-        return stem.Length == 0 ? "附件.pdf" : IsDevice(stem) ? $"_{stem}.pdf" : $"{stem}.pdf";
+        return stem.Length == 0 ? "附件.pdf" : IsDevice(stem.Split('.')[0].TrimEnd()) ? $"_{stem}.pdf" : $"{stem}.pdf";
     }
 
     private static bool IsDevice(string name) => name.ToUpperInvariant() is "CON" or "PRN" or "AUX" or "NUL" or ['C', 'O', 'M', _] or ['L', 'P', 'T', _];

@@ -31,7 +31,12 @@ internal abstract class ToolWindow : Window
             _go.IsEnabled = false;
             try { await RunAsync(stop.Token); }
             catch (OperationCanceledException) { Tell(Cancelled); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException) { Tell($"沒有完成。{Problems.Explain(e)}"); }
+            catch (Exception e)
+            {
+                // Nobody waits for a click, so anything that got past here would end the program.
+                Timing.Log($"error in {GetType().Name}: {e.GetType().Name}");
+                Tell($"沒有完成。{Problems.Explain(e)}");
+            }
             finally
             {
                 _running = null;

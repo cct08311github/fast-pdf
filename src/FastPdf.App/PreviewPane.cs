@@ -28,6 +28,9 @@ internal static partial class PreviewPane
     /// <summary>The preview library next to the program, or null when it is missing.</summary>
     public static string? Library => Path.Combine(AppContext.BaseDirectory, "FastPdfPreview.dll") is var path && File.Exists(path) ? path : null;
 
+    /// <summary>Whether the program is on a server. Someone else could replace its files there, and Windows would load them for every preview.</summary>
+    public static bool IsOnServer(string library) => new Uri(library).IsUnc || new DriveInfo(Path.GetPathRoot(library)!).DriveType == DriveType.Network;
+
     public static void Register(string library)
     {
         string? before;

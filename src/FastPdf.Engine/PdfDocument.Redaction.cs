@@ -119,7 +119,9 @@ public sealed partial class PdfDocument
         var pictures = Enumerable.Range(0, PageCount).Where(p => allPictures || marked.Contains(p)).ToHashSet();
         var others = new SortedSet<int>();
         var original = TemporaryPath();
-        var draft = Path.Combine(Path.GetDirectoryName(path)!, $".{Guid.NewGuid():N}.tmp");
+        // Others may read the folder of the new file, so nothing goes there before it is checked.
+        var draft = TemporaryPath();
+        var ready = Path.Combine(Path.GetDirectoryName(path)!, $".{Guid.NewGuid():N}.tmp");
         PdfDocument? source = null;
         try
         {
@@ -143,7 +145,8 @@ public sealed partial class PdfDocument
             }
             source.ThrowIfIncomplete();
             ct.ThrowIfCancellationRequested();
-            await PutInPlaceAsync(draft, path, overwrite: true).ConfigureAwait(false);
+            await Task.Run(() => File.Copy(draft, ready), ct).ConfigureAwait(false);
+            await PutInPlaceAsync(ready, path, overwrite: true).ConfigureAwait(false);
             return new RedactionResult(areas.Count, [.. marked.Select(g => g.Key).Order()], [.. others]);
         }
         finally
@@ -153,6 +156,7 @@ public sealed partial class PdfDocument
             {
                 TryDelete(original);
                 TryDelete(draft);
+                TryDelete(ready);
             }
         }
     }
@@ -181,8 +185,10 @@ public sealed partial class PdfDocument
             {
                 // Its own copy, because the notes and fields of these pages become part of the page.
                 var work = await OpenAsync(original, _password, prefetch: false).ConfigureAwait(false);
-                try { await PdfWorker.Shared.RunAsync(PdfPriority.Print, () => work.WritePlain(rest, kept), ct).ConfigureAwait(false); }
+                IReadOnlyList<int> layered;
+                try { layered = await PdfWorker.Shared.RunAsync(PdfPriority.Print, () => work.WritePlain(rest, kept), ct).ConfigureAwait(false); }
                 finally { await work.CloseAsync().ConfigureAwait(false); }
+                if (layered.Count > 0) return layered;
                 var found = await HiddenData.RemoveAsync(qpdf, kept, cleaned, ct).ConfigureAwait(false);
                 if (found.UnclearPages.Count > 0) return [.. found.UnclearPages.Select(p => rest[p])];
                 if (!found.Changed) File.Move(kept, cleaned);
@@ -285,11 +291,21 @@ public sealed partial class PdfDocument
         if (drawn) Generate(_version, page);
     }
 
-    /// <summary>Writes the pages into an empty document. Notes, fields and links stop being objects of their own.</summary>
-    private unsafe void WritePlain(int[] pages, string path)
+    /// <summary>
+    /// Writes the pages into an empty document. Notes, fields and links stop being objects of their own. Returns the pages
+    /// with marks on layers, and writes nothing then: a mark on a hidden layer would show in the new file.
+    /// </summary>
+    private unsafe IReadOnlyList<int> WritePlain(int[] pages, string path)
     {
         const int asShown = 0;
         RemoveNotes();
+        var layered = pages.Where(index => WithPage(index, page =>
+        {
+            var found = false;
+            for (var i = Native.FPDFPage_GetAnnotCount(page) - 1; i >= 0 && !found; i--) WithAnnot(page, i, annot => found = Native.FPDFAnnot_HasKey(annot, "OC") != 0);
+            return found;
+        })).ToArray();
+        if (layered.Length > 0) return layered;
         foreach (var index in pages)
             WithPage(index, page =>
             {
@@ -308,6 +324,7 @@ public sealed partial class PdfDocument
                     throw new InvalidOperationException("有些頁面已經損壞，無法複製到新檔。");
             ThrowIfIncomplete();
             WriteTo(target.Doc, path, smallerFonts: false);
+            return [];
         }
         finally
         {

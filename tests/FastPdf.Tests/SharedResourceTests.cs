@@ -201,4 +201,105 @@ public sealed class SharedResourceTests : IDisposable
         static string Picture(string comment) => $"\u00FFO\u00FFQ\0\u0004ab{comment}\u00FF\u0090\0\u0004the rest";
         for (var length = 0; length < file.Length; length++) PhotoData.CleanJpeg2000(file[..length]);
     }
+
+    private static SortedDictionary<int, byte[]> TwoPages(string resources, string content, string more = "") => new()
+    {
+        [1] = Value("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [15 0 R] /D << /OFF [15 0 R] /Order [15 0 R] >> >> >>"),
+        [2] = Value("<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>"),
+        [3] = Value($"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << {Fonts} >> /Contents 6 0 R >>"),
+        [4] = Value($"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << {Fonts} {resources} >> /Contents 7 0 R {more} >>"),
+        [6] = Stream("", "BT /F 18 Tf 20 150 Td (Page one) Tj ET"),
+        [7] = Stream("", "BT /F 18 Tf 20 150 Td (Second page) Tj ET " + content),
+        [15] = Value("<< /Type /OCG /Name (SECRETlayer) >>"),
+        [20] = Value("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"),
+    };
+
+    private async Task<RedactionResult> CleanFirstPage(SortedDictionary<int, byte[]> objects, string target = "clean.pdf")
+    {
+        var doc = await PdfDocument.OpenAsync(Write("a.pdf", objects));
+        try { return await doc.SaveRedactedAsync(At(target), [new RedactionArea(0, new PageRect(0, 0, 300, 200))], allPictures: false); }
+        finally { await doc.CloseAsync(); }
+    }
+
+    /// <summary>The new file has no layers, so what a layer hid would show. Pale or very small text is hard to see in a picture.</summary>
+    [Theory]
+    [InlineData("content")]
+    [InlineData("form")]
+    [InlineData("mark")]
+    public async Task A_page_with_layers_becomes_a_picture(string kind)
+    {
+        const string pale = "0.8 g BT /F 18 Tf 20 100 Td (SECRETpale) Tj ET";
+        var objects = kind switch
+        {
+            "content" => TwoPages("/Properties << /L 15 0 R >>", $"/OC /L BDC {pale} EMC"),
+            "form" => TwoPages("/XObject << /Fx 12 0 R >>", "/Fx Do"),
+            _ => TwoPages("", "", "/Annots [18 0 R]"),
+        };
+        objects[12] = Stream($"/Type /XObject /Subtype /Form /BBox [0 0 300 200] /OC 15 0 R /Resources << {Fonts} >>", pale);
+        objects[18] = Value("<< /Type /Annot /Subtype /Stamp /Rect [0 0 300 200] /OC 15 0 R /F 4 /AP << /N 19 0 R >> >>");
+        objects[19] = Stream($"/Type /XObject /Subtype /Form /BBox [0 0 300 200] /Resources << {Fonts} >>", pale);
+        var result = await CleanFirstPage(objects);
+        Assert.Equal([1], result.OtherPictures);
+        Assert.DoesNotContain("SECRET", await Unpacked(At("clean.pdf")));
+    }
+
+    /// <summary>The data starts like packed data that needs a dictionary, which ends in another exception than other damage.</summary>
+    [Fact]
+    public async Task A_page_with_a_damaged_photo_becomes_a_picture()
+    {
+        var objects = TwoPages("/XObject << /Im 9 0 R >>", "q 50 0 0 50 20 20 cm /Im Do Q");
+        objects[9] = Stream("/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/FlateDecode /DCTDecode]", [0x78, 0x20, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        Assert.Equal([1], (await CleanFirstPage(objects)).OtherPictures);
+    }
+
+    [Fact]
+    public async Task A_page_with_too_many_instructions_becomes_a_picture()
+    {
+        var line = "10 10 m 20 20 l S\n"u8.ToArray();
+        var packed = new MemoryStream();
+        using (var zip = new System.IO.Compression.ZLibStream(packed, System.IO.Compression.CompressionLevel.Fastest, true))
+            for (var written = 0; written < 40 << 20; written += line.Length) zip.Write(line);
+        var objects = TwoPages("", "");
+        objects[7] = Stream("/Filter /FlateDecode", packed.ToArray());
+        Assert.Equal([1], (await CleanFirstPage(objects)).OtherPictures);
+    }
+
+    /// <summary>Others may read the folder of the new file, so only the checked file may ever be in it.</summary>
+    [Fact]
+    public async Task Nothing_unchecked_is_written_beside_the_new_file()
+    {
+        var target = Directory.CreateDirectory(At("shared")).FullName;
+        var seen = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>();
+        using var watcher = new FileSystemWatcher(target) { EnableRaisingEvents = true };
+        watcher.Created += (_, e) => seen[e.Name!] = true;
+        var result = await CleanFirstPage(TwoPages("/Properties << /L 15 0 R >>", "/OC /L BDC BT /F 18 Tf 20 100 Td (SECRET) Tj ET EMC"), Path.Combine("shared", "clean.pdf"));
+        Assert.Equal([1], result.OtherPictures);
+        await Task.Delay(200, TestContext.Current.CancellationToken);
+        // One file that is then renamed, although the pages were put together twice.
+        Assert.Single(seen.Keys, name => name.EndsWith(".tmp", StringComparison.Ordinal));
+        Assert.Equal(["clean.pdf"], Directory.GetFiles(target).Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public void Many_settings_are_read_quickly_or_refused()
+    {
+        var data = Encoding.Latin1.GetBytes(string.Concat(Enumerable.Range(0, 40000).Select(i => $"/G{i} gs ")));
+        var time = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Equal(40000, new ContentStream(data, namesOnly: true).Uses.Count);
+        Assert.Throws<InvalidDataException>(() => new ContentStream(data));
+        Assert.True(time.Elapsed < TimeSpan.FromSeconds(5), time.Elapsed.ToString());
+    }
+
+    [Theory]
+    [InlineData(14000, 14000)]
+    [InlineData(20000, 5000)]
+    public async Task A_picture_of_a_very_large_page_stays_small_enough(int width, int height)
+    {
+        var objects = TwoPages("", "");
+        objects[3] = Value($"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Contents 6 0 R >>");
+        var doc = await PdfDocument.OpenAsync(Write("a.pdf", objects));
+        var picture = await doc.ReadPictureAsync(0, new PageRect(0, 0, doc.PageSizes[0].Width, doc.PageSizes[0].Height), 200 / 72.0, ct: TestContext.Current.CancellationToken);
+        Assert.InRange((long)picture.Width * picture.Height, 1_000_000, 25_100_000);
+        await doc.CloseAsync();
+    }
 }

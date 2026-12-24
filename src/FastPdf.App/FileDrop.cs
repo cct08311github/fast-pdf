@@ -205,6 +205,8 @@ internal static unsafe partial class DroppedData
 
     private static void CopyStream(nint stream, FileStream file)
     {
+        const long longest = 4L << 30;
+        if (stream == 0) throw new InvalidDataException();
         const int readSlot = 3, seekSlot = 5;
         // Some streams cannot do this. They are at the start already.
         ((delegate* unmanaged[Stdcall]<nint, long, uint, ulong*, int>)Method(stream, seekSlot))(stream, 0, 0, null);
@@ -216,6 +218,7 @@ internal static unsafe partial class DroppedData
                 uint read = 0;
                 Marshal.ThrowExceptionForHR(((delegate* unmanaged[Stdcall]<nint, byte*, uint, uint*, int>)Method(stream, readSlot))(stream, target, (uint)buffer.Length, &read));
                 if (read == 0) return;
+                if (file.Length + read > longest) throw new InvalidDataException();
                 file.Write(buffer, 0, (int)read);
             }
         }

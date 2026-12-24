@@ -14,7 +14,7 @@ public sealed record FileSearch(string Path, IReadOnlyList<SearchHit> Hits, bool
 public sealed class FolderSearch
 {
     public const int MaxHitsPerFile = 200;
-    private const int ReadAhead = 3;
+    private const int ReadAhead = 3, Deepest = 40;
     private const long MaxRemembered = 100_000_000;
 
     private sealed record Known(long Length, DateTime Written, string[] Pages);
@@ -28,9 +28,10 @@ public sealed class FolderSearch
     public static List<string> ListFiles(string folder, bool deep, List<FileSearch> problems, CancellationToken ct)
     {
         var files = new List<string>();
-        var folders = new Stack<string>([Path.GetFullPath(folder)]);
-        while (folders.TryPop(out var next))
+        var folders = new Stack<(string Path, int Depth)>([(Path.GetFullPath(folder), 0)]);
+        while (folders.TryPop(out var place))
         {
+            var (next, depth) = place;
             ct.ThrowIfCancellationRequested();
             try
             {
@@ -38,9 +39,11 @@ public sealed class FolderSearch
                 files.AddRange(Directory.EnumerateFiles(next, "*", options)
                     .Where(f => Path.GetExtension(f).Equals(".pdf", StringComparison.OrdinalIgnoreCase)).Order(StringComparer.CurrentCultureIgnoreCase));
                 if (!deep) break;
+                // Some servers show a link as an ordinary folder.
+                if (depth == Deepest) throw new IOException("資料夾的層數太多，更深的沒有搜尋。");
                 // A link to a folder can lead back to where it is, and then there is no end.
                 foreach (var inside in new DirectoryInfo(next).EnumerateDirectories("*", options).OrderByDescending(d => d.Name, StringComparer.CurrentCultureIgnoreCase))
-                    if (!inside.Attributes.HasFlag(FileAttributes.ReparsePoint) || inside.LinkTarget is null) folders.Push(inside.FullName);
+                    if (!inside.Attributes.HasFlag(FileAttributes.ReparsePoint) || inside.LinkTarget is null) folders.Push((inside.FullName, depth + 1));
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
@@ -117,15 +120,21 @@ public sealed class FolderSearch
         if (file.Problem is not null) return new FileSearch(file.Path, [], false, 0, 0, file.Problem);
         if (file.Document is not { } document) return new FileSearch(file.Path, [], false, file.Known!.Pages.Length, file.Known.Pages.Count(p => p.Length == 0));
         var hits = new List<SearchHit>();
-        var texts = file.Known?.Pages ?? new string[document.PageCount];
+        // The file can have changed between looking at its date and opening it.
+        if (file.Known is { } old && old.Pages.Length != document.PageCount) file = file with { Known = null };
+        var texts = file.Known?.Pages.ToArray() ?? new string[document.PageCount];
+        var (empty, size) = (0, 0L);
         try
         {
             for (var page = 0; page < document.PageCount; page++)
             {
                 if (file.Known is not null && !texts[page].Contains(folded, StringComparison.Ordinal)) continue;
                 var found = await document.SearchPageAsync(page, query, ct).ConfigureAwait(false);
-                texts[page] = found.Text;
-                hits.AddRange(found.Hits);
+                if (found.Text.Length == 0) empty++;
+                size += found.Text.Length;
+                texts[page] = size <= MaxRemembered ? found.Text : "";
+                // One more than is shown tells that there are more.
+                hits.AddRange(found.Hits.Take(MaxHitsPerFile + 1 - hits.Count));
                 document.ThrowIfIncomplete();
                 if (hits.Count > MaxHitsPerFile && file.Known is not null) break;
             }
@@ -134,9 +143,9 @@ public sealed class FolderSearch
         {
             return new FileSearch(file.Path, hits, false, document.PageCount, 0, e);
         }
-        if (file.Known is null) Remember(file, texts);
+        if (file.Known is null && size <= MaxRemembered) Remember(file, texts);
         var more = hits.Count > MaxHitsPerFile;
-        return new FileSearch(file.Path, more ? hits[..MaxHitsPerFile] : hits, more, texts.Length, texts.Count(t => t.Length == 0));
+        return new FileSearch(file.Path, more ? hits[..MaxHitsPerFile] : hits, more, texts.Length, file.Known is null ? empty : texts.Count(t => t.Length == 0));
     }
 
     private void Remember(Opened file, string[] texts)

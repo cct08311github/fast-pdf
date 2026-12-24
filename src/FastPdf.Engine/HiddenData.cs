@@ -16,6 +16,9 @@ internal sealed class HiddenData
 
     private const int ObjectsPerCall = 400;
 
+    /// <summary>Instructions of a page that are longer than this are not read, so the page becomes a picture.</summary>
+    private const int LongestInstructions = 48 << 20;
+
     private static readonly HashSet<string> Everywhere = ["/Metadata", "/PieceInfo", "/AF", "/Alternates", "/OPI", "/Ref", "/LastModified"];
 
     /// <summary>All that a page needs to look the way it does.</summary>
@@ -111,6 +114,9 @@ internal sealed class HiddenData
         var data = new HiddenData(qpdf, file, temp, await qpdf.RunAsync(["--json=2", "--json-key=qpdf", "--json-stream-data=none", file], null, ct).ConfigureAwait(false));
         foreach (var (key, value) in data._objects)
             if (key != "trailer" && Drop(value, false)) data._changed.Add(key);
+        // What a layer hides would show in the new file, which has no layers.
+        foreach (var (key, dict, isStream) in data.Dictionaries())
+            if (isStream && dict.ContainsKey("/OC")) data._unclear.Add(key);
         await data.ReadInstructionsAsync(ct).ConfigureAwait(false);
         foreach (var drawn in data._drawn.Values) data.DropUnused(drawn);
         await data.CleanPhotosAsync(ct).ConfigureAwait(false);
@@ -195,7 +201,16 @@ internal sealed class HiddenData
 
     private async Task ReadUsesAsync(IReadOnlyList<Drawn> some, CancellationToken ct)
     {
-        var json = await ReadObjectsAsync([.. some.SelectMany(d => d.Streams).Distinct()], ["--json-stream-data=inline"], ct).ConfigureAwait(false);
+        string? json;
+        try { json = await ReadObjectsAsync([.. some.SelectMany(d => d.Streams).Distinct()], ["--json-stream-data=inline"], ct, LongestInstructions).ConfigureAwait(false); }
+        catch (PageToolException e) when (e.Error == PageToolError.TooMuch)
+        {
+            if (some.Count == 1) return;
+            var half = some.Count / 2;
+            await ReadUsesAsync([.. some.Take(half)], ct).ConfigureAwait(false);
+            await ReadUsesAsync([.. some.Skip(half)], ct).ConfigureAwait(false);
+            return;
+        }
         using var document = json is null ? null : JsonDocument.Parse(json);
         foreach (var drawn in some)
         {
@@ -217,14 +232,14 @@ internal sealed class HiddenData
         }
     }
 
-    private async Task<string?> ReadObjectsAsync(string[] keys, string[] options, CancellationToken ct)
+    private async Task<string?> ReadObjectsAsync(string[] keys, string[] options, CancellationToken ct, int most = int.MaxValue)
     {
         if (keys.Length == 0) return null;
         // Too many for a command line.
         var arguments = $"{_temp}.args";
         await File.WriteAllLinesAsync(arguments, ["--json=2", "--json-key=qpdf", "--decode-level=generalized", .. options, .. keys.Select(k => $"--json-object={k["obj:".Length..].Replace(" R", "").Replace(' ', ',')}")],
             new UTF8Encoding(false), ct).ConfigureAwait(false);
-        return await _qpdf.RunAsync([$"@{arguments}", _file], null, ct).ConfigureAwait(false);
+        return await _qpdf.RunAsync([$"@{arguments}", _file], null, ct, Math.Min(most, 150 << 20)).ConfigureAwait(false);
     }
 
     /// <summary>The bytes of a name, one character for each, like <see cref="ContentStream.Uses"/> has them.</summary>
@@ -236,6 +251,11 @@ internal sealed class HiddenData
     {
         if (Follow(drawn.Dict["/Resources"]) is not JsonObject resources) return;
         if (AllUses(drawn, resources) is not { } uses)
+        {
+            _unclear.Add(drawn.Key);
+            return;
+        }
+        if (Follow(resources["/Properties"]) is JsonObject properties && properties.Any(p => uses.Contains(("/Properties", NameOf(p.Key))) && IsLayer(p.Value)))
         {
             _unclear.Add(drawn.Key);
             return;
@@ -265,6 +285,8 @@ internal sealed class HiddenData
         drawn.Dict["/Resources"] = kept;
         _changed.Add(drawn.Key);
     }
+
+    private bool IsLayer(JsonNode? value) => Follow(value) is JsonObject entries && (TextOf(Follow(entries["/Type"])) is "/OCG" or "/OCMD" || entries.ContainsKey("/OCGs"));
 
     /// <summary>Forms without resources of their own take them from the page, so what they use counts as well.</summary>
     private HashSet<(string Kind, string Name)>? AllUses(Drawn drawn, JsonObject resources)

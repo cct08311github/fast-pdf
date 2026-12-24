@@ -166,6 +166,15 @@ internal static class SelfTest
             tool.Close();
         }
 
+        // A file that disappears after it was chosen, for example, must not end the program.
+        var broken = new BrokenWindow();
+        broken.Show(window);
+        await Picture(broken, folder, "broken");
+        broken.GetVisualDescendants().OfType<Button>().First(b => b.Classes.Contains("primary")).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(50);
+        Expect(broken.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.Contains("沒有完成") == true), "A problem in a tool window is not shown.");
+        broken.Close();
+
         Expect(MainWindow.Tools.IsInstalled, "qpdf is missing.");
         var merged = Path.Combine(folder, "合併.pdf");
         await MainWindow.Tools.MergeAsync([path, file], merged, overwrite: true);
@@ -177,6 +186,13 @@ internal static class SelfTest
         window.Open(merged);
         await WaitFirstPage(window, merged, []);
         Expect(window.CurrentDocument!.PageCount == 6 && parts.Count == 2, "The page tools gave the wrong pages.");
+    }
+
+    /// <summary>Fails in a way that no tool window expects.</summary>
+    private sealed class BrokenWindow : ToolWindow
+    {
+        public BrokenWindow() : base("", "go") => Build(new Panel());
+        protected override Task RunAsync(CancellationToken ct) => throw new PdfOpenException(OpenError.File);
     }
 
     /// <summary>Changes text and pictures, adds text, fills in a form and adds watermarks, the way a person would.</summary>

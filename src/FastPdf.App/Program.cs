@@ -1,3 +1,4 @@
+using Avalonia.Threading;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
@@ -79,6 +80,18 @@ internal static partial class Program
 
 internal sealed class FastPdfApp(StartOptions options, AppState state, SingleInstance? instance) : Application
 {
+    private bool _toldAboutProblem;
+
+    /// <summary>The last resort. Without it one forgotten case would end the program, with the changes in every tab.</summary>
+    private void OnUnhandled(object sender, DispatcherUnhandledExceptionEventArgs e)
+    {
+        e.Handled = true;
+        Timing.Log($"unexpected: {e.Exception.GetType().Name}");
+        if (_toldAboutProblem || ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime { MainWindow: { IsVisible: true } window }) return;
+        _toldAboutProblem = true;
+        _ = Dialogs.ShowAsync(window, "發生沒有預期的問題", $"剛才的動作可能沒有完成。\n{Problems.Explain(e.Exception)}\n\n請先用「另存新檔」保留還沒儲存的修改，再關閉並重新開啟 FastPdf。");
+    }
+
     public override void Initialize()
     {
         RequestedThemeVariant = ThemeVariant.Light;
@@ -97,6 +110,7 @@ internal sealed class FastPdfApp(StartOptions options, AppState state, SingleIns
             desktop.MainWindow = window;
             Timing.Stage("window built");
         }
+        if (options.SelfTestFolder is null) Dispatcher.UIThread.UnhandledException += OnUnhandled;
         base.OnFrameworkInitializationCompleted();
     }
 }

@@ -84,7 +84,8 @@ internal static class PhotoData
                 if (output.Length > MostBytes) return null;
             }
         }
-        catch (InvalidDataException) { return null; }
+        // Damaged data can also end in an exception of the library behind it.
+        catch (Exception e) when (e is InvalidDataException or IOException) { return null; }
         return output.ToArray();
     }
 

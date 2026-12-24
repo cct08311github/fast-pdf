@@ -88,14 +88,20 @@ public sealed partial class PdfDocument
         static PageRect Grown(PlacedText t) => new(t.Bounds.X - t.Size, t.Bounds.Y - t.Size / 2, t.Bounds.Width + 2 * t.Size, t.Bounds.Height + t.Size);
     }
 
-    private static void Generate(FileVersion version, nint page)
+    private static void CheckPages(FileVersion version)
     {
         if (!EveryPageExists(version.Doc)) throw new InvalidOperationException("這份 PDF 有些頁面已經損壞，所以不能加上文字或修改內容。");
+    }
+
+    private static void Generate(FileVersion version, nint page)
+    {
+        CheckPages(version);
         if (Native.FPDFPage_GenerateContent(page) == 0) throw new InvalidOperationException("無法修改這一頁。");
     }
 
     private void Draw(nint page, PlacedText item, IReadOnlyList<PlacedRun> runs)
     {
+        CheckPages(_version);
         var display = DisplayMatrix(page, item.Page);
         var mark = (item.Id, item.Encode());
         if (item.Cover is { } cover)
