@@ -200,4 +200,25 @@ internal static unsafe partial class Native
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf16)] public static partial void FORM_ReplaceSelection(nint form, nint page, string text);
     [LibraryImport(Lib)] public static partial int FORM_SetIndexSelected(nint form, nint page, int index, int selected);
     [LibraryImport(Lib)] public static partial int FORM_ForceToKillFocus(nint form);
+
+    [LibraryImport(Lib)] public static partial int FPDFPath_CountSegments(nint path);
+    [LibraryImport(Lib)] public static partial nint FPDFPath_GetPathSegment(nint path, int index);
+    [LibraryImport(Lib)] public static partial int FPDFPathSegment_GetPoint(nint segment, out float x, out float y);
+    [LibraryImport(Lib)] public static partial int FPDFPathSegment_GetType(nint segment);
+    [LibraryImport(Lib)] public static partial int FPDFPathSegment_GetClose(nint segment);
+    [LibraryImport(Lib)] public static partial int FPDFPath_GetDrawMode(nint path, out int fill, out int stroke);
+    [LibraryImport(Lib)] public static partial int FPDFPageObj_GetStrokeColor(nint obj, out uint r, out uint g, out uint b, out uint a);
+    [LibraryImport(Lib)] public static partial int FPDFPageObj_GetStrokeWidth(nint obj, out float width);
+    [LibraryImport(Lib)] public static partial int FPDFFormObj_CountObjects(nint form);
+    [LibraryImport(Lib)] public static partial nint FPDFFormObj_GetObject(nint form, CULong index);
+    [LibraryImport(Lib)] public static partial int FPDFText_GetLooseCharBox(nint text, int index, out FsRectF rect);
+    [LibraryImport(Lib)] public static partial int FPDFText_GetMatrix(nint text, int index, out FsMatrix matrix);
+    [LibraryImport(Lib)] public static partial double FPDFText_GetFontSize(nint text, int index);
+    [LibraryImport(Lib)] public static partial int FPDFFont_GetItalicAngle(nint font, out int angle);
+    [LibraryImport(Lib)] public static partial nint FPDFImageObj_GetRenderedBitmap(nint doc, nint page, nint image);
+    [LibraryImport(Lib)] public static partial nint FPDFBitmap_GetBuffer(nint bitmap);
+    [LibraryImport(Lib)] public static partial int FPDFBitmap_GetWidth(nint bitmap);
+    [LibraryImport(Lib)] public static partial int FPDFBitmap_GetHeight(nint bitmap);
+    [LibraryImport(Lib)] public static partial int FPDFBitmap_GetStride(nint bitmap);
+    [LibraryImport(Lib)] public static partial int FPDFBitmap_GetFormat(nint bitmap);
 }
