@@ -156,7 +156,7 @@ internal sealed partial class MainWindow : Window
         FileDrop.Accept(this, dropped =>
         {
             OpenFiles(dropped.Paths);
-            if (dropped.Problem is { } problem) _ = Dialogs.ShowAsync(this, "無法開啟拖進來的檔案", problem);
+            if (dropped.Problem is { } problem) _ = Dialogs.ShowAsync(this, "無法開啟", problem);
             else if (dropped.Paths.Any(Attachments.IsCopy)) Notify("這是附件的複本。加上標註後，按「儲存」可以另存成檔案。");
         });
         AddHandler(KeyDownEvent, OnShortcut, Avalonia.Interactivity.RoutingStrategies.Tunnel);

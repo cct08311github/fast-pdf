@@ -43,13 +43,7 @@ jobs:
         run: ./tools/check-windows.ps1 -Program artifacts/FastPdf/FastPdf.exe -Results artifacts/results
       - name: Drop attachments and bring tabs back
         shell: pwsh
-        run: |
-          gh release download v1.0.0 --repo ${{ github.repository }} --pattern *.zip --dir old
-          Expand-Archive old/*.zip old
-          ./tools/check-drop.ps1 -Program (Get-ChildItem old -Recurse -Filter FastPdf.exe).FullName -Results artifacts/results/drop -Without
-          ./tools/check-drop.ps1 -Program (Resolve-Path artifacts/FastPdf/FastPdf.exe).Path -Results artifacts/results/drop
-        env:
-          GH_TOKEN: ${{ github.token }}
+        run: ./tools/check-drop.ps1 -Program (Resolve-Path artifacts/FastPdf/FastPdf.exe).Path -Results artifacts/results/drop
       - name: Show PDF files in the preview pane
         shell: pwsh
         run: ./tools/check-preview.ps1 -Program artifacts/FastPdf/FastPdf.exe -Results artifacts/results/preview

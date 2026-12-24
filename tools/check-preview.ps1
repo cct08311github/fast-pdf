@@ -21,6 +21,7 @@ Add-Type -Path '$PSScriptRoot\preview-host.cs' -ReferencedAssemblies System.Wind
 "@
 Set-Content "$Results\run.ps1" $run -Encoding utf8BOM
 $failed = @()
+$begin = Get-Date
 foreach ($shell in "$env:windir\System32", "$env:windir\SysWOW64") {
     "Host: $shell"
     & "$shell\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -STA -ExecutionPolicy Bypass -File "$Results\run.ps1" 2>&1 | ForEach-Object { "$_" } | Tee-Object "$Results\log.txt" -Append
@@ -99,4 +100,7 @@ if ($used) {
 }
 else { $failed += 'File Explorer' }
 $window.Quit()
+$crashes = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $begin; ProviderName = 'Application Error', '.NET Runtime', 'Windows Error Reporting' } -ErrorAction SilentlyContinue |
+    Where-Object Message -Match 'prevhost|FastPdf'
+if ($crashes) { $crashes | Format-List TimeCreated, Message | Out-String; $failed += 'crashes' } else { 'No crashes.' }
 if ($failed) { throw "The preview failed in $($failed -join ', ')." }

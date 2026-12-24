@@ -163,13 +163,25 @@ public static class PreviewHost
         var unknown = new Guid("00000000-0000-0000-c000-000000000046");
         var random = new Random(7);
         var slowest = 0L;
+        var gone = 0;
         for (var i = 0; i < rounds; i++)
         {
             object instance;
-            CoCreateInstance(ref type, IntPtr.Zero, 4, ref unknown, out instance);
             IStream stream;
             SHCreateStreamOnFileEx(files[i % files.Length], 0x20, 0, false, IntPtr.Zero, out stream);
-            ((IInitializeWithStream)instance).Initialize(stream, 0);
+            try
+            {
+                CoCreateInstance(ref type, IntPtr.Zero, 4, ref unknown, out instance);
+                ((IInitializeWithStream)instance).Initialize(stream, 0);
+            }
+            catch (COMException e)
+            {
+                // Windows ends the process of the last preview at the moment that the next one starts. A crash of that
+                // process gives the same error, so check-preview.ps1 also looks for crashes.
+                Console.WriteLine("Number {0}: the process was gone when the preview started ({1:X8})", i, e.ErrorCode);
+                gone++;
+                continue;
+            }
             var preview = (IPreviewHandler)instance;
             var area = new Area { Right = 600, Bottom = 800 };
             preview.SetWindow(pane.Handle, ref area);
@@ -184,6 +196,7 @@ public static class PreviewHost
         }
         Console.WriteLine("{0} files clicked quickly, slowest close {1} ms", rounds, slowest);
         Expect(slowest < 500, "Closing a preview takes too long.");
+        Expect(gone <= rounds / 20, "Too many previews did not start.");
         form.Close();
     }
 
