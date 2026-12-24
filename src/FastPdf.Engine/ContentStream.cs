@@ -351,7 +351,7 @@ internal sealed class ContentStream
         }
         for (var i = _at + 1; i + 1 < _data.Length; i++)
         {
-            if (_data[i] != 'E' || _data[i + 1] != 'I' || !IsSpace(_data[i - 1]) || i + 2 < _data.Length && !IsSpace(_data[i + 2])) continue;
+            if (_data[i] != 'E' || _data[i + 1] != 'I' || !IsSpace(_data[i - 1]) || i + 2 < _data.Length && !IsSpace(_data[i + 2]) && !IsDelimiter(_data[i + 2])) continue;
             var after = _data.AsSpan(i + 2, Math.Min(16, _data.Length - i - 2));
             if (after.IndexOfAnyExceptInRange((byte)9, (byte)126) >= 0) continue;
             return _at = i + 2;

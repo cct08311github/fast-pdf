@@ -11,8 +11,11 @@ public sealed partial class PdfDocument
     /// </summary>
     private sealed class LineChange(PdfDocument document, TextLine line, string text, FontChooser fonts)
     {
-        /// <summary>The characters of an operator. Codes is null when they cannot be told apart.</summary>
-        private sealed record Glyphs(DrawOperator Operator, IReadOnlyList<Glyph>? Codes, double Lead);
+        /// <summary>
+        /// The characters of an operator. Codes is null when they cannot be told apart. Lead and Tail move the text before
+        /// its first and after its last character.
+        /// </summary>
+        private sealed record Glyphs(DrawOperator Operator, IReadOnlyList<Glyph>? Codes, double Lead, double Tail);
 
         /// <summary>One character code. Before moves it, in thousandths of the font size, as in the file.</summary>
         private sealed record Glyph(byte[] Code, uint Unicode, double Before);
@@ -24,6 +27,9 @@ public sealed partial class PdfDocument
         }
 
         private readonly Dictionary<nint, FontCodes> _fonts = [];
+
+        /// <summary>How many bytes a character code has in each font. 0 is unknown.</summary>
+        private readonly Dictionary<nint, int> _codeSizes = [];
         private nint _page;
         private ContentStream _content = null!;
 
@@ -43,6 +49,7 @@ public sealed partial class PdfDocument
         {
             (_page, _content, _used) = (page, content, 0);
             _fonts.Clear();
+            _codeSizes.Clear();
             if (Missing.Count > 0) _ready = [.. content.Texts.TakeLast(Missing.Count)];
             _objects = [.. ObjectsOf(_page).Where(o => Native.FPDFPageObj_GetType(o) == Native.ObjectText)];
             var textPage = Native.FPDFText_LoadPage(_page);
@@ -156,9 +163,9 @@ public sealed partial class PdfDocument
                 }
             }
 
+            if (glyphs.Lead != 0) result.Add(new TextElement(null, glyphs.Lead));
             if (glyphs.Codes is { } list)
             {
-                if (glyphs.Lead != 0) result.Add(new TextElement(null, glyphs.Lead));
                 for (var i = 0; i < list.Count; i++)
                 {
                     var before = -list[i].Before / 1000 * part.Size;
@@ -181,7 +188,7 @@ public sealed partial class PdfDocument
             {
                 // The codes are unclear, so the whole part is typed again.
                 var runes = part.Text.EnumerateRunes().ToArray();
-                if (runes.Any(x => x.Value == 0xFFFD && !gone.Contains(Array.IndexOf(runes, x)))) throw new ContentChangeException(NotSafe);
+                if (runes.Where((x, i) => x.Value == 0xFFFD && !gone.Contains(i)).Any()) throw new ContentChangeException(NotSafe);
                 old = LengthOf(part, scale);
                 for (var i = 0; i < runes.Length; i++)
                 {
@@ -193,6 +200,7 @@ public sealed partial class PdfDocument
             }
             // Whatever follows in the file starts where it always did.
             Move(old - at - lead);
+            if (glyphs.Tail != 0) result.Add(new TextElement(null, glyphs.Tail));
             _content.Replace(glyphs.Operator, result);
             return shift + (at - old) * scale;
         }
@@ -214,19 +222,20 @@ public sealed partial class PdfDocument
         private Glyphs Read(int index)
         {
             var op = _content.Texts[index];
-            var total = op.Text.Sum(e => e.Text?.Length ?? 0);
-            if (!_characters.TryGetValue(_objects[index], out var characters)) return new Glyphs(op, null, 0);
+            var lead = op.Text.TakeWhile(e => e.Text is null).Sum(e => e.Move);
+            var tail = op.Text.Any(e => e.Text is not null) ? op.Text.Reverse().TakeWhile(e => e.Text is null).Sum(e => e.Move) : 0;
+            var unclear = new Glyphs(op, null, lead, tail);
+            if (!_characters.TryGetValue(_objects[index], out var characters)) return unclear;
             CheckDirection(index, characters);
-            var size = characters.Count == total ? 1 : characters.Count * 2 == total ? 2 : 0;
-            if (size == 0 || op.Text.Any(e => e.Text is { } t && t.Length % size != 0)) return new Glyphs(op, null, 0);
+            var size = CodeSizeOf(index);
+            if (size == 0 || size != CodeSizeOf(op, characters)) return unclear;
             var glyphs = new List<Glyph>();
-            double before = 0, lead = 0;
+            var before = 0.0;
             foreach (var element in op.Text)
             {
                 if (element.Text is not { } bytes)
                 {
-                    if (glyphs.Count == 0) lead += element.Move;
-                    else before += element.Move;
+                    if (glyphs.Count > 0) before += element.Move;
                     continue;
                 }
                 for (var i = 0; i < bytes.Length; i += size)
@@ -235,7 +244,30 @@ public sealed partial class PdfDocument
                     before = 0;
                 }
             }
-            return new Glyphs(op, glyphs, lead);
+            return new Glyphs(op, glyphs, lead, tail);
+        }
+
+        /// <summary>The size with which each character of an operator has its own code, or 0.</summary>
+        private static int CodeSizeOf(DrawOperator op, List<(uint Unicode, double X, double Y)> characters)
+        {
+            var total = op.Text.Sum(e => e.Text?.Length ?? 0);
+            var size = characters.Count == total ? 1 : characters.Count * 2 == total ? 2 : 0;
+            if (size == 0 || op.Text.Any(e => e.Text is { } t && t.Length % size != 0)) return 0;
+            // One code can stand for several letters, such as fi. They are all in the same place, and the count says nothing.
+            for (var i = 1; i < characters.Count; i++)
+                if (Math.Abs(characters[i].X - characters[i - 1].X) + Math.Abs(characters[i].Y - characters[i - 1].Y) < 1e-4) return 0;
+            return size;
+        }
+
+        /// <summary>All codes of a font are of one size, so the whole page tells more than a single operator.</summary>
+        private int CodeSizeOf(int index)
+        {
+            var font = Native.FPDFTextObj_GetFont(_objects[index]);
+            if (_codeSizes.TryGetValue(font, out var known)) return known;
+            var counts = new int[3];
+            for (var i = 0; i < _objects.Length; i++)
+                if (Native.FPDFTextObj_GetFont(_objects[i]) == font && _characters.TryGetValue(_objects[i], out var characters)) counts[CodeSizeOf(_content.Texts[i], characters)] += characters.Count;
+            return _codeSizes[font] = (counts[1], counts[2]) switch { (0, 0) => 0, var (one, two) when one >= 3 * two => 1, var (one, two) when two >= 3 * one => 2, _ => 0 };
         }
 
         /// <summary>Text that runs down or to the left is not supported.</summary>

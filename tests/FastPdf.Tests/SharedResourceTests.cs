@@ -21,28 +21,13 @@ public sealed class SharedResourceTests : IDisposable
 
     private string At(string name) => Path.Combine(_dir, name);
 
-    private static byte[] Stream(string dictionary, byte[] data) => [.. Encoding.Latin1.GetBytes($"<< {dictionary} /Length {data.Length} >>\nstream\n"), .. data, .. "\nendstream"u8];
-    private static byte[] Stream(string dictionary, string data) => Stream(dictionary, Encoding.Latin1.GetBytes(data));
+    private static byte[] Stream(string dictionary, byte[] data) => MadeFile.Stream(dictionary, data);
+    private static byte[] Stream(string dictionary, string data) => MadeFile.Stream(dictionary, Encoding.Latin1.GetBytes(data));
     private static byte[] Value(string text) => Encoding.Latin1.GetBytes(text);
 
     private string Write(string name, SortedDictionary<int, byte[]> objects)
     {
-        using var file = new MemoryStream();
-        void Add(string text) => file.Write(Encoding.Latin1.GetBytes(text));
-        Add("%PDF-1.7\n");
-        var places = new Dictionary<int, long>();
-        foreach (var (number, body) in objects)
-        {
-            places[number] = file.Length;
-            Add($"{number} 0 obj\n");
-            file.Write(body);
-            Add("\nendobj\n");
-        }
-        var table = file.Length;
-        Add($"xref\n0 1\n0000000000 65535 f \n");
-        foreach (var (number, place) in places) Add($"{number} 1\n{place:D10} 00000 n \n");
-        Add($"trailer\n<< /Size {objects.Keys.Max() + 1} /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n");
-        File.WriteAllBytes(At(name), file.ToArray());
+        File.WriteAllBytes(At(name), MadeFile.Pdf(objects));
         return At(name);
     }
 

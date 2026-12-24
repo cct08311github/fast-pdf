@@ -9,7 +9,7 @@ public sealed class EditingTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("fastpdf 編輯").FullName;
     private static readonly PdfColor Red = new(200, 0, 0), White = new(255, 255, 255);
-    private static readonly FontData Font = LoadFont();
+    internal static readonly FontData Font = LoadFont();
 
     public void Dispose() => Directory.Delete(_dir, true);
 
