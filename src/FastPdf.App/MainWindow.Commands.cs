@@ -593,7 +593,12 @@ internal sealed partial class MainWindow
             var note = PreviewPane.IsUsed() ? "目前由 FastPdf 顯示 PDF 預覽。" : NotUsed;
             if (PreviewPane.IsOnMachine() && PreviewPane.IsOldOnMachine())
             {
-                if (await Dialogs.ConfirmAsync(this, title, $"{note}\n\n這台電腦共用的預覽元件還是舊版，沒有新版的修正。要更新嗎？Windows 會要求系統管理員同意。", "更新", "以後再說")) await AddPreviewAsync(library);
+                switch (await Dialogs.ChooseAsync(this, title, $"{note}\n\n這台電腦共用的預覽元件還是舊版，沒有新版的修正。要更新嗎？Windows 會要求系統管理員同意。",
+                    ("以後再說", 0, false), ("取消預覽功能", 1, false), ("更新", 2, true)))
+                {
+                    case 1: await RemovePreviewAsync(); break;
+                    case 2: await AddPreviewAsync(library); break;
+                }
                 return;
             }
             if (PreviewPane.IsOnMachine())
@@ -625,6 +630,11 @@ internal sealed partial class MainWindow
         }
         PreviewPane.Register(library);
         var outlook = PreviewPane.IsOnMachine() && !PreviewPane.IsOldOnMachine() || await PreviewPane.RunAsAdministratorAsync(PreviewPane.InstallCommand) && PreviewPane.IsOnMachine();
+        if (!outlook && PreviewPane.IsOnMachine())
+        {
+            await Dialogs.ShowAsync(this, "預覽元件還沒更新", $"系統管理員的步驟沒有完成，所以 Outlook 仍然使用舊版的元件。可以在這裡再試一次，或請公司的資訊人員以系統管理員身分執行：\n\n\"{Environment.ProcessPath}\" {PreviewPane.InstallCommand}");
+            return;
+        }
         await Dialogs.ShowAsync(this, outlook ? "預覽功能已啟用" : "檔案總管可以預覽，Outlook 還不行",
             (PreviewPane.IsUsed() ? "" : NotUsed + "\n\n") + "檔案總管：按 Alt+P 開啟預覽窗格，再點 PDF。\n" +
             (outlook ? "Outlook：請先完全關閉再重新開啟，然後點一下附件。"

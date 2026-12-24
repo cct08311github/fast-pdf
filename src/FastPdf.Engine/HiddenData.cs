@@ -109,9 +109,12 @@ internal sealed class HiddenData
         }
     }
 
+    /// <summary>The list of all objects has no contents, but large documents have very many objects.</summary>
+    private const int MostObjects = 300 << 20;
+
     private static async Task<HiddenData> FindAsync(Qpdf qpdf, string file, string temp, CancellationToken ct)
     {
-        var data = new HiddenData(qpdf, file, temp, await qpdf.RunAsync(["--json=2", "--json-key=qpdf", "--json-stream-data=none", file], null, ct).ConfigureAwait(false));
+        var data = new HiddenData(qpdf, file, temp, await qpdf.RunAsync(["--json=2", "--json-key=qpdf", "--json-stream-data=none", file], null, ct, MostObjects).ConfigureAwait(false));
         foreach (var (key, value) in data._objects)
             if (key != "trailer" && Drop(value, false)) data._changed.Add(key);
         // What a layer hides would show in the new file, which has no layers.
@@ -255,7 +258,7 @@ internal sealed class HiddenData
             _unclear.Add(drawn.Key);
             return;
         }
-        if (Follow(resources["/Properties"]) is JsonObject properties && properties.Any(p => uses.Contains(("/Properties", NameOf(p.Key))) && IsLayer(p.Value)))
+        if (uses.Contains(ContentStream.LayerUse) || Follow(resources["/Properties"]) is JsonObject properties && properties.Any(p => uses.Contains(("/Properties", NameOf(p.Key))) && IsLayer(p.Value)))
         {
             _unclear.Add(drawn.Key);
             return;

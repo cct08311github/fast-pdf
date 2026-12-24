@@ -132,8 +132,12 @@ internal sealed class ContentStream
         }
     }
 
+    /// <summary>Stands among the uses for a part that belongs to a layer.</summary>
+    public static readonly (string Kind, string Name) LayerUse = ("/OC", "");
+
     private void NoteUse(string operation, List<Token> operands)
     {
+        if (operation == "BDC" && operands.Count >= 2 && operands[0] is { Kind: Kind.Name } tag && NameOf(tag) == "OC") Uses.Add(LayerUse);
         var (kind, fromEnd) = operation switch
         {
             "Do" => ("/XObject", 1), "Tf" => ("/Font", 2), "gs" => ("/ExtGState", 1), "sh" => ("/Shading", 1), "scn" or "SCN" => ("/Pattern", 1),

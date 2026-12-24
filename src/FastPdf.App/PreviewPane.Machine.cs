@@ -28,12 +28,12 @@ internal static partial class PreviewPane
         return all?.GetValue(Handler) is not null && server?.GetValue(null) is string library && File.Exists(library);
     });
 
-    /// <summary>Whether the copy for the whole computer came from another version of the program.</summary>
+    /// <summary>Whether the copy for the whole computer came from an older version of the program.</summary>
     public static bool IsOldOnMachine() => Views.Any(view =>
     {
         using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view);
         using var server = machine.OpenSubKey(Class + @"\InprocServer32");
-        return server?.GetValue(null) is string library && !PageTools.SamePath(library, Path.Combine(VersionFolder, MachineFiles[0]));
+        return server?.GetValue(null) is string library && !(Version.TryParse(Path.GetFileName(Path.GetDirectoryName(library)), out var version) && version >= Version.Parse(Path.GetFileName(VersionFolder)));
     });
 
     /// <summary>

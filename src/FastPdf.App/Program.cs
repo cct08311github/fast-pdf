@@ -80,16 +80,22 @@ internal static partial class Program
 
 internal sealed class FastPdfApp(StartOptions options, AppState state, SingleInstance? instance) : Application
 {
-    private bool _toldAboutProblem;
+    private bool _isTelling;
 
     /// <summary>The last resort. Without it one forgotten case would end the program, with the changes in every tab.</summary>
     private void OnUnhandled(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
         e.Handled = true;
         Timing.Log($"unexpected: {e.Exception.GetType().Name}");
-        if (_toldAboutProblem || ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime { MainWindow: { IsVisible: true } window }) return;
-        _toldAboutProblem = true;
-        _ = Dialogs.ShowAsync(window, "發生沒有預期的問題", $"剛才的動作可能沒有完成。\n{Problems.Explain(e.Exception)}\n\n請先用「另存新檔」保留還沒儲存的修改，再關閉並重新開啟 FastPdf。");
+        if (_isTelling || ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime { MainWindow: { IsVisible: true } window }) return;
+        _ = TellAsync(window, e.Exception);
+    }
+
+    private async Task TellAsync(Window window, Exception problem)
+    {
+        _isTelling = true;
+        try { await Dialogs.ShowAsync(window, "發生沒有預期的問題", $"剛才的動作可能沒有完成。\n{Problems.Explain(problem)}\n\n請先用「另存新檔」保留還沒儲存的修改，再關閉並重新開啟 FastPdf。"); }
+        finally { _isTelling = false; }
     }
 
     public override void Initialize()

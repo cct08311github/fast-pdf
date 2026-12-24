@@ -286,10 +286,28 @@ public sealed partial class PdfDocument
         // Someone can have saved in the moment between the last look and the change. Their file comes back then.
         if (expected is { } before && await StampOfNewAsync(backup).ConfigureAwait(false) is { } replaced && replaced != before)
         {
-            File.Move(backup, path, overwrite: true);
+            await PutBackAsync(backup, path).ConfigureAwait(false);
             throw new FileChangedException();
         }
         for (var attempt = 1; attempt <= 3 && !TryDelete(backup); attempt++) await Task.Delay(100 * attempt).ConfigureAwait(false);
+    }
+
+    /// <summary>Puts the file of someone else back in the place of ours.</summary>
+    internal static async Task PutBackAsync(string backup, string path)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                File.Move(backup, path, overwrite: true);
+                return;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                if (attempt == 5) throw new IOException($"別人剛才也存了這份檔案，但他的版本放不回去。它現在叫做「{Path.GetFileName(backup)}」，在同一個資料夾裡，內容是完整的。「{Path.GetFileName(path)}」是你的版本。", e);
+                await Task.Delay(200 * attempt).ConfigureAwait(false);
+            }
+        }
     }
 
     /// <summary>Gives the original its name back. When that does not work, the user has to know where it is.</summary>

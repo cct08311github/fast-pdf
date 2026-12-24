@@ -252,6 +252,21 @@ public sealed class InterruptionTests : IDisposable
     }
 
     [Fact]
+    public async Task The_version_of_someone_else_comes_back_or_the_user_hears_where_it_is()
+    {
+        var (backup, path) = (Path.Combine(_dir, ".y.bak"), Path.Combine(_dir, "a.pdf"));
+        File.WriteAllText(backup, "theirs");
+        File.WriteAllText(path, "ours");
+        await PdfDocument.PutBackAsync(backup, path);
+        Assert.Equal("theirs", File.ReadAllText(path));
+        // Nothing can be moved to the place of a folder.
+        File.WriteAllText(backup, "theirs");
+        var error = await Assert.ThrowsAsync<IOException>(() => PdfDocument.PutBackAsync(backup, _dir));
+        Assert.Contains(".y.bak", error.Message);
+        Assert.Equal("theirs", File.ReadAllText(backup));
+    }
+
+    [Fact]
     public async Task Pages_with_a_unit_of_their_own_are_refused_instead_of_marked_in_the_wrong_place()
     {
         var qpdf = Environment.GetEnvironmentVariable("FASTPDF_TEST_QPDF");

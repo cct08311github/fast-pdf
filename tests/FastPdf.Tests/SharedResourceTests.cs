@@ -224,6 +224,7 @@ public sealed class SharedResourceTests : IDisposable
     /// <summary>The new file has no layers, so what a layer hid would show. Pale or very small text is hard to see in a picture.</summary>
     [Theory]
     [InlineData("content")]
+    [InlineData("untyped")]
     [InlineData("form")]
     [InlineData("mark")]
     public async Task A_page_with_layers_becomes_a_picture(string kind)
@@ -232,6 +233,7 @@ public sealed class SharedResourceTests : IDisposable
         var objects = kind switch
         {
             "content" => TwoPages("/Properties << /L 15 0 R >>", $"/OC /L BDC {pale} EMC"),
+            "untyped" => TwoPages("/Properties << /L << /Name (SECRETlayer) >> >>", $"/OC /L BDC {pale} EMC"),
             "form" => TwoPages("/XObject << /Fx 12 0 R >>", "/Fx Do"),
             _ => TwoPages("", "", "/Annots [18 0 R]"),
         };

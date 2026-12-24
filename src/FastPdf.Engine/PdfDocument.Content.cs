@@ -304,7 +304,7 @@ public sealed partial class PdfDocument
                 finally { TryDelete(extra); }
             }, before => Compare(before, pageIndex, area(), alsoArea), ct).ConfigureAwait(false);
         }
-        catch (Exception e) when (e is InvalidDataException or PageToolException { Error: PageToolError.Failed } or System.Text.Json.JsonException or KeyNotFoundException)
+        catch (Exception e) when (e is InvalidDataException or PageToolException { Error: PageToolError.Failed or PageToolError.TooMuch } or System.Text.Json.JsonException or KeyNotFoundException)
         {
             throw new ContentChangeException(NotSafe);
         }
