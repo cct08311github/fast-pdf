@@ -245,6 +245,7 @@ public sealed class RedactionTests : IDisposable
     [InlineData("出生日期：民國80年1月2日", "民國80年1月2日", PersonalDataKind.Birthday)]
     [InlineData("姓名：王小明 性別：男", "王小明", PersonalDataKind.Name)]
     [InlineData("姓名 王小明 性別 男", "王小明", PersonalDataKind.Name)]
+    [InlineData("申請人 王小明 性別 男", "王小明", PersonalDataKind.Name)]
     [InlineData("戶名　陳大文", "陳大文", PersonalDataKind.Name)]
     [InlineData("4111-1111-1111-1111 12/28", "4111-1111-1111-1111", PersonalDataKind.Card)]
     [InlineData("4111 1111 1111 1111 12/28 500", "4111 1111 1111 1111", PersonalDataKind.Card)]
@@ -260,6 +261,7 @@ public sealed class RedactionTests : IDisposable
     [InlineData("金額 1,234,567,890 元，日期 2026-12-24，第 12345678 號")]
     [InlineData("利率 1.2345678901 與比率 0.1234567890123")]
     [InlineData("本公司地址與電話請見官網")]
+    [InlineData("申請人應檢附證明文件，聯絡人資料另附")]
     [InlineData("請填寫姓名及聯絡方式，戶名須與證件相符")]
     public void Ordinary_numbers_are_not_personal_data(string text) => Assert.Empty(PersonalData.Find(FoldedText.FoldQuery(text)));
 

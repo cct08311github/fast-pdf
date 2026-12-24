@@ -33,7 +33,7 @@ public sealed class LineCodeTests : IDisposable
         {
             [1] = Text("<< /Type /Catalog /Pages 2 0 R >>"),
             [2] = Text("<< /Type /Pages /Count 1 /Kids [3 0 R] >>"),
-            [3] = Text("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 200] /Resources << /Font << /F 5 0 R /W 6 0 R >> >> /Contents 4 0 R >>"),
+            [3] = Text("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 200] /Resources << /Font << /F 5 0 R /W 6 0 R /B 11 0 R >> >> /Contents 4 0 R >>"),
             [4] = MadeFile.Stream("", Text(content)),
             [5] = Text("<< /Type /Font /Subtype /TrueType /BaseFont /Arial /Encoding /WinAnsiEncoding /ToUnicode 9 0 R /FontDescriptor 10 0 R " +
                        $"/FirstChar 1 /LastChar 126 /Widths [{string.Join(' ', Enumerable.Repeat(600, 126))}] >>"),
@@ -42,6 +42,9 @@ public sealed class LineCodeTests : IDisposable
             [8] = MadeFile.Stream("", Text(Map(wide, "<0000> <FFFF>"))),
             [9] = MadeFile.Stream("", Text(Map(narrow, "<00> <FF>"))),
             [10] = Text("<< /Type /FontDescriptor /FontName /Arial /Flags 32 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 >>"),
+            // An older Chinese font: one byte for a Latin letter, two for a Chinese one.
+            [11] = Text("<< /Type /Font /Subtype /Type0 /BaseFont /MingLiU /Encoding /ETen-B5-H /DescendantFonts [12 0 R] >>"),
+            [12] = Text("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /MingLiU /CIDSystemInfo << /Registry (Adobe) /Ordering (CNS1) /Supplement 0 >> /DW 1000 /FontDescriptor 10 0 R >>"),
         }));
         return await PdfDocument.OpenAsync(path);
     }
@@ -116,6 +119,28 @@ public sealed class LineCodeTests : IDisposable
         await doc.ChangeLineAsync(await Line(doc, "total"), "total 1000", Choose);
         Assert.Equal("total 1000", (await Line(doc, "total")).Text.Trim());
         Assert.Equal(next.Bounds.X, (await Line(doc, "after")).Bounds.X, 0.2);
+        await doc.CloseAsync();
+    }
+
+    [Fact]
+    public async Task A_font_with_codes_of_two_sizes_keeps_its_letters()
+    {
+        var doc = await Open("BT /B 20 Tf 40 150 Td (total 100) Tj ET BT /B 20 Tf 40 100 Td <A4A4A4E5A4A4A4E5A4A4> Tj ET");
+        await doc.ChangeLineAsync(await Line(doc, "中"), "中文中文", Choose);
+        Assert.Equal("中文中文", (await Line(doc, "中")).Text.Trim());
+        Assert.Empty(_asked);
+        await doc.CloseAsync();
+    }
+
+    [Fact]
+    public async Task Room_next_to_an_empty_text_counts_too()
+    {
+        var doc = await Open($"BT /W 20 Tf 40 150 Td [<> -6000 {Wide("total 100")} <>] TJ {Wide(" after")} Tj ET BT /W 20 Tf 40 100 Td [{Wide("abc")} -6000 <>] TJ {Wide("xyz")} Tj ET");
+        var (line, other) = (await Line(doc, "total"), await Line(doc, "abc"));
+        await doc.ChangeLineAsync(line, line.Text.Trim().Replace("100", "200"), Choose);
+        Assert.Equal(line.Bounds.X, (await Line(doc, "200")).Bounds.X, 0.5);
+        await doc.ChangeLineAsync(await Line(doc, "abc"), other.Text.Trim().Replace("abc", "xbc"), Choose);
+        Assert.Equal(other.Bounds.Width, (await Line(doc, "xbc")).Bounds.Width, 2.0);
         await doc.CloseAsync();
     }
 

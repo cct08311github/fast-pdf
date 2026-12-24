@@ -35,7 +35,7 @@ internal static partial class PersonalData
     [GeneratedRegex("(?:姓名|戶名|立書人|申請人|聯絡人)[:： ]{1,3}(?<v>" + Chinese + "{2,4}?)(?=身分|身份|性別|電話|手機|生日|出生|先生|小姐|女士|地址|帳號|統一|職稱|部門|日期|[^\\u4e00-\\u9fff]|$)", Options, 2000)] private static partial Regex Name();
 
     /// <summary>The space between a label and a name is gone by now. Only a usual family name tells it from other words.</summary>
-    [GeneratedRegex("(?:姓名|戶名)(?<v>[陳林黃張李王吳劉蔡楊許鄭謝洪郭邱曾廖賴徐周葉蘇莊呂江何蕭羅高潘簡朱鍾游彭詹胡施沈余盧梁趙顏柯翁魏孫戴范方宋鄧杜傅侯曹薛丁卓阮馬董溫唐藍石蔣田康鄒白涂尤巫韓龔嚴袁鐘黎金阿陸倪夏童邵柳錢湯]" + Chinese + "{1,3}?)(?=身分|身份|性別|電話|手機|生日|出生|先生|小姐|女士|地址|帳號|統一|職稱|部門|日期|[^\\u4e00-\\u9fff]|$)", Options, 2000)] private static partial Regex NameWithoutColon();
+    [GeneratedRegex("(?:姓名|戶名|立書人|申請人|聯絡人)(?<v>[陳林黃張李王吳劉蔡楊許鄭謝洪郭邱曾廖賴徐周葉蘇莊呂江何蕭羅高潘簡朱鍾游彭詹胡施沈余盧梁趙顏柯翁魏孫戴范方宋鄧杜傅侯曹薛丁卓阮馬董溫唐藍石蔣田康鄒白涂尤巫韓龔嚴袁鐘黎金阿陸倪夏童邵柳錢湯]" + Chinese + "{1,3}?)(?=身分|身份|性別|電話|手機|生日|出生|先生|小姐|女士|地址|帳號|統一|職稱|部門|日期|[^\\u4e00-\\u9fff]|$)", Options, 2000)] private static partial Regex NameWithoutColon();
 
     /// <summary>In the order of the text. No two overlap; the more telling kind wins.</summary>
     public static List<Match> Find(string text)

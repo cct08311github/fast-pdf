@@ -89,7 +89,21 @@ internal sealed class HiddenData
     {
         // The usual way of matching would also take the file whose name is the start itself.
         var exact = new EnumerationOptions { MatchType = MatchType.Simple };
-        foreach (var file in Directory.GetFiles(Path.GetDirectoryName(start)!, Path.GetFileName(start) + ".*", exact)) File.Delete(file);
+        foreach (var file in Directory.GetFiles(Path.GetDirectoryName(start)!, Path.GetFileName(start) + ".*", exact)) Delete(file);
+    }
+
+    /// <summary>A virus scanner can hold a new file for a moment. What still stays is removed when the program starts again.</summary>
+    private static void Delete(string file)
+    {
+        for (var attempt = 1; attempt <= 5; attempt++)
+        {
+            try
+            {
+                File.Delete(file);
+                return;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Thread.Sleep(20 * attempt); }
+        }
     }
 
     private static async Task<HiddenData> FindAsync(Qpdf qpdf, string file, string temp, CancellationToken ct)
@@ -303,7 +317,7 @@ internal sealed class HiddenData
                     _changed.Add(key);
                     continue;
                 }
-                File.Delete(path);
+                Delete(path);
             }
         }
     }

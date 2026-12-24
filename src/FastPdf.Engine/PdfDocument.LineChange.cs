@@ -15,7 +15,7 @@ public sealed partial class PdfDocument
         /// The characters of an operator. Codes is null when they cannot be told apart. Lead and Tail move the text before
         /// its first and after its last character.
         /// </summary>
-        private sealed record Glyphs(DrawOperator Operator, IReadOnlyList<Glyph>? Codes, double Lead, double Tail);
+        private sealed record Glyphs(DrawOperator Operator, IReadOnlyList<Glyph>? Codes, double Lead, IReadOnlyList<TextElement> Tail);
 
         /// <summary>One character code. Before moves it, in thousandths of the font size, as in the file.</summary>
         private sealed record Glyph(byte[] Code, uint Unicode, double Before);
@@ -200,7 +200,7 @@ public sealed partial class PdfDocument
             }
             // Whatever follows in the file starts where it always did.
             Move(old - at - lead);
-            if (glyphs.Tail != 0) result.Add(new TextElement(null, glyphs.Tail));
+            result.AddRange(glyphs.Tail);
             _content.Replace(glyphs.Operator, result);
             return shift + (at - old) * scale;
         }
@@ -222,13 +222,15 @@ public sealed partial class PdfDocument
         private Glyphs Read(int index)
         {
             var op = _content.Texts[index];
-            var lead = op.Text.TakeWhile(e => e.Text is null).Sum(e => e.Move);
-            var tail = op.Text.Any(e => e.Text is not null) ? op.Text.Reverse().TakeWhile(e => e.Text is null).Sum(e => e.Move) : 0;
+            static bool IsRoom(TextElement e) => e.Text is null or { Length: 0 };
+            var lead = op.Text.TakeWhile(IsRoom).Sum(e => e.Move);
+            // Kept as it is, because PDFium leaves out the room before an empty text at the end.
+            TextElement[] tail = op.Text.All(IsRoom) ? [] : [.. op.Text.Reverse().TakeWhile(IsRoom).Reverse()];
             var unclear = new Glyphs(op, null, lead, tail);
             if (!_characters.TryGetValue(_objects[index], out var characters)) return unclear;
             CheckDirection(index, characters);
-            var size = CodeSizeOf(index);
-            if (size == 0 || size != CodeSizeOf(op, characters)) return unclear;
+            var size = CodeSizeOf(op, characters);
+            if (size == 0 || CodeSizeOf(index) is var usual && usual != Mixed && usual != size) return unclear;
             var glyphs = new List<Glyph>();
             var before = 0.0;
             foreach (var element in op.Text)
@@ -247,6 +249,8 @@ public sealed partial class PdfDocument
             return new Glyphs(op, glyphs, lead, tail);
         }
 
+        private const int Mixed = -1;
+
         /// <summary>The size with which each character of an operator has its own code, or 0.</summary>
         private static int CodeSizeOf(DrawOperator op, List<(uint Unicode, double X, double Y)> characters)
         {
@@ -259,7 +263,10 @@ public sealed partial class PdfDocument
             return size;
         }
 
-        /// <summary>All codes of a font are of one size, so the whole page tells more than a single operator.</summary>
+        /// <summary>
+        /// Nearly all fonts have codes of one size, so the whole page tells more than a single operator. Older Chinese
+        /// and Japanese fonts use one byte for a Latin letter and two for the rest.
+        /// </summary>
         private int CodeSizeOf(int index)
         {
             var font = Native.FPDFTextObj_GetFont(_objects[index]);
@@ -267,7 +274,7 @@ public sealed partial class PdfDocument
             var counts = new int[3];
             for (var i = 0; i < _objects.Length; i++)
                 if (Native.FPDFTextObj_GetFont(_objects[i]) == font && _characters.TryGetValue(_objects[i], out var characters)) counts[CodeSizeOf(_content.Texts[i], characters)] += characters.Count;
-            return _codeSizes[font] = (counts[1], counts[2]) switch { (0, 0) => 0, var (one, two) when one >= 3 * two => 1, var (one, two) when two >= 3 * one => 2, _ => 0 };
+            return _codeSizes[font] = (counts[1], counts[2]) switch { (0, 0) => 0, var (one, two) when one >= 3 * two => 1, var (one, two) when two >= 3 * one => 2, _ => Mixed };
         }
 
         /// <summary>Text that runs down or to the left is not supported.</summary>
