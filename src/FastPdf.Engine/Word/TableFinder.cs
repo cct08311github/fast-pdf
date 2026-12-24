@@ -158,7 +158,7 @@ internal static class TableFinder
         gutters = [.. gutters.OrderBy(g => g.From)];
         var padding = Math.Min(4, gutters.Min(g => g.To - g.From) / 2.5);
         var level = rules.Where(r => r.IsLevel && r.X2 - r.X1 > 10 && r.X2 > left && r.X1 < right).ToList();
-        foreach (var rule in level.Where(r => r.Y1 > rows[0].Top - rows[0].Size && r.Y1 < rows[^1].Bottom + rows[^1].Size)) (left, right) = (Math.Min(left, rule.X1 + padding), Math.Max(right, rule.X2 - padding));
+        foreach (var rule in level.Where(r => r.Y1 > rows[0].Top - rows[0].Size && r.Y1 < rows[^1].Bottom + rows[^1].Size * 2)) (left, right) = (Math.Min(left, rule.X1 + padding), Math.Max(right, rule.X2 - padding));
         double[] xs = [left - padding, .. gutters.Select(g => (g.From + g.To) / 2), right + padding];
         // Each row reaches halfway to the next one.
         var ys = new double[rows.Count + 1];
@@ -179,7 +179,7 @@ internal static class TableFinder
                 var paragraphs = Paragraphs.Build(Letters.Lines(text), x1 + padding, x2 - padding, inCell: true, alignment);
                 bool Ruled(double from, double to) => level.Any(l => l.Y1 >= from && l.Y1 <= to && l.X1 < middle && l.X2 > middle);
                 var top = r == 0 ? rows[0].Top - rows[0].Size : rows[r - 1].Baseline + 0.5;
-                var bottom = r == rows.Count - 1 ? rows[r].Bottom + rows[r].Size * 0.8 : rows[r + 1].Top + 1;
+                var bottom = r == rows.Count - 1 ? rows[r].Bottom + rows[r].Size * 2 : rows[r + 1].Top + 1;
                 cells.Add(new Cell
                 {
                     Column = c, Centered = true, Text = paragraphs, Top = Ruled(top, rows[r].Top + 1), Bottom = Ruled(rows[r].Baseline + 0.5, bottom),

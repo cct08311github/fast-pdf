@@ -91,7 +91,7 @@ internal static partial class Paragraphs
             var paragraph = new Paragraph
             {
                 Area = new PageRect(group.Min(l => l.X), first.Top, group.Max(l => l.Right) - group.Min(l => l.X), group[^1].Bottom - first.Top),
-                Runs = Letters.Runs(group, bullet ? 1 : 0, tab), Alignment = alignment, Left = Math.Max(0, edge - left), FirstLine = Math.Abs(firstLine) < 1 ? 0 : firstLine,
+                Runs = Letters.Runs(group, bullet ? 1 : 0, tab), Alignment = alignment, Left = Math.Max(0, edge - left), Right = alignment == Alignment.Right && inCell ? Math.Max(0, right - group.Max(l => l.Right)) : 0, FirstLine = Math.Abs(firstLine) < 1 ? 0 : firstLine,
                 LineHeight = height, Bullet = bullet, LineCount = group.Count, EndsFull = group[^1].Right > right - size * 1.2,
             };
             // The letters stand in the lower part of a line, so the line itself starts a little above them.
