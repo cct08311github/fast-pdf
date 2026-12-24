@@ -265,7 +265,7 @@ public sealed partial class PdfDocument
             return;
         }
         if (!overwrite) throw new IOException("檔案已經存在。");
-        var backup = Path.Combine(Path.GetDirectoryName(temp)!, $".{Guid.NewGuid():N}.bak");
+        var backup = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, $".{Guid.NewGuid():N}.bak");
         for (var attempt = 1; ; attempt++)
         {
             try
@@ -284,10 +284,15 @@ public sealed partial class PdfDocument
             }
         }
         // Someone can have saved in the moment between the last look and the change. Their file comes back then.
-        if (expected is { } before && await StampOfNewAsync(backup).ConfigureAwait(false) is { } replaced && replaced != before)
+        if (expected is { } before)
         {
-            await PutBackAsync(backup, path).ConfigureAwait(false);
-            throw new FileChangedException();
+            if (await StampOfNewAsync(backup).ConfigureAwait(false) is not { } replaced)
+                throw new IOException($"檔案已經存好，但看不出別人剛才有沒有也存過。之前的版本還留著，叫做「{Path.GetFileName(backup)}」，在同一個資料夾裡。");
+            if (replaced != before)
+            {
+                await PutBackAsync(backup, path).ConfigureAwait(false);
+                throw new FileChangedException();
+            }
         }
         for (var attempt = 1; attempt <= 3 && !TryDelete(backup); attempt++) await Task.Delay(100 * attempt).ConfigureAwait(false);
     }

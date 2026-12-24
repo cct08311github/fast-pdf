@@ -19,6 +19,9 @@ internal sealed class HiddenData
     /// <summary>Instructions of a page that are longer than this are not read, so the page becomes a picture.</summary>
     private const int LongestInstructions = 48 << 20;
 
+    /// <summary>Many pages can share one very long stream, and each look at it takes time.</summary>
+    private const int MostTooLong = 50;
+
     private static readonly HashSet<string> Everywhere = ["/Metadata", "/PieceInfo", "/AF", "/Alternates", "/OPI", "/Ref", "/LastModified"];
 
     /// <summary>All that a page needs to look the way it does.</summary>
@@ -37,6 +40,7 @@ internal sealed class HiddenData
         public HashSet<(string Kind, string Name)>? Uses { get; set; }
     }
 
+    private int _tooLong;
     private readonly Qpdf _qpdf;
     private readonly string _file;
     private readonly string _temp;
@@ -204,11 +208,14 @@ internal sealed class HiddenData
 
     private async Task ReadUsesAsync(IReadOnlyList<Drawn> some, CancellationToken ct)
     {
+        if (_tooLong > MostTooLong) return;
+        string[] keys = [.. some.SelectMany(d => d.Streams).Distinct()];
         string? json;
-        try { json = await ReadObjectsAsync([.. some.SelectMany(d => d.Streams).Distinct()], ["--json-stream-data=inline"], ct, LongestInstructions).ConfigureAwait(false); }
+        try { json = await ReadObjectsAsync(keys, ["--json-stream-data=inline"], ct, LongestInstructions).ConfigureAwait(false); }
         catch (PageToolException e) when (e.Error == PageToolError.TooMuch)
         {
-            if (some.Count == 1) return;
+            _tooLong++;
+            if (some.Count == 1 || keys.Length == 1) return;
             var half = some.Count / 2;
             await ReadUsesAsync([.. some.Take(half)], ct).ConfigureAwait(false);
             await ReadUsesAsync([.. some.Skip(half)], ct).ConfigureAwait(false);
@@ -252,7 +259,12 @@ internal sealed class HiddenData
 
     private void DropUnused(Drawn drawn)
     {
-        if (Follow(drawn.Dict["/Resources"]) is not JsonObject resources) return;
+        if (Follow(drawn.Dict["/Resources"]) is not JsonObject resources)
+        {
+            // Forms take what they need from the page, which is looked at there. PDFium gives every page resources of its own.
+            if (drawn.Uses is null || drawn.Uses.Contains(ContentStream.LayerUse) || HasInherited(drawn.Dict)) _unclear.Add(drawn.Key);
+            return;
+        }
         if (AllUses(drawn, resources) is not { } uses)
         {
             _unclear.Add(drawn.Key);
@@ -287,6 +299,17 @@ internal sealed class HiddenData
         if (!dropped) return;
         drawn.Dict["/Resources"] = kept;
         _changed.Add(drawn.Key);
+    }
+
+    private bool HasInherited(JsonObject dict)
+    {
+        var above = TextOf(dict["/Type"]) == "/Page" ? Follow(dict["/Parent"]) as JsonObject : null;
+        for (var i = 0; above is not null && i < 100; i++)
+        {
+            if (above.ContainsKey("/Resources")) return true;
+            above = Follow(above["/Parent"]) as JsonObject;
+        }
+        return above is not null;
     }
 
     private bool IsLayer(JsonNode? value) => Follow(value) is JsonObject entries && (TextOf(Follow(entries["/Type"])) is "/OCG" or "/OCMD" || entries.ContainsKey("/OCGs"));

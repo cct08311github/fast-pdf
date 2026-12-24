@@ -90,9 +90,16 @@ public sealed class Inbox
     public static IReadOnlyList<FoundFile> Look(string folder)
     {
         var options = new EnumerationOptions { IgnoreInaccessible = false, AttributesToSkip = FileAttributes.Hidden | FileAttributes.System };
-        return [.. new DirectoryInfo(folder).EnumerateFiles("*", options)
-            .Where(f => f.Extension.Equals(".pdf", StringComparison.OrdinalIgnoreCase) && !f.Name.AsSpan().ContainsAny('\t', '\n', '\r'))
-            .Select(f => new FoundFile(f.Name, f.LastWriteTimeUtc, f.Length)).OrderByDescending(f => f.Changed).Take(MaxFiles)];
+        var latest = new PriorityQueue<FoundFile, DateTime>();
+        foreach (var file in new DirectoryInfo(folder).EnumerateFiles("*", options))
+        {
+            if (!file.Extension.Equals(".pdf", StringComparison.OrdinalIgnoreCase) || file.Name.AsSpan().ContainsAny('\t', '\n', '\r')) continue;
+            var found = new FoundFile(file.Name, file.LastWriteTimeUtc, file.Length);
+            // Never keeps more than it returns, however many there are.
+            if (latest.Count < MaxFiles) latest.Enqueue(found, found.Changed);
+            else latest.EnqueueDequeue(found, found.Changed);
+        }
+        return [.. latest.UnorderedItems.Select(i => i.Element).OrderByDescending(f => f.Changed)];
     }
 
     /// <summary>Takes in what is in the folder now. Gives the files that became unread, and says whether anything changed.</summary>

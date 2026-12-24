@@ -55,6 +55,31 @@ public sealed class WordTests
         finally { await doc.CloseAsync(); }
     }
 
+    [Theory(Timeout = 60_000)]
+    [InlineData("40000000000000000")]
+    [InlineData("90000000")]
+    public async Task Text_far_beside_the_page_does_not_keep_the_export_busy_for_ever(string far)
+    {
+        static byte[] Value(string text) => System.Text.Encoding.Latin1.GetBytes(text);
+        var lines = string.Concat(Enumerable.Range(0, 24).Select(i => $"BT /F 10 Tf 1 0 0 1 {far} {700 - i * 14} Tm (Text that nobody sees, number {i}) Tj ET\n"));
+        var path = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.pdf");
+        await File.WriteAllBytesAsync(path, MadeFile.Pdf(new SortedDictionary<int, byte[]>
+        {
+            [1] = Value("<< /Type /Catalog /Pages 2 0 R >>"),
+            [2] = Value("<< /Type /Pages /Count 1 /Kids [3 0 R] >>"),
+            [3] = Value("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F 4 0 R >> >> /Contents 5 0 R >>"),
+            [4] = Value("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"),
+            [5] = MadeFile.Stream("", Value(lines + "BT /F 10 Tf 20 20 Td (Here) Tj ET")),
+        }), TestContext.Current.CancellationToken);
+        var doc = await PdfDocument.OpenAsync(path);
+        try { Assert.Contains("Here", (await Task.Run(() => Convert(doc), TestContext.Current.CancellationToken)).Text); }
+        finally
+        {
+            await doc.CloseAsync();
+            File.Delete(path);
+        }
+    }
+
     [Fact]
     public async Task Report_keeps_headings_lists_and_text()
     {

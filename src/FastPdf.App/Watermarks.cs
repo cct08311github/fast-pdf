@@ -18,7 +18,7 @@ internal sealed record WatermarkSettings(bool UseImage, string Text, string Imag
 internal static class Watermarks
 {
     private const int MaxImageSide = 1600, MaxMarks = 200;
-    private const long MaxImageFile = 100 << 20, MaxImagePixels = 200_000_000;
+    private const long MaxImageFile = 100 << 20, MaxImagePixels = 64_000_000;
 
     /// <summary>Reads the picture or finds the fonts once, and returns what places the marks on a page of any size.</summary>
     public static Func<PageSize, IReadOnlyList<WatermarkMark>> Prepare(WatermarkSettings settings, WatermarkImage? image = null)
@@ -44,7 +44,7 @@ internal static class Watermarks
         else
         {
             var ems = Math.Max(0.1, runs.Sum(r => r.Width));
-            size = Math.Clamp(width / ems, 4, page.Height * 0.5);
+            size = Math.Clamp(width / ems, 4, Math.Max(4, page.Height * 0.5));
             width = size * ems;
             height = size * inkHeight;
         }
@@ -87,8 +87,12 @@ internal static class Watermarks
     /// <summary>Reads a picture file and makes it smaller when it has far more detail than a page needs.</summary>
     public static WatermarkImage ReadImage(string path)
     {
-        if (new FileInfo(path).Length > MaxImageFile) throw new InvalidOperationException("圖片檔案太大，請改用較小的圖片。");
-        return ReadImage(File.ReadAllBytes(path));
+        // One look at the file, because someone else could change it between two.
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (file.Length > MaxImageFile) throw new InvalidOperationException("圖片檔案太大，請改用較小的圖片。");
+        var bytes = new byte[file.Length];
+        file.ReadExactly(bytes);
+        return ReadImage(bytes);
     }
 
     public static WatermarkImage ReadImage(byte[] file)
@@ -96,8 +100,10 @@ internal static class Watermarks
         const string problem = "這個檔案不是可用的圖片，請改用 PNG 或 JPG。";
         using var data = SKData.CreateCopy(file);
         using var codec = SKCodec.Create(data) ?? throw new InvalidOperationException(problem);
-        if ((long)codec.Info.Width * codec.Info.Height > MaxImagePixels) throw new InvalidOperationException("圖片尺寸太大，請改用較小的圖片。");
-        using var full = SKBitmap.Decode(codec, new SKImageInfo(codec.Info.Width, codec.Info.Height, SKColorType.Bgra8888, SKAlphaType.Premul)) ?? throw new InvalidOperationException(problem);
+        // A photo can be read at half its size and less. Other kinds only come as they are.
+        var size = codec.GetScaledDimensions(Math.Min(1f, 2f * MaxImageSide / Math.Max(codec.Info.Width, codec.Info.Height)));
+        if ((long)size.Width * size.Height > MaxImagePixels) throw new InvalidOperationException("圖片尺寸太大，請改用較小的圖片。");
+        using var full = SKBitmap.Decode(codec, new SKImageInfo(size.Width, size.Height, SKColorType.Bgra8888, SKAlphaType.Premul)) ?? throw new InvalidOperationException(problem);
         // A camera notes how it was held; the picture itself is stored lying down.
         var turned = codec.EncodedOrigin is SKEncodedOrigin.LeftTop or SKEncodedOrigin.RightTop or SKEncodedOrigin.RightBottom or SKEncodedOrigin.LeftBottom;
         var (width, height) = turned ? (full.Height, full.Width) : (full.Width, full.Height);

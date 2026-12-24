@@ -16,7 +16,7 @@ public sealed record PageSearch(IReadOnlyList<SearchHit> Hits, bool HasText)
 public sealed partial class PdfDocument
 {
     private const int MaxCharsPerPage = 2_000_000;
-    private const int MaxHitsPerPage = 1000;
+    public const int MaxHitsPerPage = 1000;
     private const long TextCacheLimit = 40_000_000;
 
     /// <summary>Text of pages that were searched before. Only used on the PDFium thread.</summary>

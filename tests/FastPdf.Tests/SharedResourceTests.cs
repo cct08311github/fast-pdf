@@ -196,10 +196,72 @@ public sealed class SharedResourceTests : IDisposable
         Assert.Equal(PhotoData.CleanJpeg(plain)!.Length, PhotoData.CleanJpeg(small)!.Length);
 
         byte[] Box(string kind, string contents) => [0, 0, 0, (byte)(8 + contents.Length), .. Encoding.Latin1.GetBytes(kind + contents)];
-        byte[] file = [.. Box("jP  ", "\r\n\u0087\n"), .. Box("uuid", "SECRET"), .. Box("xml ", "<SECRET/>"), .. Box("jp2h", "sizes"), .. Box("jp2c", Picture("\u00FFd\0\u0008\0\u0001SECR"))];
-        Assert.Equal([.. Box("jP  ", "\r\n\u0087\n"), .. Box("jp2h", "sizes"), .. Box("jp2c", Picture(""))], PhotoData.CleanJpeg2000(file)!);
-        static string Picture(string comment) => $"\u00FFO\u00FFQ\0\u0004ab{comment}\u00FF\u0090\0\u0004the rest";
+        const string end = "\u00FF\u00D9", note = "\u00FFd\0\u0008\0\u0001SECR";
+        const string sizes = "\0\0\0\u000Dihdrsizes";
+        byte[] Whole(string headers, string picture) => [.. Box("jP  ", "\r\n\u0087\n"), .. Box("jp2h", headers), .. Box("jp2c", picture)];
+        byte[] file = [.. Box("jP  ", "\r\n\u0087\n"), .. Box("uuid", "SECRET"), .. Box("xml ", "<SECRET/>"), .. Box("jp2h", sizes), .. Box("jp2c", Picture(note, Tile("") + Tile("") + end + "SECRET"))];
+        Assert.Equal(Whole(sizes, Picture("", Tile("") + Tile("") + end)), PhotoData.CleanJpeg2000(file)!);
+        // The end can be missing, and the last part can leave its length open.
+        var open = Whole(sizes, Picture("", Tile("") + Tile("", open: true) + end));
+        Assert.Equal(open, PhotoData.CleanJpeg2000(open)!);
+        var endless = Whole(sizes, Picture("", Tile("")));
+        Assert.Equal(endless, PhotoData.CleanJpeg2000(endless)!);
+        // Comments between the parts of the picture, labels, and anything unknown: the page becomes a picture instead.
+        Assert.Null(PhotoData.CleanJpeg2000(Whole(sizes, Picture("", Tile("") + Tile(note) + end))));
+        Assert.Null(PhotoData.CleanJpeg2000(Whole(sizes, Picture("", Tile("") + "SECRET"))));
+        Assert.Null(PhotoData.CleanJpeg2000(Whole(sizes + "\0\0\0\u000Elbl SECRET", Picture("", Tile("") + end))));
+        static string Picture(string comment, string tiles) => $"\u00FFO\u00FFQ\0\u0004ab{comment}{tiles}";
+        static string Tile(string header, bool open = false) => $"\u00FF\u0090\0\u000A\0\0\0\0\0{(open ? '\0' : (char)(18 + header.Length))}\0\u0001{header}\u00FF\u0093data";
         for (var length = 0; length < file.Length; length++) PhotoData.CleanJpeg2000(file[..length]);
+    }
+
+    [Fact]
+    public async Task A_page_without_resources_of_its_own_is_not_called_clean_when_it_takes_some_from_above()
+    {
+        Assert.False(await HiddenData.IsCleanAsync(_qpdf, Write("a.pdf", Objects("inherited")), At("check"), TestContext.Current.CancellationToken));
+        var plain = TwoPages("", "");
+        plain[1] = Value("<< /Type /Catalog /Pages 2 0 R >>");
+        plain[4] = Value("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 7 0 R >>");
+        plain[7] = Stream("", "0 0 10 10 re f");
+        Assert.True(await HiddenData.IsCleanAsync(_qpdf, Write("b.pdf", plain), At("check"), TestContext.Current.CancellationToken));
+        plain[7] = Stream("", "/OC /Hidden BDC 0 0 10 10 re f EMC");
+        Assert.False(await HiddenData.IsCleanAsync(_qpdf, Write("c.pdf", plain), At("check"), TestContext.Current.CancellationToken));
+        plain[7] = Stream("", "0 0 10 10 re f (no end");
+        Assert.False(await HiddenData.IsCleanAsync(_qpdf, Write("d.pdf", plain), At("check"), TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task Many_pages_with_one_very_long_stream_are_looked_at_once()
+    {
+        const int pages = 60;
+        var objects = new SortedDictionary<int, byte[]>
+        {
+            [1] = Value("<< /Type /Catalog /Pages 2 0 R >>"),
+            [2] = Value($"<< /Type /Pages /Count {pages} /Kids [{string.Join(' ', Enumerable.Range(10, pages).Select(i => $"{i} 0 R"))}] >>"),
+        };
+        using var packed = new MemoryStream();
+        using (var zip = new System.IO.Compression.ZLibStream(packed, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true))
+            for (var i = 0; i < 50; i++) zip.Write(Enumerable.Repeat((byte)' ', 1 << 20).ToArray());
+        objects[3] = Stream("/Filter /FlateDecode", packed.ToArray());
+        for (var i = 10; i < 10 + pages; i++) objects[i] = Value($"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Contents 3 0 R >>");
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        Assert.False(await HiddenData.IsCleanAsync(_qpdf, Write("a.pdf", objects), At("check"), TestContext.Current.CancellationToken));
+        // One look takes well under a second. One for every page and half of them again would not fit.
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20), $"{watch.Elapsed}");
+    }
+
+    [Fact]
+    public async Task A_long_thin_part_far_away_gives_a_picture_of_bounded_size()
+    {
+        var doc = await PdfDocument.OpenAsync(Write("a.pdf", TwoPages("", "")));
+        foreach (var area in new[] { new PageRect(0, 0, 9.685e10, 2.1), new PageRect(-1e12, 5, 3, 1e11), new PageRect(0, 0, 0, 0) })
+        {
+            var picture = await doc.ReadPictureAsync(0, area, 4, ct: TestContext.Current.CancellationToken);
+            Assert.InRange(picture.Pixels.LongLength, 4, 200_000_000);
+            Assert.Equal((long)picture.Width * picture.Height * 4, picture.Pixels.LongLength);
+        }
+        await Assert.ThrowsAsync<InvalidOperationException>(() => doc.ReadPictureAsync(0, new PageRect(0, 0, double.PositiveInfinity, 1), 4, ct: TestContext.Current.CancellationToken));
+        await doc.CloseAsync();
     }
 
     private static SortedDictionary<int, byte[]> TwoPages(string resources, string content, string more = "") => new()

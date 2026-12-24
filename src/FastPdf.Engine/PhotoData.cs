@@ -156,12 +156,17 @@ internal static class PhotoData
             if (length == 1 && head.Length >= 16) length = (long)Math.Min(BinaryPrimitives.ReadUInt64BigEndian(head[8..]), long.MaxValue / 2);
             else if (length == 0) length = data.Length - at;
             if (length < 8 || at + length > data.Length) return null;
+            var from = BinaryPrimitives.ReadUInt32BigEndian(head) == 1 ? 16 : 8;
+            if (length < from) return null;
             if (head.Slice(4, 4) is var kind && (kind.SequenceEqual("jP  "u8) || kind.SequenceEqual("ftyp"u8) || kind.SequenceEqual("jp2h"u8) || kind.SequenceEqual("jpch"u8) || kind.SequenceEqual("jplh"u8) || kind.SequenceEqual("rreq"u8)))
+            {
+                // The headers hold boxes themselves, and a label or a text among them is about the picture.
+                if (kind[0] == 'j' && kind[1] == 'p' && !HasOnlyLooks(head[from..(int)length])) return null;
                 output.Write(data, (int)at, (int)length);
+            }
             else if (kind.SequenceEqual("jp2c"u8))
             {
-                var start = BinaryPrimitives.ReadUInt32BigEndian(head) == 1 ? 16 : 8;
-                if (length < start || WithoutComments(head[start..(int)length]) is not { } picture) return null;
+                if (WithoutComments(head[from..(int)length]) is not { } picture) return null;
                 BinaryPrimitives.WriteUInt32BigEndian(box, (uint)picture.Length + 8);
                 kind.CopyTo(box[4..]);
                 output.Write(box);
@@ -171,6 +176,23 @@ internal static class PhotoData
         }
         return output.ToArray();
     }
+
+    private static bool HasOnlyLooks(ReadOnlySpan<byte> boxes)
+    {
+        while (boxes.Length > 0)
+        {
+            if (boxes.Length < 8) return false;
+            var length = BinaryPrimitives.ReadUInt32BigEndian(boxes);
+            // The last one may reach to the end.
+            if (length == 0) length = (uint)boxes.Length;
+            if (length < 8 || length > boxes.Length || !Looks.Contains(System.Text.Encoding.Latin1.GetString(boxes.Slice(4, 4)))) return false;
+            boxes = boxes[(int)length..];
+        }
+        return true;
+    }
+
+    /// <summary>Boxes that say how a picture looks: sizes, colors, and which part is clear.</summary>
+    private static readonly HashSet<string> Looks = ["ihdr", "bpcc", "colr", "pclr", "cmap", "cdef", "res ", "cgrp", "opct", "creg"];
 
     /// <summary>Takes out the comments at the start of the picture data. Null when it is not built the way it should be.</summary>
     private static byte[]? WithoutComments(ReadOnlySpan<byte> data)
@@ -184,7 +206,9 @@ internal static class PhotoData
             var marker = BinaryPrimitives.ReadUInt16BigEndian(data[at..]);
             if (marker == startOfTile)
             {
-                output.Write(data[at..]);
+                var tiles = TilesWithoutComments(data[at..], out var usable);
+                if (!usable) return null;
+                output.Write(tiles);
                 return output.ToArray();
             }
             var length = 2 + BinaryPrimitives.ReadUInt16BigEndian(data[(at + 2)..]);
@@ -193,5 +217,45 @@ internal static class PhotoData
             at += length;
         }
         return null;
+    }
+
+    /// <summary>
+    /// The parts of the picture up to its end, without anything that follows. Null when one of them has a comment,
+    /// because lengths in several places count it, or when they are not built the way they should be.
+    /// </summary>
+    private static ReadOnlySpan<byte> TilesWithoutComments(ReadOnlySpan<byte> data, out bool usable)
+    {
+        const ushort startOfTile = 0xFF90, startOfData = 0xFF93, endOfPicture = 0xFFD9, comment = 0xFF64;
+        const int shortest = 14;
+        usable = false;
+        for (var at = 0; ;)
+        {
+            var rest = data[at..];
+            if (rest.Length >= 2 && BinaryPrimitives.ReadUInt16BigEndian(rest) == endOfPicture)
+            {
+                usable = true;
+                return data[..(at + 2)];
+            }
+            if (rest.Length == 0)
+            {
+                // Some programs leave out the end.
+                usable = true;
+                return data;
+            }
+            if (rest.Length < shortest || BinaryPrimitives.ReadUInt16BigEndian(rest) != startOfTile) return default;
+            var length = BinaryPrimitives.ReadUInt32BigEndian(rest[6..]);
+            // Only the last one may leave its length open. It reaches to the end then.
+            if (length == 0) length = (uint)rest.Length;
+            if (length < shortest || length > rest.Length) return default;
+            for (var inside = 0; ;)
+            {
+                if (inside + 2 > length) return default;
+                var marker = BinaryPrimitives.ReadUInt16BigEndian(rest[inside..]);
+                if (marker == startOfData) break;
+                if (marker < 0xFF00 || marker == comment || inside + 4 > length) return default;
+                inside += 2 + BinaryPrimitives.ReadUInt16BigEndian(rest[(inside + 2)..]);
+            }
+            at += (int)length;
+        }
     }
 }

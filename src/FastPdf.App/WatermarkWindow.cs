@@ -90,12 +90,14 @@ internal sealed class WatermarkWindow : ToolWindow
         _layer.SelectionChanged += (_, _) => Refresh();
         _pages.TextChanged += (_, _) => { if (_pages.Text?.Length > 0) _some.IsChecked = true; };
         _pick.Click += async (_, _) => await PickAsync();
-        Opened += (_, _) =>
+        Opened += async (_, _) =>
         {
-            if (_imagePath.Length > 0) LoadImage(_imagePath);
             _ready = true;
             Refresh();
             _text.Focus();
+            if (_imagePath.Length == 0) return;
+            await LoadImageAsync(_imagePath);
+            Refresh();
         };
 
         Slider Add(string name, double from, double to, double value, string unit)
@@ -143,24 +145,29 @@ internal sealed class WatermarkWindow : ToolWindow
             Title = "選擇浮水印圖片", FileTypeFilter = [new FilePickerFileType("圖片") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.bmp", "*.gif", "*.webp"] }],
         });
         if (files.Count == 0 || files[0].TryGetLocalPath() is not { } path) return;
-        LoadImage(path);
+        var problem = await LoadImageAsync(path);
         Refresh();
-        if (_image is null) Tell("這個檔案不是可用的圖片，請改用 PNG 或 JPG。");
+        if (problem is not null) Tell(problem);
     }
 
-    private void LoadImage(string path)
+    /// <summary>Returns what went wrong, if anything.</summary>
+    private async Task<string?> LoadImageAsync(string path)
     {
+        _pick.IsEnabled = false;
         try
         {
-            _image = Watermarks.ReadImage(path);
+            _image = await Task.Run(() => Watermarks.ReadImage(path));
             _imagePath = path;
+            return null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
         {
             // The picture of the last time may be gone.
             _image = null;
             _imagePath = "";
+            return Problems.Explain(e);
         }
+        finally { _pick.IsEnabled = true; }
     }
 
     protected override Task RunAsync(CancellationToken ct)

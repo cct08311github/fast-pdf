@@ -257,7 +257,9 @@ internal sealed class AnnotationList : Decorator
     public async Task LoadAsync()
     {
         var load = ++_load;
-        for (var page = 0; page < _document.PageCount && (_rows.Count < MaxRows || _finished); page++)
+        _rows.Clear();
+        (_finished, _more.IsVisible) = (false, false);
+        for (var page = 0; page < _document.PageCount && _rows.Count < MaxRows; page++)
         {
             if (!await ReloadAsync(page) || load != _load) return;
         }
@@ -267,13 +269,15 @@ internal sealed class AnnotationList : Decorator
 
     public Task Reload(int page) => ReloadAsync(page);
 
-    /// <summary>False when the document is closed.</summary>
+    /// <summary>False when the document is closed, or its pages changed meanwhile.</summary>
     private async Task<bool> ReloadAsync(int page)
     {
+        var load = _load;
         IReadOnlyList<(PdfAnnotation Annotation, string Excerpt)> found;
         try { found = await _document.ListAnnotationsAsync(page); }
         catch (OperationCanceledException) { return false; }
-        catch (Exception e) when (e is InvalidOperationException or IOException) { return true; }
+        catch (Exception e) when (e is InvalidOperationException or IOException) { return load == _load; }
+        if (load != _load) return false;
         // Most often the page comes after all others.
         var at = _rows.Count > 0 && _rows[^1].Annotation.Page < page ? _rows.Count : 0;
         while (at < _rows.Count && _rows[at].Annotation.Page < page) at++;

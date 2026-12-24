@@ -14,7 +14,7 @@ public sealed record FileSearch(string Path, IReadOnlyList<SearchHit> Hits, bool
 public sealed class FolderSearch
 {
     public const int MaxHitsPerFile = 200;
-    private const int ReadAhead = 3, Deepest = 40;
+    private const int ReadAhead = 3, Deepest = 40, MostFolders = 100_000, MostFiles = 200_000;
     private const long MaxRemembered = 100_000_000;
 
     private sealed record Known(long Length, DateTime Written, string[] Pages);
@@ -29,10 +29,17 @@ public sealed class FolderSearch
     {
         var files = new List<string>();
         var folders = new Stack<(string Path, int Depth)>([(Path.GetFullPath(folder), 0)]);
+        var looked = 0;
         while (folders.TryPop(out var place))
         {
             var (next, depth) = place;
             ct.ThrowIfCancellationRequested();
+            // Links that look like folders can show the same files again and again.
+            if (++looked > MostFolders || files.Count > MostFiles)
+            {
+                problems.Add(new FileSearch(next, [], false, 0, 0, new IOException("資料夾或檔案太多，其餘的沒有搜尋。請改選比較小的資料夾。")));
+                break;
+            }
             try
             {
                 var options = new EnumerationOptions { IgnoreInaccessible = false, AttributesToSkip = 0 };

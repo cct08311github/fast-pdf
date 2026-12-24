@@ -341,7 +341,9 @@ public sealed partial class PdfDocument
     public Task<WatermarkImage> ReadPictureAsync(int pageIndex, PageRect area, double dotsPerPoint, bool withText = true, CancellationToken ct = default) =>
         PdfWorker.Shared.RunAsync(PdfPriority.Print, () => WithPage(pageIndex, page =>
         {
-            dotsPerPoint = Math.Min(dotsPerPoint, Math.Sqrt(MaxPicturePixels / Math.Max(1, area.Width * area.Height)));
+            const double mostSide = 16_000;
+            if (!double.IsFinite(area.X + area.Y + area.Width + area.Height)) throw new InvalidOperationException("The picture has no usable place.");
+            dotsPerPoint = Math.Min(dotsPerPoint, Math.Min(Math.Sqrt(MaxPicturePixels / Math.Max(1, area.Width * area.Height)), mostSide / Math.Max(1, Math.Max(area.Width, area.Height))));
             int width = Math.Max(1, (int)Math.Ceiling(area.Width * dotsPerPoint)), height = Math.Max(1, (int)Math.Ceiling(area.Height * dotsPerPoint));
             var pixels = new byte[width * height * 4];
             // The page is loaded only for this picture, so taking things away changes nothing in the document.
@@ -358,12 +360,15 @@ public sealed partial class PdfDocument
                     {
                         Native.FPDFBitmap_FillRect(bitmap, 0, 0, width, height, 0xFFFFFFFF);
                         var size = PageSizes[pageIndex];
-                        Native.FPDF_RenderPageBitmap(bitmap, page, -(int)(area.X * dotsPerPoint), -(int)(area.Y * dotsPerPoint),
+                        Native.FPDF_RenderPageBitmap(bitmap, page, Offset(area.X), Offset(area.Y),
                             (int)Math.Round(size.Width * dotsPerPoint), (int)Math.Round(size.Height * dotsPerPoint), 0, 0);
                     }
                     finally { Native.FPDFBitmap_Destroy(bitmap); }
                 }
             }
             return new WatermarkImage(pixels, width, height);
+
+            // Far away there is nothing to see, but PDFium still adds the size to it.
+            int Offset(double place) => -(int)Math.Clamp(place * dotsPerPoint, -1e8, 1e8);
         }), ct);
 }

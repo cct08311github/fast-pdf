@@ -123,7 +123,7 @@ public sealed partial class PdfDocument
     {
         if (kind is AnnotationKind.Note or AnnotationKind.Ink or AnnotationKind.Other) return [bounds];
         var rects = new List<PageRect>();
-        var count = Math.Min((long)Native.FPDFAnnot_CountAttachmentPoints(annot), 2000);
+        var count = Math.Min((long)Native.FPDFAnnot_CountAttachmentPoints(annot), MostParts);
         for (var i = 0; i < count; i++)
         {
             if (Native.FPDFAnnot_GetAttachmentPoints(annot, (nuint)i, out var q) == 0) continue;
@@ -341,13 +341,17 @@ public sealed partial class PdfDocument
 
     private static string N(double value) => value.ToString("0.###", CultureInfo.InvariantCulture);
 
+    private const int MostParts = 2000;
+
     /// <summary>Lines under or through text that does not run to the right. Null when all of it does, which PDFium can draw.</summary>
     private static string? TurnedLines(nint annot, bool under, PdfColor color)
     {
         const double up = 1;
         var lines = new System.Text.StringBuilder($"q {N(color.R / 255.0)} {N(color.G / 255.0)} {N(color.B / 255.0)} RG 1 w\n");
         var turned = false;
-        for (var i = 0; i < (long)Native.FPDFAnnot_CountAttachmentPoints(annot); i++)
+        var count = (long)Native.FPDFAnnot_CountAttachmentPoints(annot);
+        if (count > MostParts) return null;
+        for (var i = 0; i < count; i++)
         {
             if (Native.FPDFAnnot_GetAttachmentPoints(annot, (nuint)i, out var q) == 0) continue;
             turned |= q.X2 <= q.X1;

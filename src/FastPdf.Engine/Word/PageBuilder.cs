@@ -279,9 +279,13 @@ internal static class PageBuilder
         var rows = text.OrderBy(s => s.Baseline).ToList();
         (double X, double Top, double Bottom)? best = null;
         var most = 0;
-        // Wider steps when something lies far beside the page, or this would never end.
+        // Something can lie far beside the page, so the steps are counted: next to a very large number, 2 is nothing.
         var step = Math.Max(2, (right - left) / 5000);
-        for (var x = left + (right - left) * 0.2; x < right - (right - left) * 0.2; x += step)
+        var steps = (int)Math.Min(3000, (right - left) * 0.6 / step);
+        for (var i = 0; i <= steps; i++) Look(left + (right - left) * 0.2 + i * step);
+        return best;
+
+        void Look(double x)
         {
             var start = 0;
             for (var i = 0; i <= rows.Count; i++)
@@ -308,7 +312,6 @@ internal static class PageBuilder
                 best = (x, run.Where(s => s.Baseline > top).Min(s => s.Baseline) - 0.1, run[^1].Baseline + 0.1);
             }
         }
-        return best;
 
         static double Width(List<Segment> column) => column.Max(s => s.Right) - column.Min(s => s.X);
 

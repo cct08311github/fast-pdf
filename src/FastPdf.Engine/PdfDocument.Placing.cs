@@ -56,7 +56,13 @@ public sealed partial class PdfDocument
                 TakeAway(p, item.Id);
                 Generate(_version, p);
             }
-            Do(page);
+            try { Do(page); }
+            catch
+            {
+                // The page stays loaded, and the next change would write what is there already.
+                TakeAway(page, item.Id);
+                throw;
+            }
             Record(new Edit(item.Page, Do, Undo));
             ForgetText(item.Page, false);
             return true;

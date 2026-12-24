@@ -190,17 +190,24 @@ internal static unsafe partial class DroppedData
     private static string SaveContents(nint data, int index, string name, long? size)
     {
         var medium = Get(data, Contents, index, Memory | Stream);
+        string? unfinished = null;
         try
         {
             using var file = Attachments.Create(name);
+            unfinished = file.Name;
             if (medium.Kind == Stream) CopyStream(medium.Handle, file);
             else if (medium.Kind == Memory)
                 // The memory can be a little larger than the file.
                 WithMemory(medium.Handle, bytes => { file.Write(size < bytes.Length ? bytes[..(int)size] : bytes); return 0; });
             else throw new NotSupportedException();
+            unfinished = null;
             return file.Name;
         }
-        finally { ReleaseStgMedium(&medium); }
+        finally
+        {
+            ReleaseStgMedium(&medium);
+            if (unfinished is not null) File.Delete(unfinished);
+        }
     }
 
     private static void CopyStream(nint stream, FileStream file)
