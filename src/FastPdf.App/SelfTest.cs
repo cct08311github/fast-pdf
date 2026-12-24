@@ -511,8 +511,22 @@ internal static class SelfTest
         await Until(() => watcher.Inbox.Unread == 2, "A file that was opened is still unread.");
         await Picture(list, folder, "inbox");
         await Picture(window, folder, "inbox-main");
+
+        // Someone puts a newer version there while the old one is open.
+        var old = window.CurrentDocument!;
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(1));
+        await window.OpenNewestAsync(path);
+        await Until(() => window.CurrentDocument is { } now && now != old, "The new version was not opened.");
+        Expect(window.CurrentTab!.Path == path && await window.CurrentDocument!.HasChangedOnDiskAsync() == false, "The tab shows another file.");
+
+        // Closing waits for a save that is under way.
+        var tab = window.CurrentTab!;
+        await tab.Document!.AddNoteAsync(0, (300, 250), "儲存途中關閉", AppState.Palette[1].Color, "selftest");
+        var save = window.SaveAsync(tab);
+        Expect(tab is { IsSaving: true, IsModified: true }, "Nothing tells that the file is being saved.");
+        await window.CloseTabAsync(tab);
+        Expect(save.IsCompletedSuccessfully && await save && !window.IsOpen(path), "The tab was closed before its file was saved.");
         list.Close();
-        await window.CloseTabAsync(window.CurrentTab!);
     }
 
     private static async Task TryRedaction(MainWindow window, string folder, string file)
