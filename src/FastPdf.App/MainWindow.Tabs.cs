@@ -205,7 +205,12 @@ internal sealed partial class MainWindow
         finally
         {
             tab.IsLoading = false;
-            if (_current == tab) Show(tab);
+            if (_current == tab)
+            {
+                Show(tab);
+                if (tab is { View: not null, WhenOpen: { } next }) next();
+            }
+            tab.WhenOpen = null;
         }
     }
 
@@ -230,6 +235,7 @@ internal sealed partial class MainWindow
     {
         document.TintFields = document.CanFillForm;
         var view = new PdfView(document, early, tab.Start);
+        view.Marks = tab.Marks;
         tab.SetDocument(document, view);
         view.ViewChanged += () =>
         {
@@ -301,6 +307,7 @@ internal sealed partial class MainWindow
         {
             tab.Panel = new SidePanel(document, view);
             tab.Panel.AnnotationPicked += a => { view.BringIntoView(a.Page, a.Bounds); EditAnnotation(tab, a); };
+            tab.Panel.Search.FolderWanted += () => _ = RunSafely(SearchFolderAsync);
             tab.Panel.Search.Closed += () => { tab.Panel.Search.Clear(); view.Focus(); };
             section ??= PanelSection.Pages;
         }

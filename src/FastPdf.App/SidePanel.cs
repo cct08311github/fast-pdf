@@ -302,10 +302,15 @@ internal sealed class SearchPanel : DockPanel
     private CancellationTokenSource? _running;
     private string _query = "";
     private int _current = -1;
+    private SearchHit? _wanted;
 
     /// <summary>The user pressed Escape in the search box.</summary>
     public event Action? Closed;
 
+    /// <summary>The user wants to search a whole folder.</summary>
+    public event Action? FolderWanted;
+
+    public string Query => _box.Text ?? "";
     public int HitCount => _hits.Count;
     public bool IsRunning => _running is not null;
     public string Status => _status.Text ?? "";
@@ -317,7 +322,7 @@ internal sealed class SearchPanel : DockPanel
         _list = SidePanel.Rows<SearchHit>(_hits, RowOf);
         _list.SelectionChanged += (_, _) => { if (_list.SelectedIndex >= 0 && _list.SelectedIndex != _current) Go(_list.SelectedIndex); };
         _box.TextChanged += (_, _) => { _wait.Stop(); _wait.Start(); };
-        _wait.Tick += (_, _) => { _wait.Stop(); Start(_box.Text ?? ""); };
+        _wait.Tick += (_, _) => { _wait.Stop(); if (Query != _query) Start(Query); };
         _box.KeyDown += (_, e) =>
         {
             if (e.Key == Key.Escape) Closed?.Invoke();
@@ -340,7 +345,9 @@ internal sealed class SearchPanel : DockPanel
         }
         SetDock(buttons, Dock.Right);
         row.Children.AddRange([buttons, _status]);
-        top.Children.AddRange([_box, row]);
+        var folder = new Button { Classes = { "quiet" }, Content = "搜尋整個資料夾…", Padding = new Thickness(10, 4), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Center };
+        folder.Click += (_, _) => FolderWanted?.Invoke();
+        top.Children.AddRange([_box, row, folder]);
         SetDock(top, Dock.Top);
         Children.AddRange([top, _list]);
     }
@@ -354,8 +361,18 @@ internal sealed class SearchPanel : DockPanel
         Start("");
     }
 
-    public void Start(string query)
+    /// <summary>Searches, and goes to a place that is already known instead of the first one.</summary>
+    public void Find(string query, SearchHit place)
     {
+        _box.Text = query;
+        _wait.Stop();
+        _view.GoToPage(place.Page);
+        Start(query, place);
+    }
+
+    public void Start(string query, SearchHit? place = null)
+    {
+        _wanted = place;
         _running?.Cancel();
         _running = null;
         _query = query;
@@ -400,7 +417,7 @@ internal sealed class SearchPanel : DockPanel
 
     private async Task Run(string query, CancellationTokenSource stop)
     {
-        var (start, count, hasText) = (_view.CurrentPage, _document.PageCount, false);
+        var (start, count, hasText) = (_wanted?.Page ?? _view.CurrentPage, _document.PageCount, false);
         try
         {
             for (var i = 0; i < count && _hits.Count < MaxHits; i++)
@@ -413,7 +430,7 @@ internal sealed class SearchPanel : DockPanel
                 {
                     _byPage[page] = [.. found.Hits];
                     foreach (var hit in found.Hits) _hits.Add(hit);
-                    if (_current < 0) Go(0);
+                    if (_current < 0) Go(Math.Max(0, found.Hits.ToList().FindIndex(h => _wanted is { } w && w.Page == h.Page && w.Rects.SequenceEqual(h.Rects))));
                     else _view.SetHits(_byPage, _hits[_current]);
                 }
                 if (i % 10 == 9) ShowStatus($"搜尋中 {i + 1} / {count} 頁");
@@ -457,7 +474,8 @@ internal sealed class SearchPanel : DockPanel
         ShowStatus(_running is null ? null : "搜尋中…");
     }
 
-    private static Control RowOf(SearchHit hit)
+    /// <summary>A place that was found, with what was searched in yellow.</summary>
+    public static TextBlock Shown(SearchHit hit)
     {
         var text = new TextBlock { TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis };
         text.Inlines =
@@ -466,10 +484,12 @@ internal sealed class SearchPanel : DockPanel
             new Run(SafeText.Clean(hit.Snippet.Substring(hit.MatchStart, hit.MatchLength))) { FontWeight = FontWeight.Bold, Background = Look.Marker },
             new Run(SafeText.Clean(hit.Snippet[(hit.MatchStart + hit.MatchLength)..])),
         ];
-        return new StackPanel
-        {
-            Margin = new Thickness(-6, -2, -6, -2),
-            Children = { new TextBlock { Text = $"第 {hit.Page + 1} 頁", Foreground = Look.QuietInk, FontSize = 12 }, text },
-        };
+        return text;
     }
+
+    private static Control RowOf(SearchHit hit) => new StackPanel
+    {
+        Margin = new Thickness(-6, -2, -6, -2),
+        Children = { new TextBlock { Text = $"第 {hit.Page + 1} 頁", Foreground = Look.QuietInk, FontSize = 12 }, Shown(hit) },
+    };
 }

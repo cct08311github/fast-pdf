@@ -53,6 +53,7 @@ internal static class SelfTest
                 await TryFeatures(window, folder, features);
                 lines.Add("features work");
                 await TryEditing(window, folder, Path.GetDirectoryName(features)!);
+                await TryRedaction(window, folder, features);
                 lines.Add("editing works");
             }
 
@@ -267,6 +268,50 @@ internal static class SelfTest
         var again = await PdfDocument.OpenAsync(tab.Path);
         Expect((await again.GetFieldsAsync(1)).First(f => f.Name == "name").Value == "王小明 Ming", "The saved form is not filled in.");
         await again.CloseAsync();
+    }
+
+    /// <summary>Marks parts, makes the new file without them, and looks for the rest of the text in the whole folder.</summary>
+    private static async Task TryRedaction(MainWindow window, string folder, string file)
+    {
+        const string secret = "外匯風險管理";
+        var place = Directory.CreateDirectory(Path.Combine(folder, "redaction")).FullName;
+        var path = Path.Combine(place, "secret.pdf");
+        File.Copy(file, path, overwrite: true);
+        window.Open(path);
+        await WaitFirstPage(window, path, []);
+        var (tab, document) = (window.CurrentTab!, window.CurrentDocument!);
+        await window.StartRedactingAsync();
+        var hit = (await document.SearchPageAsync(0, secret)).Hits.Single();
+        var spot = hit.Rects[0];
+        await window.MarkAtAsync(tab, 0, new Point(spot.X + spot.Width / 2, spot.Y + spot.Height / 2));
+        Expect(tab.Marks.Count == 1, "The line was not marked.");
+        await Picture(window, folder, "redaction-marks");
+
+        var data = new PersonalDataWindow(document, tab.Marks);
+        data.Show(window);
+        await Picture(data, folder, "redaction-personal-data");
+        Expect(data.Entries.All(e => !e.IsTicked), "Something was ticked without the user.");
+        data.Close();
+        var make = new CleanFileWindow(document, tab.Marks);
+        make.Show(window);
+        await Picture(make, folder, "redaction-new-file");
+        make.Close();
+
+        var clean = Path.Combine(place, "clean.pdf");
+        var result = await document.SaveRedactedAsync(clean, [.. tab.Marks], false, MainWindow.Jpeg);
+        Expect(result.Pages is [0] && CleanFileWindow.Describe(clean, result, false).Length > 0, "The wrong pages were redacted.");
+        window.SetEditTool(EditTool.None);
+        window.Open(clean);
+        await WaitFirstPage(window, clean, []);
+        Expect((await window.CurrentDocument!.SearchPageAsync(0, secret)).Hits.Count == 0, "The marked text is still in the new file.");
+        await Picture(window, folder, "redaction-result");
+
+        var search = new FolderSearchWindow(place, secret);
+        search.Show(window);
+        await search.SearchAsync();
+        Expect(search.Rows.Count(r => r.Hit is not null) >= 1 && search.Rows.All(r => r.Hit is null || r.File?.Path != clean || r.Hit.Page != 0), $"The folder search is not as expected: {search.Status}");
+        await Picture(search, folder, "folder-search");
+        search.Close();
     }
 
     /// <summary>Leaves the preview switched on, for the test of the preview that follows on the build machine.</summary>

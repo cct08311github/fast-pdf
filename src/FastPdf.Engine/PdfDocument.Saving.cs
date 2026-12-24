@@ -238,10 +238,11 @@ public sealed partial class PdfDocument
 
     private void WriteTo(string path) => WriteTo(_doc, path);
 
-    private static void WriteTo(nint doc, string path)
+    /// <param name="smallerFonts">Not for pages copied from another file: PDFium takes their fonts for new ones and damages some.</param>
+    private static void WriteTo(nint doc, string path, bool smallerFonts = true)
     {
         using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 20);
-        if (!WriteTo(doc, stream, out var error)) throw new IOException("PDF 寫入失敗。", error);
+        if (!WriteTo(doc, stream, out var error, smallerFonts)) throw new IOException("PDF 寫入失敗。", error);
         stream.Flush(flushToDisk: true);
     }
 
@@ -263,14 +264,14 @@ public sealed partial class PdfDocument
         return true;
     }
 
-    private static unsafe bool WriteTo(nint doc, Stream stream, out Exception? error)
+    private static unsafe bool WriteTo(nint doc, Stream stream, out Exception? error, bool smallerFonts = true)
     {
         var writer = new WriterState(stream);
         var handle = GCHandle.Alloc(writer);
         try
         {
             var write = new FileWriteStruct { Version = 1, WriteBlock = &WriteBlock, User = GCHandle.ToIntPtr(handle) };
-            var flags = Native.SaveNoIncremental | (EveryPageExists(doc) ? Native.SaveSubsetNewFonts : 0u);
+            var flags = Native.SaveNoIncremental | (smallerFonts && EveryPageExists(doc) ? Native.SaveSubsetNewFonts : 0u);
             var ok = Native.FPDF_SaveAsCopy(doc, &write, flags) != 0;
             error = writer.Error;
             return ok && error is null;

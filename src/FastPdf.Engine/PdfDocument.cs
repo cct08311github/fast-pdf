@@ -95,7 +95,7 @@ public sealed partial class PdfDocument
     /// <summary>Opens a document that is not a file. The document closes the source, also when opening fails.</summary>
     public static Task<PdfDocument> OpenAsync(IByteSource source) => OpenAsync(source, "", null);
 
-    private static async Task<PdfDocument> OpenAsync(IByteSource source, string path, string? password)
+    internal static async Task<PdfDocument> OpenAsync(IByteSource source, string path, string? password)
     {
         if (OperatingSystem.IsWindows() && source.Length > uint.MaxValue)
         {
