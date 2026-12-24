@@ -221,4 +221,5 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial int FPDFBitmap_GetHeight(nint bitmap);
     [LibraryImport(Lib)] public static partial int FPDFBitmap_GetStride(nint bitmap);
     [LibraryImport(Lib)] public static partial int FPDFBitmap_GetFormat(nint bitmap);
+    [LibraryImport(Lib)] public static partial int FPDFTextObj_GetTextRenderMode(nint text);
 }

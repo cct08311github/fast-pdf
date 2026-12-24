@@ -1,0 +1,206 @@
+namespace FastPdf.Engine.Word;
+
+/// <summary>Finds tables: from their lines, or from text that stands in columns.</summary>
+internal static class TableFinder
+{
+    private const double Near = 2.5;
+
+    /// <summary>Places along one direction, in order. Values closer than <see cref="Near"/> are one place.</summary>
+    private static List<double> Places(IEnumerable<double> values)
+    {
+        var places = new List<double>();
+        foreach (var value in values.Order())
+            if (places.Count == 0 || value - places[^1] > Near) places.Add(value);
+        return places;
+    }
+
+    /// <summary>A table made of lines. Null when the lines do not make one.</summary>
+    public static Table? FromRules(List<Rule> rules, List<Segment> segments, IReadOnlyList<(PageRect Area, PdfColor Color)> fills)
+    {
+        var level = rules.Where(r => r.IsLevel).ToList();
+        var upright = rules.Where(r => !r.IsLevel).ToList();
+        if (level.Count < 2 || upright.Count < 1) return null;
+        var ys = Places(level.Select(r => r.Y1));
+        var xs = Places(upright.Select(r => r.X1).Append(level.Min(r => r.X1)).Append(level.Max(r => r.X2)));
+        int rows = ys.Count - 1, columns = xs.Count - 1;
+        const int most = 400;
+        if (rows < 1 || columns < 1 || rows * columns < 2 || rows > most || columns > 63) return null;
+
+        // Whether there is a line on the left of a cell, or above it.
+        var beside = new bool[rows, columns + 1];
+        var above = new bool[rows + 1, columns];
+        foreach (var line in upright)
+            for (var c = 0; c <= columns; c++)
+                if (Math.Abs(line.X1 - xs[c]) <= Near)
+                    for (var r = 0; r < rows; r++)
+                        if (line.Y1 <= (ys[r] + ys[r + 1]) / 2 && line.Y2 >= (ys[r] + ys[r + 1]) / 2) beside[r, c] = true;
+        foreach (var line in level)
+            for (var r = 0; r <= rows; r++)
+                if (Math.Abs(line.Y1 - ys[r]) <= Near)
+                    for (var c = 0; c < columns; c++)
+                        if (line.X1 <= (xs[c] + xs[c + 1]) / 2 && line.X2 >= (xs[c] + xs[c + 1]) / 2) above[r, c] = true;
+
+        var inside = segments.Where(s => s.Middle > xs[0] && s.Middle < xs[^1] && s.Baseline > ys[0] && s.Top < ys[^1]).ToList();
+        if (inside.Count == 0) return null;
+        // Text that crosses a line means that this is a drawing and not a table.
+        var used = new bool[rows, columns];
+        var table = new List<(double, List<Cell>)>();
+        for (var r = 0; r < rows; r++) table.Add((ys[r + 1] - ys[r], []));
+        for (var r = 0; r < rows; r++)
+            for (var c = 0; c < columns; c++)
+            {
+                if (used[r, c]) continue;
+                int right = c + 1, bottom = r + 1;
+                while (right < columns && !beside[r, right] && !used[r, right]) right++;
+                while (bottom < rows && Enumerable.Range(c, right - c).All(i => !above[bottom, i] && !used[bottom, i])
+                    && Enumerable.Range(c + 1, right - c - 1).All(i => !beside[bottom, i])) bottom++;
+                double x1 = xs[c], x2 = xs[right], y1 = ys[r], y2 = ys[bottom];
+                var text = inside.Where(s => s.Middle > x1 && s.Middle <= x2 && s.Baseline - s.Size * 0.35 > y1 && s.Baseline - s.Size * 0.35 <= y2).ToList();
+                var paragraphs = Paragraphs.Build(Letters.Lines(text), x1, x2, inCell: true);
+                var (centered, before) = (false, 0d);
+                if (text.Count > 0)
+                {
+                    double over = text.Min(s => s.Top) - y1, under = y2 - text.Max(s => s.Bottom);
+                    centered = Math.Abs(over - under) < Math.Max(3, (y2 - y1) * 0.12);
+                    before = Math.Max(0, over);
+                }
+                if (paragraphs.Count > 0) paragraphs[0].Before = centered ? 0 : before;
+                var fill = fills.Where(f => f.Area.X <= x1 + 4 && f.Area.X + f.Area.Width >= x2 - 4 && f.Area.Y <= y1 + 4 && f.Area.Y + f.Area.Height >= y2 - 4).Select(f => (PdfColor?)f.Color).LastOrDefault();
+                for (var row = r; row < bottom; row++)
+                {
+                    for (var i = c; i < right; i++) used[row, i] = true;
+                    table[row].Item2.Add(new Cell
+                    {
+                        Column = c, Span = right - c, Fill = fill, Centered = centered, StartsMerge = row == r && bottom > r + 1, ContinuesAbove = row > r,
+                        Text = row == r ? paragraphs : [], Top = row == r && above[r, c], Bottom = row == bottom - 1 && above[bottom, c], LeftEdge = beside[r, c], RightEdge = beside[r, right],
+                    });
+                }
+            }
+        foreach (var (_, cells) in table) cells.Sort((a, b) => a.Column.CompareTo(b.Column));
+        segments.RemoveAll(inside.Contains);
+        return new Table
+        {
+            Area = new PageRect(xs[0], ys[0], xs[^1] - xs[0], ys[^1] - ys[0]), Left = xs[0], Rows = table,
+            Widths = [.. Enumerable.Range(0, columns).Select(i => xs[i + 1] - xs[i])],
+        };
+    }
+
+    /// <summary>Tables without lines: neighbouring lines of text with the same columns, such as a list of amounts.</summary>
+    public static List<Table> FromText(List<Segment> segments, IReadOnlyList<Rule> rules, IReadOnlyList<(PageRect Area, PdfColor Color)> fills)
+    {
+        var lines = Letters.Lines(segments);
+        var tables = new List<Table>();
+        for (var start = 0; start < lines.Count; start++)
+        {
+            if (!Wide(lines[start])) continue;
+            var end = start + 1;
+            var many = 1;
+            var gutters = Gaps(lines[start]);
+            for (var next = start + 1; next < lines.Count; next++)
+            {
+                if (lines[next].Baseline - lines[next - 1].Baseline > Math.Max(lines[next].Size, lines[next - 1].Size) * 3.2) break;
+                var narrower = Narrow(gutters, lines[next]);
+                if (narrower.Count == 0 || !Wide(lines[next]) && next - end >= 2) break;
+                gutters = narrower;
+                if (!Wide(lines[next])) continue;
+                end = next + 1;
+                many++;
+            }
+            if (many < 3) continue;
+            // A heading or total line between the rows can be part of the table, but the lines after the last full row are not.
+            var rows = lines.GetRange(start, end - start);
+            gutters = rows.Aggregate(Gaps(rows[0]), Narrow);
+            if (gutters.Count == 0 || !Tabular(rows)) continue;
+            tables.Add(Make(rows, gutters, rules, fills));
+            var taken = rows.SelectMany(r => r.Parts).ToHashSet();
+            segments.RemoveAll(taken.Contains);
+            start = end - 1;
+        }
+        return tables;
+
+        static bool Wide(TextLine line) => line.Parts.Count > 1 && !IsMarker(line);
+        // A number and a tab at the start of a paragraph.
+        static bool IsMarker(TextLine line) => line.Parts.Count == 2 && Paragraphs.IsMarker(line.Parts[0].Text);
+    }
+
+    private static List<(double From, double To)> Gaps(TextLine line) =>
+        [.. line.Parts.Zip(line.Parts.Skip(1), (a, b) => (a.Right, b.X))];
+
+    /// <summary>The gaps that stay empty with one more line.</summary>
+    private static List<(double From, double To)> Narrow(List<(double From, double To)> gaps, TextLine line)
+    {
+        const double least = 5;
+        var result = new List<(double, double)>();
+        foreach (var (from, to) in gaps)
+        {
+            var pieces = new List<(double From, double To)> { (from, to) };
+            foreach (var part in line.Parts)
+                pieces = [.. pieces.SelectMany(p => new[] { (p.From, Math.Min(p.To, part.X)), (Math.Max(p.From, part.Right), p.To) }).Where(p => p.Item2 - p.Item1 >= least)];
+            result.AddRange(pieces.Distinct());
+        }
+        // Gaps at the side of all text are no gaps between columns.
+        return result;
+    }
+
+    /// <summary>Two columns of running text also have a gap, but their lines are long and full.</summary>
+    private static bool Tabular(List<TextLine> rows)
+    {
+        var cells = rows.SelectMany(r => r.Parts).ToList();
+        var digits = cells.Count(c => c.Text.Count(char.IsDigit) * 2 >= c.Text.Length);
+        var wide = rows.Max(r => r.Right) - rows.Min(r => r.X);
+        var most = rows.Max(r => r.Parts.Count);
+        return most > 2 || digits >= cells.Count / 4 || cells.Average(c => c.Width) < wide * 0.3;
+    }
+
+    private static Table Make(List<TextLine> rows, List<(double From, double To)> gutters, IReadOnlyList<Rule> rules, IReadOnlyList<(PageRect Area, PdfColor Color)> fills)
+    {
+        double left = rows.Min(r => r.X), right = rows.Max(r => r.Right);
+        gutters = [.. gutters.OrderBy(g => g.From)];
+        var padding = Math.Min(4, gutters.Min(g => g.To - g.From) / 2.5);
+        var level = rules.Where(r => r.IsLevel && r.X2 - r.X1 > 10 && r.X2 > left && r.X1 < right).ToList();
+        foreach (var rule in level.Where(r => r.Y1 > rows[0].Top - rows[0].Size && r.Y1 < rows[^1].Bottom + rows[^1].Size)) (left, right) = (Math.Min(left, rule.X1 + padding), Math.Max(right, rule.X2 - padding));
+        double[] xs = [left - padding, .. gutters.Select(g => (g.From + g.To) / 2), right + padding];
+        // Each row reaches halfway to the next one.
+        var ys = new double[rows.Count + 1];
+        ys[0] = rows[0].Top - 2;
+        for (var i = 1; i < rows.Count; i++) ys[i] = (rows[i - 1].Bottom + rows[i].Top) / 2;
+        ys[^1] = rows[^1].Bottom + 2;
+        var result = new List<(double, List<Cell>)>();
+        for (var r = 0; r < rows.Count; r++)
+        {
+            var cells = new List<Cell>();
+            for (var c = 0; c < xs.Length - 1; c++)
+            {
+                var text = rows[r].Parts.Where(p => p.Middle > xs[c] && p.Middle <= xs[c + 1]).ToList();
+                double x1 = xs[c], x2 = xs[c + 1], middle = (x1 + x2) / 2;
+                // How the text stands is decided by the whole column.
+                var column = rows.SelectMany(l => l.Parts).Where(p => p.Middle > x1 && p.Middle <= x2).ToList();
+                var alignment = Edge(column, r);
+                var paragraphs = Paragraphs.Build(Letters.Lines(text), x1 + padding, x2 - padding, inCell: true, alignment);
+                bool Ruled(double from, double to) => level.Any(l => l.Y1 >= from && l.Y1 <= to && l.X1 < middle && l.X2 > middle);
+                var top = r == 0 ? rows[0].Top - rows[0].Size : rows[r - 1].Baseline + 0.5;
+                var bottom = r == rows.Count - 1 ? rows[r].Bottom + rows[r].Size * 0.8 : rows[r + 1].Top + 1;
+                cells.Add(new Cell
+                {
+                    Column = c, Centered = true, Text = paragraphs, Top = Ruled(top, rows[r].Top + 1), Bottom = Ruled(rows[r].Baseline + 0.5, bottom),
+                    Fill = fills.Where(f => f.Area.X <= middle && f.Area.X + f.Area.Width >= middle && f.Area.Y <= rows[r].Baseline - rows[r].Size * 0.3 && f.Area.Y + f.Area.Height >= rows[r].Baseline - rows[r].Size * 0.3)
+                        .Select(f => (PdfColor?)f.Color).LastOrDefault(),
+                });
+            }
+            result.Add((ys[r + 1] - ys[r], cells));
+        }
+        return new Table
+        {
+            Area = new PageRect(xs[0], ys[0], xs[^1] - xs[0], ys[^1] - ys[0]), Left = xs[0], Rows = result, Padding = padding,
+            Widths = [.. xs.Zip(xs.Skip(1), (a, b) => b - a)],
+        };
+
+        static Alignment Edge(List<Segment> column, int row)
+        {
+            if (column.Count < 2) return Alignment.Left;
+            double Spread(Func<Segment, double> place) => column.Select(place).Order().ToArray() is var v ? v[v.Length * 4 / 5] - v[v.Length / 5] : 0;
+            double l = Spread(s => s.X), r = Spread(s => s.Right), m = Spread(s => s.Middle);
+            return l <= Math.Min(r, m) + 1 ? Alignment.Left : r <= m + 1 ? Alignment.Right : Alignment.Center;
+        }
+    }
+}

@@ -3,7 +3,10 @@ using System.Runtime.InteropServices;
 namespace FastPdf.Engine;
 
 /// <summary>How letters look. Size is in points as displayed.</summary>
-public sealed record TextLook(string Font, double Size, bool Bold, bool Italic, PdfColor Color);
+public sealed record TextLook(string Font, double Size, bool Bold, bool Italic, PdfColor Color, FontKind Kind = FontKind.Plain);
+
+/// <summary>What to use when a computer does not have the font.</summary>
+public enum FontKind { Plain, Serif, Fixed }
 
 /// <summary>One character of a page, in displayed points. Baseline is how far down the page it stands.</summary>
 public readonly record struct Glyph(string Text, double X, double Right, double Baseline, TextLook Look)
@@ -22,7 +25,7 @@ public sealed record LayoutImage(PageRect Bounds, int Index);
 
 /// <summary>Everything on a page that matters for turning it into another kind of document.</summary>
 public sealed record PageLayout(PageSize Size, IReadOnlyList<Glyph> Glyphs, IReadOnlyList<Rule> Rules, IReadOnlyList<(PageRect Area, PdfColor Color)> Fills,
-    IReadOnlyList<LayoutImage> Images, IReadOnlyList<PageRect> Drawings);
+    IReadOnlyList<LayoutImage> Images, IReadOnlyList<PageRect> Drawings, int Unreadable);
 
 public sealed partial class PdfDocument
 {
@@ -37,14 +40,14 @@ public sealed partial class PdfDocument
     {
         var toDisplay = Invert(DisplayMatrix(page, pageIndex));
         var (rules, fills, images, drawings) = (new List<Rule>(), new List<(PageRect, PdfColor)>(), new List<LayoutImage>(), new List<PageRect>());
-        var glyphs = ReadGlyphs(text, toDisplay, drawings);
+        var (glyphs, unreadable) = ReadGlyphs(text, toDisplay, drawings);
         var index = -1;
         foreach (var obj in ObjectsOf(page))
         {
             index++;
             Visit(obj, toDisplay, 0, index);
         }
-        return new PageLayout(PageSizes[pageIndex], glyphs, rules, fills, images, drawings);
+        return new PageLayout(PageSizes[pageIndex], glyphs, rules, fills, images, drawings, unreadable);
 
         void Visit(nint obj, Affine outer, int depth, int top)
         {
@@ -68,7 +71,7 @@ public sealed partial class PdfDocument
     private static PageRect? BoundsOf(nint obj, Affine outer)
     {
         if (Native.FPDFPageObj_GetBounds(obj, out var left, out var bottom, out var right, out var top) == 0) return null;
-        return Around([outer.Apply(left, bottom), outer.Apply(left, top), outer.Apply(right, bottom), outer.Apply(right, top)]);
+        return Around([outer.Map(left, bottom), outer.Map(left, top), outer.Map(right, bottom), outer.Map(right, top)]);
     }
 
     private static PageRect Around(IReadOnlyList<(double X, double Y)> points)
@@ -77,25 +80,34 @@ public sealed partial class PdfDocument
         return new PageRect(left, top, points.Max(p => p.X) - left, points.Max(p => p.Y) - top);
     }
 
-    private static List<Glyph> ReadGlyphs(nint text, Affine toDisplay, List<PageRect> drawings)
+    private static (List<Glyph> Glyphs, int Unreadable) ReadGlyphs(nint text, Affine toDisplay, List<PageRect> drawings)
     {
         var glyphs = new List<Glyph>();
-        var looks = new Dictionary<(nint, double, uint), TextLook>();
+        var unreadable = 0;
+        // PDFium knows better than a fixed distance where words end.
+        var space = false;
+        var looks = new Dictionary<(nint, double, uint, bool), TextLook>();
         var known = new HashSet<TextLook>();
         var count = CountChars(text);
         for (var i = 0; i < count; i++)
         {
-            if (Native.FPDFText_IsGenerated(text, i) == 1) continue;
             var unicode = Native.FPDFText_GetUnicode(text, i);
+            if (Native.FPDFText_IsGenerated(text, i) == 1)
+            {
+                space |= unicode == ' ';
+                continue;
+            }
             if (unicode is 0 or 2 or 0xFFFE or 0xFFFF or 0xFEFF) continue;
+            // Some files do not say which letters their fonts show.
+            if (unicode is < 32 and not (9 or 10 or 13) or >= 0xE100 and < 0xF000) unreadable++;
             var obj = Native.FPDFText_GetTextObject(text, i);
             if (obj == 0 || Native.FPDFText_GetMatrix(text, i, out var m) == 0) continue;
             if (Native.FPDFText_GetCharOrigin(text, i, out var x, out var y) == 0 || Native.FPDFText_GetLooseCharBox(text, i, out var box) == 0) continue;
             var matrix = new Affine(m.A, m.B, m.C, m.D, 0, 0).Then(toDisplay with { E = 0, F = 0 });
             var size = Native.FPDFText_GetFontSize(text, i) * Math.Sqrt(matrix.C * matrix.C + matrix.D * matrix.D);
             if (size < 0.5) continue;
-            var start = toDisplay.Apply(x, y);
-            var area = Around([toDisplay.Apply(box.Left, box.Bottom), toDisplay.Apply(box.Right, box.Top)]);
+            var start = toDisplay.Map(x, y);
+            var area = Around([toDisplay.Map(box.Left, box.Bottom), toDisplay.Map(box.Right, box.Top)]);
             // Only level writing becomes text. Anything else stays a picture.
             if (Math.Abs(matrix.B) > 0.05 * Math.Abs(matrix.A) || matrix.A <= 0)
             {
@@ -104,21 +116,30 @@ public sealed partial class PdfDocument
             }
             Native.FPDFPageObj_GetFillColor(obj, out var r, out var g, out var b, out _);
             var font = Native.FPDFTextObj_GetFont(obj);
+            // Letters with an outline in their own colour are how some programs make bold.
+            var mode = Native.FPDFTextObj_GetTextRenderMode(obj);
+            const int filledAndOutlined = 2;
+            var thick = mode == filledAndOutlined;
             size = Math.Round(size * 2) / 2;
-            if (!looks.TryGetValue((font, size, r << 16 | g << 8 | b), out var look))
+            if (!looks.TryGetValue((font, size, r << 16 | g << 8 | b, thick), out var look))
             {
                 var name = FontNameOf(font);
                 Native.FPDFFont_GetItalicAngle(font, out var angle);
-                look = new TextLook(name, size, Native.FPDFFont_GetWeight(font) >= 600 || name.Contains("Bold", StringComparison.OrdinalIgnoreCase),
+                look = new TextLook(name, size, thick || Native.FPDFFont_GetWeight(font) >= 600 || name.Contains("Bold", StringComparison.OrdinalIgnoreCase),
                     angle != 0 || name.Contains("Italic", StringComparison.OrdinalIgnoreCase) || name.Contains("Oblique", StringComparison.OrdinalIgnoreCase),
-                    new PdfColor((byte)r, (byte)g, (byte)b));
+                    new PdfColor((byte)r, (byte)g, (byte)b), Native.FPDFFont_GetFlags(font) is var flags && (flags & 1) != 0 ? FontKind.Fixed : (flags & 2) != 0 ? FontKind.Serif : FontKind.Plain);
                 look = known.TryGetValue(look, out var same) ? same : look;
                 known.Add(look);
-                looks[(font, size, r << 16 | g << 8 | b)] = look;
+                looks[(font, size, r << 16 | g << 8 | b, thick)] = look;
             }
-            glyphs.Add(new Glyph(Readable(unicode), start.X, Math.Max(start.X, area.X + area.Width), start.Y, look));
+            var glyph = new Glyph(Readable(unicode), start.X, Math.Max(start.X, area.X + area.Width), start.Y, look);
+            if (space && glyphs.Count > 0 && glyphs[^1] is var last && Math.Abs(last.Baseline - glyph.Baseline) < size * 0.3 && glyph.X >= last.Right - size * 0.1
+                && glyph.X - last.Right > size * ((Word.Letters.IsAsian(last.Text), Word.Letters.IsAsian(glyph.Text)) switch { (true, true) => 0.9, (false, false) => 0.05, _ => 0.35 }))
+                glyphs.Add(new Glyph(" ", last.Right, glyph.X, glyph.Baseline, last.Look));
+            space = false;
+            glyphs.Add(glyph);
         }
-        return glyphs;
+        return (glyphs, unreadable);
     }
 
     private static void ReadPath(nint path, Affine outer, List<Rule> rules, List<(PageRect, PdfColor)> fills, List<PageRect> drawings)
@@ -145,7 +166,7 @@ public sealed partial class PdfDocument
             var type = Native.FPDFPathSegment_GetType(segment);
             if (type == SegmentCurve) straight = false;
             if (type == SegmentMove || parts.Count == 0) parts.Add([]);
-            parts[^1].Add(matrix.Apply(x, y));
+            parts[^1].Add(matrix.Map(x, y));
             if (Native.FPDFPathSegment_GetClose(segment) != 0 && parts[^1].Count > 1) parts[^1].Add(parts[^1][0]);
         }
         var points = parts.SelectMany(p => p).ToArray();
@@ -179,12 +200,16 @@ public sealed partial class PdfDocument
         }
     }
 
-    /// <summary>A part of a page as a picture, as rows of blue, green, red and alpha.</summary>
-    public Task<WatermarkImage> ReadPictureAsync(int pageIndex, PageRect area, double dotsPerPoint, CancellationToken ct = default) =>
+    /// <summary>A part of a page as a picture, with or without the text on it, as rows of blue, green, red and alpha.</summary>
+    public Task<WatermarkImage> ReadPictureAsync(int pageIndex, PageRect area, double dotsPerPoint, bool withText = true, CancellationToken ct = default) =>
         PdfWorker.Shared.RunAsync(PdfPriority.Print, () => WithPage(pageIndex, page =>
         {
             int width = Math.Max(1, (int)Math.Ceiling(area.Width * dotsPerPoint)), height = Math.Max(1, (int)Math.Ceiling(area.Height * dotsPerPoint));
             var pixels = new byte[width * height * 4];
+            // The page is loaded only for this picture, so taking things away changes nothing in the document.
+            if (!withText)
+                foreach (var obj in ObjectsOf(page).ToArray())
+                    if (Native.FPDFPageObj_GetType(obj) == Native.ObjectText && Native.FPDFPage_RemoveObject(page, obj) != 0) Native.FPDFPageObj_Destroy(obj);
             unsafe
             {
                 fixed (byte* p = pixels)
