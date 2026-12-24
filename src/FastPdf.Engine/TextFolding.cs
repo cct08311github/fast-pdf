@@ -11,14 +11,19 @@ internal sealed record FoldedText(string Text, int[] Map)
     private static readonly Lazy<Dictionary<char, string>> Table = new(() =>
         FoldingTable.Entries.Split('\0').ToDictionary(e => e[0], e => e[1..].ToLowerInvariant()));
 
+    /// <summary>For comparing: case matters, and a raised or circled number is not the plain one.</summary>
+    private static readonly Lazy<Dictionary<char, string>> ExactTable = new(() =>
+        FoldingTable.Entries.Split('\0').Where(e => e[0] is not ('\u00B2' or '\u00B3' or '\u00B9' or >= '\u2070' and <= '\u209F' or >= '\u2460' and <= '\u24FF')).ToDictionary(e => e[0], e => e[1..]));
+
     public static string FoldQuery(string query)
     {
         var characters = query.EnumerateRunes().Select(r => (uint)r.Value).ToArray();
         return Fold(characters.Length, i => characters[i]).Text;
     }
 
-    public static FoldedText Fold(int count, Func<int, uint> characterAt)
+    public static FoldedText Fold(int count, Func<int, uint> characterAt, bool exact = false)
     {
+        var table = (exact ? ExactTable : Table).Value;
         var text = new StringBuilder(count);
         var map = new List<int>(count);
         var space = -1;
@@ -45,7 +50,7 @@ internal sealed record FoldedText(string Text, int[] Map)
                 continue;
             }
             splitWord = false;
-            var folded = rune.IsBmp && Table.Value.TryGetValue((char)code, out var replacement) ? replacement : Rune.ToLowerInvariant(rune).ToString();
+            var folded = rune.IsBmp && table.TryGetValue((char)code, out var replacement) ? replacement : (exact ? rune : Rune.ToLowerInvariant(rune)).ToString();
             if (space >= 0)
             {
                 if (text.Length > 0 && !IsChinese(text[^1]) && !IsChinese(folded[0]))
@@ -62,6 +67,6 @@ internal sealed record FoldedText(string Text, int[] Map)
         return new FoldedText(text.ToString(), [.. map]);
     }
 
-    private static bool IsChinese(uint c) =>
+    internal static bool IsChinese(uint c) =>
         c is >= 0x2E80 and <= 0x9FFF or >= 0xF900 and <= 0xFAFF or >= 0xFF00 and <= 0xFFEF or >= 0x20000 and <= 0x3FFFF or >= 0xD800 and <= 0xDFFF;
 }

@@ -123,6 +123,20 @@ internal sealed partial class PdfView : Control
         }
     }
 
+    /// <summary>How far the document is scrolled, as a page number and how much of that page is above the window.</summary>
+    public double Position => State.Position;
+
+    public void ScrollToPosition(double position)
+    {
+        if (_startPosition is not null)
+        {
+            _startPosition = Math.Clamp(position, 0, _tops.Length - 0.001);
+            return;
+        }
+        var page = Math.Clamp((int)Math.Floor(position), 0, _tops.Length - 1);
+        ScrollTo(new Vector(_offset.X, _tops[page] + (position - page) * SizeOf(page).Height * PointToDip * _zoom));
+    }
+
     /// <summary>While on, the next click tells where a note goes.</summary>
     public bool PlacingNote
     {
@@ -552,6 +566,7 @@ internal sealed partial class PdfView : Control
             context.DrawRectangle(null, ChosenPen, ToScreen(chosen.Page, chosen.Bounds).Inflate(3), 3, 3);
 
         DrawEditing(context, first, last);
+        DrawDifferences(context, first, last);
 
         _lastFrameBlank = blank;
         _drawnSinceShown = true;

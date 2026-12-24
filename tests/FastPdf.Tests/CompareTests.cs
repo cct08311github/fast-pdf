@@ -1,0 +1,174 @@
+using FastPdf.Engine;
+using FastPdf.Engine.Compare;
+using Xunit;
+
+namespace FastPdf.Tests;
+
+/// <summary>Finding what differs between two versions of a document.</summary>
+public sealed class CompareTests(ITestOutputHelper output)
+{
+    private static string Fixture(string name) => Path.Combine(AppContext.BaseDirectory, "fixtures", name);
+
+    private async Task<ComparisonResult> Compare(string old, string @new)
+    {
+        var a = await PdfDocument.OpenAsync(Fixture(old));
+        var b = await PdfDocument.OpenAsync(Fixture(@new));
+        try
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var result = await Comparison.RunAsync(a, b, ct: TestContext.Current.CancellationToken);
+            output.WriteLine($"{old} {@new} {clock.ElapsedMilliseconds} ms, {result.Differences.Count} differences");
+            foreach (var d in result.Differences.Take(60)) output.WriteLine($"{d.Kind}{(d.IsEdge ? " edge" : "")}{(d.IsPicture ? " picture" : "")} [{d.OldText}] -> [{d.NewText}] {Where(d.Old)} -> {Where(d.New)}");
+            return result;
+        }
+        finally
+        {
+            await a.CloseAsync();
+            await b.CloseAsync();
+        }
+
+        static string Where(IReadOnlyList<DifferencePlace> places) => string.Join("; ", places.Select(p => $"p{p.Page + 1} {string.Join(",", p.Rects.Take(3).Select(r => $"({r.X:F0},{r.Y:F0} {r.Width:F0}x{r.Height:F0})"))}"));
+    }
+
+    private static int[] Numbers(string text) => [.. text.Select(c => (int)c)];
+
+    [Fact]
+    public async Task Finds_every_change_of_a_contract_and_nothing_else()
+    {
+        var result = await Compare("contract-old.pdf", "contract-new.pdf");
+        Assert.Equal([DifferenceKind.Changed, DifferenceKind.Added, DifferenceKind.Changed, DifferenceKind.Changed, DifferenceKind.Removed, DifferenceKind.Changed, DifferenceKind.Moved], result.Differences.Select(d => d.Kind));
+        Assert.Equal([("委外合作契約書　初版", "委外合作契約書　修訂二版"), ("30", "45"), ("1,250,000", "1,320,000"), ("99.5", "99.9")],
+            result.Differences.Where(d => d.Kind == DifferenceKind.Changed).Select(d => (d.OldText, d.NewText)));
+        Assert.True(result.Differences[0].IsEdge);
+        Assert.StartsWith("增訂條款　乙方不得", result.Differences[1].NewText);
+        Assert.EndsWith("不在此限。", result.Differences[1].NewText);
+        Assert.StartsWith("第四條", result.Differences[4].OldText);
+        Assert.EndsWith("K024。", result.Differences[4].OldText);
+        Assert.StartsWith("第五條", result.Differences[6].NewText);
+        // Text that stayed the same is not listed because it now stands on another page, and page numbers never are.
+        Assert.Equal((2, 1), (result.Differences[5].Old[0].Page, result.Differences[5].New[0].Page));
+        // The side where nothing was has a place to look at, too.
+        Assert.Equal(0, Assert.Single(result.Differences[1].Old[0].Rects).Width);
+        Assert.All(result.Differences, d => Assert.True(d.Old.Concat(d.New).All(p => p.Rects.Count > 0 && p.Rects.All(r => r is { X: >= 0, Y: >= 0, Height: > 0 } && r.X + r.Width < 595 && r.Y + r.Height < 842))));
+        Assert.Empty(result.OldWithoutText);
+        Assert.False(result.More);
+    }
+
+    [Fact]
+    public async Task Finds_changes_in_scans()
+    {
+        var result = await Compare("scan-old.pdf", "scan-new.pdf");
+        Assert.Equal([DifferenceKind.Changed, DifferenceKind.Added, DifferenceKind.Changed], result.Differences.Select(d => d.Kind));
+        Assert.All(result.Differences, d => Assert.True(d.IsPicture));
+        // One digit of the sum, and a stamp on the page that is now the third one.
+        var digit = Assert.Single(result.Differences[0].Old[0].Rects);
+        Assert.InRange(digit.X, 97, 125);
+        Assert.InRange(digit.Y, 610, 640);
+        Assert.Equal(1, result.Differences[1].New[0].Page);
+        Assert.Equal((1, 2), (result.Differences[2].Old[0].Page, result.Differences[2].New[0].Page));
+        Assert.InRange(result.Differences[2].New[0].Rects[0].Width, 60, 125);
+        Assert.Equal([0, 1], result.OldWithoutText);
+    }
+
+    [Theory]
+    [InlineData("contract-old.pdf")]
+    [InlineData("scan-old.pdf")]
+    [InlineData("paper.pdf")]
+    [InlineData("features.pdf")]
+    public async Task A_document_equals_itself(string name) => Assert.Empty((await Compare(name, name)).Differences);
+
+    [Fact]
+    public async Task A_scan_is_compared_with_the_look_of_a_document()
+    {
+        var result = await Compare("contract-old.pdf", "scan-old.pdf");
+        Assert.True(result.AsPictures);
+        Assert.NotEmpty(result.Differences);
+        Assert.All(result.Differences, d => Assert.True(d.IsPicture));
+        Assert.Equal([0, 1], result.NewWithoutText);
+        Assert.Empty(result.OldWithoutText);
+    }
+
+    [Fact]
+    public void Edits_turn_the_first_sequence_into_the_second_one()
+    {
+        var random = new Random(7);
+        for (var round = 0; round < 3000; round++)
+        {
+            var letters = random.Next(1, 40);
+            var a = Enumerable.Range(0, random.Next(0, round % 10 == 0 ? 900 : 40)).Select(_ => random.Next(letters)).ToList();
+            var b = a.ToList();
+            for (var i = random.Next(0, 9); i > 0; i--)
+            {
+                var at = random.Next(b.Count + 1);
+                var count = random.Next(0, 12);
+                if (random.Next(2) == 0) b.InsertRange(at, Enumerable.Range(0, count).Select(_ => random.Next(letters)));
+                else b.RemoveRange(at, Math.Min(count, b.Count - at));
+            }
+            var hunks = Differ.Compare([.. a], [.. b], (isNew, at) => at % 3, TestContext.Current.CancellationToken);
+            var made = new List<int>();
+            var (x, y) = (0, 0);
+            foreach (var h in hunks)
+            {
+                Assert.True(h.A0 >= x && h.B0 >= y && h.A1 >= h.A0 && h.B1 >= h.B0 && h.A1 + h.B1 > h.A0 + h.B0);
+                Assert.Equal(h.A0 - x, h.B0 - y);
+                made.AddRange(a[x..h.A0]);
+                made.AddRange(b[h.B0..h.B1]);
+                (x, y) = (h.A1, h.B1);
+            }
+            made.AddRange(a[x..]);
+            Assert.Equal(b, made);
+        }
+    }
+
+    [Theory]
+    [InlineData("甲方應於30日內付款", "乙方應於60日內付款", "甲>乙|3>6")]
+    [InlineData("一二三。四五六。", "一二三。七八九。四五六。", ">七八九。")]
+    [InlineData("新增一項。新增三項。", "新增一項。新增二項。新增三項。", ">新增二項。")]
+    [InlineData("完全不同的句子", "ABCDEFG", "完全不同的句子>ABCDEFG")]
+    [InlineData("", "全部都是新的", ">全部都是新的")]
+    [InlineData("沒有改變", "沒有改變", "")]
+    public void Changes_are_where_people_see_them(string old, string @new, string expected)
+    {
+        var hunks = Differ.Compare(Numbers(old), Numbers(@new), (isNew, at) => at == 0 || (isNew ? @new : old)[at - 1] == '。' ? 2 : 0, TestContext.Current.CancellationToken);
+        Assert.Equal(expected, string.Join('|', hunks.Select(h => $"{old[h.A0..h.A1]}>{@new[h.B0..h.B1]}")));
+    }
+
+    [Fact]
+    public void Long_documents_with_many_changes_take_little_time()
+    {
+        var random = new Random(3);
+        var a = Enumerable.Range(0, 600_000).Select(_ => (int)(3000 * Math.Pow(random.NextDouble(), 3))).ToArray();
+        var b = a.SelectMany(n => random.Next(12) switch { 0 => new[] { random.Next(3000) }, 1 => [], 2 => [n, random.Next(3000)], _ => [n] }).ToArray();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var hunks = Differ.Compare(a, b, null, TestContext.Current.CancellationToken);
+        output.WriteLine($"{hunks.Count} changes, {clock.ElapsedMilliseconds} ms");
+        var other = Differ.Compare(a, [.. a.Reverse()], null, TestContext.Current.CancellationToken);
+        output.WriteLine($"{other.Count} changes, {clock.ElapsedMilliseconds} ms");
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(30));
+    }
+
+    private static List<PageWords> Pages(params string[][] pages) => [.. pages.Select(lines =>
+    {
+        var page = new PageWords([], []);
+        for (var i = 0; i < lines.Length; i++)
+        {
+            page.Lines.Add(new WordLine(page.Words.Count, i == lines.Length - 1 ? 800 : 40 + i * 20));
+            foreach (var word in lines[i].Split(' ')) page.Words.Add(new PageWord(word, 0, 0));
+        }
+        return page;
+    })];
+
+    [Fact]
+    public void Page_numbers_are_left_out_but_other_numbers_at_the_edge_are_not()
+    {
+        var sizes = Enumerable.Repeat(new PageSize(595, 842), 3).ToArray();
+        var old = Pages(["Report", "row 1", "text", "text", "total 100", "Page 1 of 3"], ["Report", "row 2", "text", "text", "total 200", "Page 2 of 3"], ["Report", "row 1", "text", "text", "total 900", "Page 3 of 3"]);
+        // One page less, so that the numbers do not fit the place of the page any more.
+        var @new = Pages(["Report", "row 1", "text", "text", "total 100", "Page 1 of 3"], ["Report", "row 1", "text", "text", "total 950", "Page 3 of 3"]);
+        var (first, second) = PageEdges.Find((old, sizes), (@new, sizes));
+        Assert.All(first.Skip.Concat(second.Skip), skip => Assert.Equal([true, true, true, true, true], new[] { skip[0], skip[^4], skip[^3], skip[^2], skip[^1] }));
+        Assert.All(first.Skip.Concat(second.Skip), skip => Assert.False(skip[^5] || skip[^6]));
+        Assert.Contains(first.Edges, e => !e.Top && e.Words.SequenceEqual(["Page", "#", "of", "3"]));
+        Assert.Contains(second.Edges, e => !e.Top && e.Words.SequenceEqual(["Page", "#", "of", "3"]));
+    }
+}

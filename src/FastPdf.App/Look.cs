@@ -9,6 +9,7 @@ using Avalonia.Media;
 using Avalonia.Media.Immutable;
 using Avalonia.Styling;
 using FastPdf.Engine;
+using FastPdf.Engine.Compare;
 
 namespace FastPdf.App;
 
@@ -51,17 +52,27 @@ internal static class Look
     public const string WordIcon = "M4,2.5 H12 L16.5,7 V17.5 H4 Z M12,2.5 V7 H16.5 M6.5,9.5 L8,14.5 L10.2,10.5 L12.4,14.5 L14,9.5";
     public const string EditIcon = "M3,4.5 H10 M6.5,4.5 V13 M4.5,13 H8.5 M17.5,8.5 L11.5,14.5 L10.5,17.5 L13.5,16.5 L19,11 Z";
     public const string SearchIcon = "M13.5,8.5 A5,5 0 1 1 3.5,8.5 A5,5 0 1 1 13.5,8.5 M12,12 L17,17";
+    public const string SwapIcon = "M3,7 H16 M12.5,3.5 L16,7 L12.5,10.5 M17,13 H4 M7.5,9.5 L4,13 L7.5,16.5";
     public const string UpIcon = "M5,12.5 L10,7.5 L15,12.5";
     public const string DownIcon = "M5,7.5 L10,12.5 L15,7.5";
     public const string RightIcon = "M7.5,5 L12.5,10 L7.5,15";
 
-    public static string NameOf(AnnotationKind kind) => kind switch
+    public static string NameOf(AnnotationKind kind) => FastPdf.Engine.Markups.MarkupList.NameOf(kind);
+
+    public static string NameOf(DifferenceKind kind) => kind switch
     {
-        AnnotationKind.Highlight => "螢光筆",
-        AnnotationKind.Underline => "底線",
-        AnnotationKind.StrikeOut => "刪除線",
-        AnnotationKind.Note => "便利貼",
-        _ => "其他標註",
+        DifferenceKind.Added => "新增",
+        DifferenceKind.Removed => "刪除",
+        DifferenceKind.Moved => "搬移",
+        _ => "修改",
+    };
+
+    public static Color ColorOf(DifferenceKind kind) => kind switch
+    {
+        DifferenceKind.Added => Color.FromRgb(0x1E, 0x8A, 0x4C),
+        DifferenceKind.Removed => Color.FromRgb(0xC9, 0x3A, 0x3A),
+        DifferenceKind.Moved => Color.FromRgb(0x2B, 0x6C, 0xB0),
+        _ => Color.FromRgb(0xD9, 0x7A, 0x00),
     };
 
     public static IBrush Brush(PdfColor? color) => color is { } c ? new ImmutableSolidColorBrush(Color.FromRgb(c.R, c.G, c.B)) : Hover;
@@ -128,6 +139,7 @@ internal static class Look
         yield return Background(x => x.OfType<Button>().Class("quiet").Class(":pointerover"), Chrome);
         yield return Background(x => x.OfType<Button>().Class("primary"), Marker);
         yield return Background(x => x.OfType<Button>().Class("primary").Class(":pointerover"), Rgb(0xFFE57A));
+        yield return Background(x => x.OfType<Button>().Class("primary").Class(":disabled"), Chrome);
     }
 
     private static Style Background(Func<Selector?, Selector> control, IBrush brush) =>
