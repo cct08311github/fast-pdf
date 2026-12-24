@@ -26,7 +26,10 @@ internal static partial class PreviewPane
         return all?.GetValue(Handler) is not null && server?.GetValue(null) is string library && File.Exists(library);
     });
 
-    /// <summary>Handles the two commands that change the whole computer. Null when the command line has neither.</summary>
+    /// <summary>
+    /// Handles the two commands that change the whole computer. Null when the command line has neither. They run as
+    /// administrator, so they never write into a folder of the user, not even a log. The exit code tells what went wrong.
+    /// </summary>
     public static int? RunCommand(string[] args)
     {
         if (args is not [InstallCommand or RemoveCommand]) return null;
@@ -38,8 +41,7 @@ internal static partial class PreviewPane
         }
         catch (Exception e)
         {
-            Timing.Log($"{args[0]} failed: {e.GetType().Name} {e.HResult:X8}");
-            return 1;
+            return e.HResult != 0 ? e.HResult : 1;
         }
     }
 
@@ -51,6 +53,7 @@ internal static partial class PreviewPane
             using var process = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, command) { UseShellExecute = true, Verb = "runas" });
             if (process is null) return false;
             await process.WaitForExitAsync();
+            if (process.ExitCode != 0) Timing.Log($"{command} failed: {process.ExitCode:X8}");
             return process.ExitCode == 0;
         }
         catch (Win32Exception) { return false; }
@@ -58,13 +61,15 @@ internal static partial class PreviewPane
 
     private static void InstallOnMachine()
     {
+        // Both are checked before anything changes.
+        var files = MachineFiles.Select(name => (Name: name, Bytes: OriginalFiles.Read(name))).ToArray();
         // Each version has its own folder, because Windows may still be using the files of an older one.
         var folder = Path.Combine(MachineFolder, typeof(PreviewPane).Assembly.GetName().Version!.ToString(3));
         Directory.CreateDirectory(folder);
-        foreach (var name in MachineFiles)
+        foreach (var (name, bytes) in files)
         {
-            string from = Path.Combine(AppContext.BaseDirectory, name), to = Path.Combine(folder, name);
-            if (!File.Exists(to) || !File.ReadAllBytes(from).AsSpan().SequenceEqual(File.ReadAllBytes(to))) File.Copy(from, to, overwrite: true);
+            var to = Path.Combine(folder, name);
+            if (!File.Exists(to) || !bytes.AsSpan().SequenceEqual(File.ReadAllBytes(to))) File.WriteAllBytes(to, bytes);
         }
         foreach (var view in Views)
         {
@@ -91,7 +96,7 @@ internal static partial class PreviewPane
     private static void TryDelete(string folder)
     {
         try { Directory.Delete(folder, recursive: true); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Timing.Log("an old preview folder is still in use"); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
     private static void WriteClass(RegistryKey root, string library)

@@ -213,6 +213,33 @@ public sealed class EditingTests : IDisposable
     }
 
     [Fact]
+    public async Task A_file_that_lacks_a_page_refuses_new_text_but_can_be_marked_and_saved()
+    {
+        // The missing page can have the number that a part of the new font gets, which then stands where a page should be.
+        for (var number = 4; number <= 12; number++)
+        {
+            var path = Path.Combine(_dir, "missing page.pdf");
+            File.WriteAllText(path, $"""
+                %PDF-1.7
+                1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+                2 0 obj << /Type /Pages /Count 3 /Kids [3 0 R {number} 0 R] >> endobj
+                3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >> endobj
+                trailer << /Root 1 0 R /Size 4 >>
+                %%EOF
+                """);
+            var doc = await PdfDocument.OpenAsync(path);
+            Assert.Equal(3, doc.PageCount);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => doc.PlaceTextAsync(Box(0, "加上的字"), Runs("加上的字")));
+            Assert.False(doc.IsModified);
+            await doc.AddNoteAsync(0, (50, 50), "note", Red, "test");
+            doc = await SaveAndReopen(doc);
+            Assert.Single((await doc.GetItemsAsync(0)).Annotations);
+            Assert.Empty((await doc.GetContentAsync(0)).Placed);
+            await doc.CloseAsync();
+        }
+    }
+
+    [Fact]
     public async Task Fonts_are_cut_down_and_stay_usable_between_saves()
     {
         var doc = await Open("features.pdf");

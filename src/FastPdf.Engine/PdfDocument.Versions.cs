@@ -161,7 +161,8 @@ public sealed partial class PdfDocument
     /// <summary>Removes copies that a run left behind when it did not end normally. Files in use stay.</summary>
     public static void RemoveOldTemporaryFiles()
     {
-        foreach (var path in Directory.EnumerateFiles(Path.GetTempPath(), "FastPdf-*.tmp"))
+        // Some helper files have a further ending, and they can hold the contents of a page.
+        foreach (var path in Directory.EnumerateFiles(Path.GetTempPath(), "FastPdf-*.tmp*"))
             if (File.GetLastWriteTimeUtc(path) < DateTime.UtcNow.AddHours(-1)) TryDelete(path);
     }
 

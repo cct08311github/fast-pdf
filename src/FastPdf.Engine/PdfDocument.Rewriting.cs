@@ -35,7 +35,10 @@ internal sealed record PageInstructions(string File, string Key, string Details,
     private static (string Page, string[] Contents) ReadPage(string json, int page)
     {
         using var document = JsonDocument.Parse(json);
-        var entry = document.RootElement.GetProperty("pages")[page];
+        var pages = document.RootElement.GetProperty("pages");
+        // In a damaged file the two libraries can see different pages.
+        if (page >= pages.GetArrayLength()) throw new InvalidDataException("qpdf does not have this page.");
+        var entry = pages[page];
         return (entry.GetProperty("object").GetString()!, [.. entry.GetProperty("contents").EnumerateArray().Select(c => c.GetString()!)]);
     }
 

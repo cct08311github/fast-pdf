@@ -224,8 +224,14 @@ public sealed partial class PdfDocument
             Native.FPDFPage_CloseAnnot(annot);
         }
         DrawOnce(page);
+        // On a page with impossible measures, or far too many annotations, the new one could not be shown or removed.
+        if (ReadItems(page, pageIndex).Annotations.FirstOrDefault(a => a.Index == index) is not { } made)
+        {
+            Native.FPDFPage_RemoveAnnot(page, index);
+            throw new InvalidOperationException("這一頁的內容不正常，無法加上標註。");
+        }
         Record(new Edit(pageIndex, p => SetDeleted(p, pageIndex, [index], false), p => SetDeleted(p, pageIndex, [index], true)));
-        return ReadItems(page, pageIndex).Annotations.First(a => a.Index == index);
+        return made;
     }
 
     public Task DeleteAsync(PdfAnnotation target) => EditAsync(target.Page, page =>
