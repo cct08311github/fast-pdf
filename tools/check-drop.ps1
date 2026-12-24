@@ -3,7 +3,7 @@
 param([Parameter(Mandatory)][string]$Program, [Parameter(Mandatory)][string]$Results, [switch]$Without)
 if ($PSVersionTable.PSVersion.Major -gt 5) {
     # The stand-in for Outlook needs Windows Forms of the .NET Framework.
-    & "$env:windir\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -STA -ExecutionPolicy Bypass -File $PSCommandPath @PSBoundParameters
+    & "$env:windir\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -STA -ExecutionPolicy Bypass -File $PSCommandPath $Program $Results $(if ($Without) { '-Without' })
     if ($LASTEXITCODE -ne 0) { throw 'Dropping files failed.' }
     return
 }
@@ -100,7 +100,7 @@ Start-Sleep -Seconds 5
 Stop-Program $run
 $tabs = @(Get-Content $state -Encoding UTF8 | Where-Object { $_ -match '^tab\t' } | ForEach-Object { $_.Substring(4) })
 'Tabs after the restart: ' + ($tabs -join ', ')
-$expected = @("$folder\kept.pdf") + $away
-if (Compare-Object $tabs $expected) { throw 'The wrong tabs were closed.' }
+# The folder can be written in a short and a long way, such as RUNNER~1.
+if (Compare-Object ($tabs -replace '^.*\\drop files\\', '') (@('kept.pdf') + $away)) { throw 'The wrong tabs were closed.' }
 Remove-Item $state
 exit 0
