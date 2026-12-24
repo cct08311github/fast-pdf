@@ -44,6 +44,32 @@ public sealed partial class PdfDocument
 
     private static bool Known(string font) => font.Replace(" ", "", StringComparison.Ordinal) is var name && KnownNames.Any(n => name.Contains(n, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>Whether a filled in form, added text or a stamp lies on the page, which are not part of its content.</summary>
+    internal Task<bool> HasLooseContentAsync(int pageIndex, CancellationToken ct) =>
+        PdfWorker.Shared.RunAsync(PdfPriority.Print, () => WithPage(pageIndex, page => LooseContent(page).Any(loose => loose)), ct);
+
+    /// <summary>Makes forms, added text and stamps part of the page. Only for copies that are not kept.</summary>
+    internal Task FlattenAsync(int pageIndex, CancellationToken ct) =>
+        PdfWorker.Shared.RunAsync(PdfPriority.Print, () => WithPage(pageIndex, page =>
+        {
+            var loose = LooseContent(page);
+            for (var i = loose.Count - 1; i >= 0; i--)
+                if (!loose[i]) Native.FPDFPage_RemoveAnnot(page, i);
+            return Native.FPDFPage_Flatten(page, 0);
+        }), ct);
+
+    private static List<bool> LooseContent(nint page)
+    {
+        var result = new List<bool>();
+        var count = Math.Min(Native.FPDFPage_GetAnnotCount(page), MaxAnnotationsPerPage);
+        for (var i = 0; i < count; i++)
+        {
+            result.Add(false);
+            WithAnnot(page, i, annot => result[^1] = Native.FPDFAnnot_GetSubtype(annot) is Native.AnnotWidget or Native.AnnotFreeText or Native.AnnotStamp);
+        }
+        return result;
+    }
+
     /// <summary>Reads what is on a page and where, for turning it into another kind of document.</summary>
     public Task<PageLayout> ReadLayoutAsync(int pageIndex, CancellationToken ct = default) =>
         PdfWorker.Shared.RunAsync(PdfPriority.Print, () => WithText(pageIndex, (page, text) => ReadLayout(page, text, pageIndex)), ct);
@@ -53,6 +79,7 @@ public sealed partial class PdfDocument
         var toDisplay = Invert(DisplayMatrix(page, pageIndex));
         var (rules, fills, images, drawings) = (new List<Rule>(), new List<(PageRect, PdfColor)>(), new List<LayoutImage>(), new List<PageRect>());
         var (glyphs, unreadable) = ReadGlyphs(text, toDisplay, drawings);
+        var size = PageSizes[pageIndex];
         var index = -1;
         foreach (var obj in ObjectsOf(page))
         {
@@ -60,13 +87,13 @@ public sealed partial class PdfDocument
             Visit(obj, toDisplay, 0, index);
         }
         // What lies outside the visible page must not appear in the new document.
-        var size = PageSizes[pageIndex];
         bool Shown(PageRect r) => r.X < size.Width && r.Y < size.Height && r.X + r.Width > 0 && r.Y + r.Height > 0;
         glyphs.RemoveAll(g => (g.X + g.Right) / 2 is var middle && (middle < 0 || middle > size.Width) || g.Baseline < 0 || g.Baseline - g.Size * 0.4 > size.Height);
         rules.RemoveAll(r => !Shown(new PageRect(r.X1, r.Y1, r.X2 - r.X1 + 0.01, r.Y2 - r.Y1 + 0.01)));
         fills.RemoveAll(f => !Shown(f.Item1));
         images.RemoveAll(i => !Shown(i.Bounds));
         drawings.RemoveAll(d => !Shown(d));
+        if (fills.Count > 0) FindPatterns(page, size, glyphs, fills, images, drawings);
         return new PageLayout(size, glyphs, rules, fills, images, drawings, unreadable);
 
         void Visit(nint obj, Affine outer, int depth, int top)
@@ -81,11 +108,62 @@ public sealed partial class PdfDocument
                 case Native.ObjectImage:
                     if (BoundsOf(obj, outer) is { Width: > 2, Height: > 2 } area) images.Add(new LayoutImage(area, depth == 0 ? top : -1));
                     break;
+                // Colours that change gradually. Behind most of the page, or behind a line of text, they are only decoration.
+                case Native.ObjectShading:
+                    if (BoundsOf(obj, outer) is { } shade && shade.Width * shade.Height < size.Width * (double)size.Height * 0.6
+                        && !(shade.Height < 40 && glyphs.Any(g => g.Baseline > shade.Y && g.Baseline < shade.Y + shade.Height && g.X >= shade.X && g.Right <= shade.X + shade.Width))) drawings.Add(shade);
+                    break;
                 case Native.ObjectPath:
                     ReadPath(obj, outer, rules, fills, drawings);
                     break;
             }
         }
+    }
+
+    /// <summary>
+    /// Moves areas filled with a pattern or gradual colours to the drawings. PDFium names some plain colour for them, so only the look of the page tells.
+    /// </summary>
+    private static unsafe void FindPatterns(nint page, PageSize size, List<Glyph> glyphs, List<(PageRect Area, PdfColor Color)> fills, List<LayoutImage> images, List<PageRect> drawings)
+    {
+        const double least = 12, most = 0.6;
+        const int near = 24, tested = 400;
+        // Only areas with nothing on them, because what lies on them has other colours too.
+        var empty = fills.Where((f, index) => f.Area.Width > least && f.Area.Height > least && f.Area.Width * f.Area.Height < size.Width * (double)size.Height * most
+            && !glyphs.Any(g => g.Right > f.Area.X && g.X < f.Area.X + f.Area.Width && g.Baseline > f.Area.Y && g.Baseline - g.Size < f.Area.Y + f.Area.Height)
+            && !images.Any(i => Overlap(i.Bounds, f.Area)) && !drawings.Any(d => Overlap(d, f.Area))
+            && !fills.Skip(index + 1).Any(later => Overlap(later.Area, f.Area))).Take(tested).ToList();
+        if (empty.Count == 0) return;
+        int width = (int)Math.Ceiling(size.Width), height = (int)Math.Ceiling(size.Height);
+        if (width < 1 || height < 1 || (long)width * height > 4_000_000) return;
+        var pixels = new byte[width * height * 4];
+        fixed (byte* p = pixels)
+        {
+            var bitmap = Native.FPDFBitmap_CreateEx(width, height, Native.BitmapBgra, p, width * 4);
+            if (bitmap == 0) return;
+            try
+            {
+                Native.FPDFBitmap_FillRect(bitmap, 0, 0, width, height, 0xFFFFFFFF);
+                Native.FPDF_RenderPageBitmap(bitmap, page, 0, 0, width, height, 0, 0);
+            }
+            finally { Native.FPDFBitmap_Destroy(bitmap); }
+        }
+        foreach (var fill in empty)
+        {
+            int other = 0, all = 0;
+            for (var y = Math.Max(0, (int)fill.Area.Y + 2); y < Math.Min(height, fill.Area.Y + fill.Area.Height - 2); y += 2)
+                for (var x = Math.Max(0, (int)fill.Area.X + 2); x < Math.Min(width, fill.Area.X + fill.Area.Width - 2); x += 2)
+                {
+                    var at = (y * width + x) * 4;
+                    all++;
+                    if (Differs(pixels.AsSpan(at, 3), fill.Color)) other++;
+                }
+            if (all == 0 || other < all * 0.3) continue;
+            fills.Remove(fill);
+            drawings.Add(fill.Area);
+        }
+
+        static bool Overlap(PageRect a, PageRect b) => a.X < b.X + b.Width - 1 && b.X < a.X + a.Width - 1 && a.Y < b.Y + b.Height - 1 && b.Y < a.Y + a.Height - 1;
+        static bool Differs(ReadOnlySpan<byte> pixel, PdfColor color) => Math.Abs(pixel[0] - color.B) > near || Math.Abs(pixel[1] - color.G) > near || Math.Abs(pixel[2] - color.R) > near;
     }
 
     private static PageRect? BoundsOf(nint obj, Affine outer)
@@ -171,7 +249,7 @@ public sealed partial class PdfDocument
     {
         if (rules.Count > MaxRules || Native.FPDFPath_GetDrawMode(path, out var fill, out var stroke) == 0 || fill == 0 && stroke == 0) return;
         var matrix = MatrixOf(path).Then(outer);
-        Native.FPDFPageObj_GetFillColor(path, out var r, out var g, out var b, out var alpha);
+        var plain = Native.FPDFPageObj_GetFillColor(path, out var r, out var g, out var b, out var alpha) != 0;
         var inside = new PdfColor((byte)r, (byte)g, (byte)b);
         Native.FPDFPageObj_GetStrokeColor(path, out r, out g, out b, out var strokeAlpha);
         var outline = new PdfColor((byte)r, (byte)g, (byte)b);
@@ -180,6 +258,12 @@ public sealed partial class PdfDocument
         if (fill != 0 && alpha == 0) fill = 0;
         if (stroke != 0 && strokeAlpha == 0) stroke = 0;
         if (fill == 0 && stroke == 0) return;
+        if (fill != 0 && !plain)
+        {
+            // Filled with a pattern.
+            if (BoundsOf(path, outer) is { } patterned) drawings.Add(patterned);
+            return;
+        }
 
         var parts = new List<List<(double X, double Y)>>();
         var straight = true;
@@ -204,6 +288,13 @@ public sealed partial class PdfDocument
             if (Around(points) is { Width: > 1 } or { Height: > 1 }) drawings.Add(Around(points));
             return;
         }
+        if (fill != 0 && parts.Count == 2 && FrameOf(Around(parts[0]), Around(parts[1])) is { } frame)
+        {
+            // A border drawn as the area between two boxes.
+            var thick = (frame[0].Y - Math.Min(Around(parts[0]).Y, Around(parts[1]).Y)) * 2;
+            rules.AddRange(frame.Select(line => new Rule(line.X, line.Y, line.X + line.Width, line.Y + line.Height, thick, inside)));
+            fill = 0;
+        }
         foreach (var part in parts)
         {
             if (part.Count < 2) continue;
@@ -223,6 +314,17 @@ public sealed partial class PdfDocument
                 rules.Add(new Rule(Math.Min(p.X, q.X), Math.Min(p.Y, q.Y), Math.Max(p.X, q.X), Math.Max(p.Y, q.Y), thickness, outline));
             }
         }
+    }
+
+    /// <summary>The middle of the four sides when one box lies closely inside the other.</summary>
+    private static PageRect[]? FrameOf(PageRect a, PageRect b)
+    {
+        const double widest = 6;
+        var (o, i) = a.Width > b.Width ? (a, b) : (b, a);
+        double left = i.X - o.X, top = i.Y - o.Y, right = o.X + o.Width - i.X - i.Width, bottom = o.Y + o.Height - i.Y - i.Height;
+        if (new[] { left, top, right, bottom }.Any(gap => gap is <= 0 or > widest) || i.Width < 1 || i.Height < 1) return null;
+        double x1 = o.X + left / 2, x2 = o.X + o.Width - right / 2, y1 = o.Y + top / 2, y2 = o.Y + o.Height - bottom / 2;
+        return [new(x1, y1, x2 - x1, 0), new(x1, y2, x2 - x1, 0), new(x1, y1, 0, y2 - y1), new(x2, y1, 0, y2 - y1)];
     }
 
     /// <summary>A part of a page as a picture, with or without the text on it, as rows of blue, green, red and alpha.</summary>

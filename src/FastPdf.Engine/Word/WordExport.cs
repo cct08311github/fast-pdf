@@ -1,7 +1,8 @@
 namespace FastPdf.Engine.Word;
 
-/// <summary>What the finished document could not take over.</summary>
-public sealed record WordExportResult(int Pages, int ScannedPages, int Pictures);
+/// <param name="PicturePages">Pages, counted from 0, that have no text that can be read, such as scans. They are pictures in the new document.</param>
+/// <param name="DamagedPages">Pages, counted from 0, that could not be read. They are left empty.</param>
+public sealed record WordExportResult(int Pages, IReadOnlyList<int> PicturePages, IReadOnlyList<int> DamagedPages, int Pictures);
 
 /// <summary>Turns a PDF document into a Word document that people can edit.</summary>
 public static class WordExport
@@ -10,29 +11,58 @@ public static class WordExport
 
     public static async Task<WordExportResult> SaveAsync(PdfDocument document, IReadOnlyList<int> pages, Stream target, IProgress<int>? progress = null, CancellationToken ct = default)
     {
+        if (!document.CanCopyText) throw new InvalidOperationException("這份 PDF 不允許複製文字。");
         await document.LoadPageSizesAsync(ct);
         var layouts = new List<PageLayout>();
         var pictures = new List<List<Picture>>();
-        var (scanned, count) = (0, 0);
-        foreach (var index in pages)
+        var (scanned, damaged) = (new List<int>(), new List<int>());
+        var count = 0;
+        PdfDocument? flat = null;
+        try
         {
-            var layout = await document.ReadLayoutAsync(index, ct);
-            var found = new List<Picture>();
-            foreach (var (area, withText) in PageBuilder.Pictures(layout))
+            foreach (var index in pages)
             {
-                found.Add(new Picture { Area = area, Png = Png.Write(await document.ReadPictureAsync(index, area, DotsPerPoint, withText, ct)) });
-                // Text in a drawing is part of its picture.
-                if (withText) layout = layout with { Glyphs = [.. layout.Glyphs.Where(g => !(g.X > area.X && g.X < area.X + area.Width && g.Baseline > area.Y && g.Baseline < area.Y + area.Height + 1))] };
+                PageLayout layout;
+                List<Picture> found;
+                try
+                {
+                    if (await document.HasLooseContentAsync(index, ct))
+                    {
+                        flat ??= await document.CopyAsync();
+                        await flat.FlattenAsync(index, ct);
+                        (layout, found) = await ReadAsync(flat, index, ct);
+                    }
+                    else (layout, found) = await ReadAsync(document, index, ct);
+                }
+                catch (InvalidOperationException)
+                {
+                    (layout, found) = (new PageLayout(document.PageSizes[index], [], [], [], [], [], 0), []);
+                    damaged.Add(index);
+                }
+                if (layout.Glyphs.Count < 5 && found.Sum(p => p.Area.Width * p.Area.Height) > layout.Size.Width * layout.Size.Height * 0.4) scanned.Add(index);
+                count += found.Count;
+                layouts.Add(layout);
+                pictures.Add(found);
+                progress?.Report(layouts.Count);
             }
-            layout = layout with { Glyphs = [.. layout.Glyphs.Select(g => Behind(g, layout.Fills)).Where(g => g.Look.Back != g.Look.Color)] };
-            if (layout.Glyphs.Count < 5 && found.Sum(p => p.Area.Width * p.Area.Height) > layout.Size.Width * layout.Size.Height * 0.4) scanned++;
-            count += found.Count;
-            layouts.Add(layout);
-            pictures.Add(found);
-            progress?.Report(layouts.Count);
         }
+        finally { if (flat is not null) await flat.CloseAsync(); }
+        if (damaged.Count == pages.Count) throw new InvalidOperationException("這些頁面已經損壞，讀不出內容。");
         await Task.Run(() => Write(layouts, pictures, target), ct);
-        return new WordExportResult(pages.Count, scanned, count);
+        return new WordExportResult(pages.Count, scanned, damaged, count);
+    }
+
+    private static async Task<(PageLayout, List<Picture>)> ReadAsync(PdfDocument document, int index, CancellationToken ct)
+    {
+        var layout = await document.ReadLayoutAsync(index, ct);
+        var found = new List<Picture>();
+        foreach (var (area, withText) in PageBuilder.Pictures(layout))
+        {
+            found.Add(new Picture { Area = area, Png = Png.Write(await document.ReadPictureAsync(index, area, DotsPerPoint, withText, ct)) });
+            // Text in a drawing is part of its picture.
+            if (withText) layout = layout with { Glyphs = [.. layout.Glyphs.Where(g => !(g.X > area.X && g.X < area.X + area.Width && g.Baseline > area.Y && g.Baseline < area.Y + area.Height + 1))] };
+        }
+        return (layout with { Glyphs = [.. layout.Glyphs.Select(g => Behind(g, layout.Fills)).Where(g => g.Look.Back != g.Look.Color)] }, found);
     }
 
     private static Glyph Behind(Glyph glyph, IReadOnlyList<(PageRect Area, PdfColor Color)> fills)

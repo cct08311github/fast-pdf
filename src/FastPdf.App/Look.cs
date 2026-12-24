@@ -48,6 +48,7 @@ internal static class Look
     public const string StrikeIcon = "M3.5,10 H16.5 M13.5,6 C12.5,3.2 6.8,3.2 6.8,6.4 C6.8,8 8,9 10,9.6 M6.5,14 C7.5,16.8 13.5,16.8 13.5,13.4 C13.5,12.3 13,11.4 12,10.8";
     public const string NoteIcon = "M3.5,3.5 H16.5 V12 L12,16.5 H3.5 Z M16.5,12 H12 V16.5";
     public const string PagesIcon = "M6.5,2.5 H16 V14 H6.5 Z M3.5,6 V17.5 H12.5";
+    public const string WordIcon = "M4,2.5 H12 L16.5,7 V17.5 H4 Z M12,2.5 V7 H16.5 M6.5,9.5 L8,14.5 L10.2,10.5 L12.4,14.5 L14,9.5";
     public const string EditIcon = "M3,4.5 H10 M6.5,4.5 V13 M4.5,13 H8.5 M17.5,8.5 L11.5,14.5 L10.5,17.5 L13.5,16.5 L19,11 Z";
     public const string SearchIcon = "M13.5,8.5 A5,5 0 1 1 3.5,8.5 A5,5 0 1 1 13.5,8.5 M12,12 L17,17";
     public const string UpIcon = "M5,12.5 L10,7.5 L15,12.5";

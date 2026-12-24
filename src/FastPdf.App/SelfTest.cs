@@ -150,7 +150,7 @@ internal static class SelfTest
         foreach (var (name, make) in new (string, Func<Window>)[]
                  {
                      ("merge", () => new MergeWindow(MainWindow.Tools, [path, file])), ("split", () => new SplitWindow(MainWindow.Tools, document)),
-                     ("organize", () => new OrganizeWindow(MainWindow.Tools, document)), ("print", () => new PrintWindow(document, 1, new AppState())),
+                     ("organize", () => new OrganizeWindow(MainWindow.Tools, document)), ("word", () => new WordWindow(document, 1)), ("print", () => new PrintWindow(document, 1, new AppState())),
                  })
         {
             var tool = make();
@@ -163,6 +163,10 @@ internal static class SelfTest
         var merged = Path.Combine(folder, "合併.pdf");
         await MainWindow.Tools.MergeAsync([path, file], merged, overwrite: true);
         var parts = await MainWindow.Tools.SplitAsync(document, [new PageRange(1, 1), new PageRange(2, 3)], Directory.CreateDirectory(Path.Combine(folder, "parts")).FullName);
+        var word = Path.Combine(folder, "轉換.docx");
+        await File.WriteAllTextAsync(word, "old");
+        var converted = await WordWindow.SaveAsync(document, [0, 1, 2], word, null, CancellationToken.None);
+        Expect(converted is { Pages: 3, PicturePages.Count: 0 } && new FileInfo(word).Length > 2000 && WordWindow.Describe(word, converted).Length > 0, "The Word document is not as expected.");
         window.Open(merged);
         await WaitFirstPage(window, merged, []);
         Expect(window.CurrentDocument!.PageCount == 6 && parts.Count == 2, "The page tools gave the wrong pages.");

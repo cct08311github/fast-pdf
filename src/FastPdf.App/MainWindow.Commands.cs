@@ -259,12 +259,13 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>Asks for a file name. Windows asks before an existing file is replaced.</summary>
-    public static async Task<string?> AskNewFileAsync(Window owner, string title, string name, string? near)
+    public static async Task<string?> AskNewFileAsync(Window owner, string title, string name, string? near, FilePickerFileType? kind = null)
     {
         var folder = near is null || Attachments.IsCopy(near) ? null : await owner.StorageProvider.TryGetFolderFromPathAsync(Path.GetDirectoryName(near)!);
         var file = await owner.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
-            Title = title, SuggestedFileName = name, SuggestedStartLocation = folder, DefaultExtension = "pdf", ShowOverwritePrompt = true, FileTypeChoices = [PdfFiles],
+            Title = title, SuggestedFileName = name, SuggestedStartLocation = folder, DefaultExtension = (kind ?? PdfFiles).Patterns![0][2..],
+            ShowOverwritePrompt = true, FileTypeChoices = [kind ?? PdfFiles],
         });
         return file?.TryGetLocalPath();
     }
@@ -318,6 +319,27 @@ internal sealed partial class MainWindow
         foreach (var tab in unsaved)
             if (!await SaveAsync(tab)) return false;
         return true;
+    }
+
+    // Word
+
+    private async Task ToWordAsync()
+    {
+        await FinishEditorAsync();
+        await IdleAsync();
+        if (_current is not { Document: { } document, View: { } view })
+        {
+            Notify("請先開啟一份 PDF");
+            return;
+        }
+        if (!document.CanCopyText)
+        {
+            await Dialogs.ShowAsync(this, "不允許複製內容", "這份 PDF 的權限設定不允許複製文字，所以不能轉成 Word。");
+            return;
+        }
+        if (await new WordWindow(document, view.CurrentPage).ShowDialog<WordFile?>(this) is not { } file) return;
+        if (!await Dialogs.ConfirmAsync(this, "已轉成 Word", file.Summary, "用 Word 開啟", "關閉")) return;
+        Process.Start(new ProcessStartInfo(file.Path) { UseShellExecute = true })?.Dispose();
     }
 
     // Printing

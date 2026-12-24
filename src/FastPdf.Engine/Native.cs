@@ -44,10 +44,10 @@ internal static unsafe partial class Native
     private const string Lib = "pdfium";
 
     public const int RenderAnnot = 0x01, RenderPrinting = 0x800;
-    public const int AnnotText = 1, AnnotLink = 2, AnnotHighlight = 9, AnnotUnderline = 10, AnnotStrikeOut = 12, AnnotPopup = 16, AnnotWidget = 20;
+    public const int AnnotText = 1, AnnotLink = 2, AnnotFreeText = 3, AnnotHighlight = 9, AnnotUnderline = 10, AnnotStrikeOut = 12, AnnotStamp = 13, AnnotPopup = 16, AnnotWidget = 20;
     public const int AnnotFlagHidden = 2, AnnotFlagPrint = 4, AnnotFlagNoView = 32;
     public const int SaveNoIncremental = 2, SaveSubsetNewFonts = 8;
-    public const int ObjectText = 1, ObjectPath = 2, ObjectImage = 3, ObjectForm = 5;
+    public const int ObjectText = 1, ObjectPath = 2, ObjectImage = 3, ObjectForm = 5, ObjectShading = 4;
     public const int FontTrueType = 2, BitmapBgra = 4;
     public const int BitmapBgrx = 3;
     public const int StatusToBeContinued = 1, StatusDone = 2;
@@ -91,6 +91,7 @@ internal static unsafe partial class Native
 
     [LibraryImport(Lib)] public static partial nint FPDFPage_CreateAnnot(nint page, int subtype);
     [LibraryImport(Lib)] public static partial int FPDFPage_GetAnnotCount(nint page);
+    [LibraryImport(Lib)] public static partial int FPDFPage_Flatten(nint page, int flag);
     [LibraryImport(Lib)] public static partial void FPDFPage_CloseAnnot(nint annot);
     [LibraryImport(Lib)] public static partial int FPDFAnnot_SetColor(nint annot, int type, uint r, uint g, uint b, uint a);
     [LibraryImport(Lib)] public static partial int FPDFAnnot_AppendAttachmentPoints(nint annot, in FsQuad quad);

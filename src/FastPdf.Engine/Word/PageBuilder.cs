@@ -26,6 +26,7 @@ internal static class PageBuilder
         // Drawings: shapes with curves or slanted lines, and everything that touches them.
         var clusters = new List<(PageRect Area, int Count)>();
         foreach (var drawing in page.Drawings) Add(Clip(drawing, page.Size), 1);
+        foreach (var chart in Charts(page)) Add(chart, 3);
         foreach (var image in images)
             if (clusters.Any(c => Touch(c.Area, image, 3))) Add(image, 1);
             else result.Add((image, false));
@@ -70,6 +71,35 @@ internal static class PageBuilder
                 }
             clusters.Add((area, count));
         }
+    }
+
+    /// <summary>
+    /// Charts whose bars are rectangles. Bars stand on one line and have different lengths, while the coloured cells of a table are equally high.
+    /// </summary>
+    private static List<PageRect> Charts(PageLayout page)
+    {
+        const int least = 3, light = 235;
+        const double thinnest = 3, labels = 16;
+        var bars = page.Fills.Where(f => f.Color is not { R: > light, G: > light, B: > light } && f.Area is { Width: > thinnest, Height: > thinnest } && f.Area.Width < page.Size.Width * 0.7 && f.Area.Height < page.Size.Height * 0.7
+            && !page.Glyphs.Any(g => (g.X + g.Right) / 2 > f.Area.X && (g.X + g.Right) / 2 < f.Area.X + f.Area.Width && g.Baseline > f.Area.Y && g.Baseline - g.Size * 0.3 < f.Area.Y + f.Area.Height)).Select(f => f.Area).ToList();
+        var result = new List<PageRect>();
+        if (bars.Count < least) return result;
+        var standing = bars.GroupBy(b => Math.Round(b.Y + b.Height)).Select(g => (Bars: g.ToList(), Lengths: g.Select(b => b.Height), Widths: g.Select(b => b.Width), Places: g.Select(b => b.X)));
+        var lying = bars.GroupBy(b => Math.Round(b.X)).Select(g => (Bars: g.ToList(), Lengths: g.Select(b => b.Width), Widths: g.Select(b => b.Height), Places: g.Select(b => b.Y)));
+        static int Different(IEnumerable<double> values) => values.Select(v => Math.Round(v)).Distinct().Count();
+        foreach (var group in standing.Concat(lying))
+        {
+            if (Different(group.Places) < least || Different(group.Lengths) < least || group.Widths.Max() - group.Widths.Min() > 1) continue;
+            var area = group.Bars.Aggregate(Join);
+            // The lines behind the bars and the axes.
+            foreach (var rule in page.Rules.OrderBy(r => Math.Abs(r.Y1 - area.Y)))
+                if (new PageRect(rule.X1, rule.Y1, rule.X2 - rule.X1, rule.Y2 - rule.Y1) is var line && Touch(area, line, 30) && line.Width < page.Size.Width * 0.85) area = Join(area, line);
+            foreach (var bar in bars.Where(b => Touch(area, b, 1))) area = Join(area, bar);
+            var under = page.Glyphs.Where(g => g.X > area.X - 20 && g.Right < area.X + area.Width + 20 && g.Baseline > area.Y + area.Height && g.Baseline < area.Y + area.Height + labels).ToList();
+            if (under.Count > 0) area = area with { Height = under.Max(g => g.Baseline + g.Size * 0.25) - area.Y };
+            result.Add(area);
+        }
+        return result;
     }
 
     /// <summary>Whether the text runs from top to bottom.</summary>
