@@ -16,7 +16,7 @@ public sealed partial class PdfDocument
     private const long MemoryCopyLimit = 512L << 20;
     private const int SharingViolation = unchecked((int)0x80070020), LockViolation = unchecked((int)0x80070021);
 
-    private readonly record struct FileStamp(long Length, DateTime LastWriteUtc)
+    internal readonly record struct FileStamp(long Length, DateTime LastWriteUtc)
     {
         public static FileStamp Of(string path)
         {
@@ -256,7 +256,7 @@ public sealed partial class PdfDocument
     }
 
     /// <param name="expected">What has to be there still. Someone else may have saved it at any moment.</param>
-    private static async Task PutInPlaceAsync(string temp, string path, bool overwrite, FileStamp? expected = null)
+    internal static async Task PutInPlaceAsync(string temp, string path, bool overwrite, FileStamp? expected = null)
     {
         if (expected is { } first) ThrowIfChanged(path, first);
         else if (!File.Exists(path))
@@ -283,6 +283,12 @@ public sealed partial class PdfDocument
                 await Task.Delay(100 * attempt).ConfigureAwait(false);
             }
         }
+        // Someone can have saved in the moment between the last look and the change. Their file comes back then.
+        if (expected is { } before && await StampOfNewAsync(backup).ConfigureAwait(false) is { } replaced && replaced != before)
+        {
+            File.Move(backup, path, overwrite: true);
+            throw new FileChangedException();
+        }
         for (var attempt = 1; attempt <= 3 && !TryDelete(backup); attempt++) await Task.Delay(100 * attempt).ConfigureAwait(false);
     }
 
@@ -307,7 +313,7 @@ public sealed partial class PdfDocument
         }
     }
 
-    private static bool TryDelete(string path)
+    internal static bool TryDelete(string path)
     {
         try
         {

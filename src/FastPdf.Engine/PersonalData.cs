@@ -51,10 +51,10 @@ internal static partial class PersonalData
                 if (!found.Any(f => f.Start < value.Index + value.Length && value.Index < f.Start + f.Length)) found.Add(new Match(kind, value.Index, value.Length, certain.Value));
             }
         }
+        Add(PersonalDataKind.Email, Email());
         Add(PersonalDataKind.IdNumber, IdNumber(), v => HasIdCheckDigit(Compact(v)));
         Add(PersonalDataKind.Passport, Passport());
         Add(PersonalDataKind.TaxId, TaxId());
-        Add(PersonalDataKind.Email, Email());
         Add(PersonalDataKind.Account, LabelledAccount());
         Add(PersonalDataKind.Mobile, Mobile());
         Add(PersonalDataKind.Phone, Phone());

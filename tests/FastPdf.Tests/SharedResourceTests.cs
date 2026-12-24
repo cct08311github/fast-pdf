@@ -196,8 +196,9 @@ public sealed class SharedResourceTests : IDisposable
         Assert.Equal(PhotoData.CleanJpeg(plain)!.Length, PhotoData.CleanJpeg(small)!.Length);
 
         byte[] Box(string kind, string contents) => [0, 0, 0, (byte)(8 + contents.Length), .. Encoding.Latin1.GetBytes(kind + contents)];
-        byte[] file = [.. Box("jP  ", "\r\n\u0087\n"), .. Box("uuid", "SECRET"), .. Box("xml ", "<SECRET/>"), .. Box("jp2h", "sizes"), .. Box("jp2c", "picture")];
-        Assert.Equal([.. Box("jP  ", "\r\n\u0087\n"), .. Box("jp2h", "sizes"), .. Box("jp2c", "picture")], PhotoData.CleanJpeg2000(file)!);
+        byte[] file = [.. Box("jP  ", "\r\n\u0087\n"), .. Box("uuid", "SECRET"), .. Box("xml ", "<SECRET/>"), .. Box("jp2h", "sizes"), .. Box("jp2c", Picture("\u00FFd\0\u0008\0\u0001SECR"))];
+        Assert.Equal([.. Box("jP  ", "\r\n\u0087\n"), .. Box("jp2h", "sizes"), .. Box("jp2c", Picture(""))], PhotoData.CleanJpeg2000(file)!);
+        static string Picture(string comment) => $"\u00FFO\u00FFQ\0\u0004ab{comment}\u00FF\u0090\0\u0004the rest";
         for (var length = 0; length < file.Length; length++) PhotoData.CleanJpeg2000(file[..length]);
     }
 }

@@ -9,7 +9,7 @@ public sealed class Qpdf(string path)
     private const int Finished = 0, FinishedWithWarnings = 3;
 
     /// <summary>A few bytes in a PDF can unpack to very many. No useful answer is longer than this.</summary>
-    private const int MaxOutput = 300 << 20;
+    private const int MaxOutput = 150 << 20;
 
     /// <summary>The copy that comes with the program. Set once at start-up.</summary>
     public static Qpdf? Shared { get; set; }

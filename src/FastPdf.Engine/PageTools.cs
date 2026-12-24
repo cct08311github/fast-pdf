@@ -73,7 +73,7 @@ public sealed class PageTools(Qpdf qpdf)
         catch
         {
             // Half a set of parts would look like a complete one.
-            foreach (var path in outputs.Take(done)) File.Delete(path);
+            foreach (var path in outputs.Take(done)) PdfDocument.TryDelete(path);
             throw;
         }
         return outputs;
@@ -91,12 +91,11 @@ public sealed class PageTools(Qpdf qpdf)
         {
             await qpdf.RunAsync([.. arguments, temp], password, ct).ConfigureAwait(false);
             await CheckAsync(temp, password, pages, encrypted).ConfigureAwait(false);
-            if (overwrite && File.Exists(output)) File.Replace(temp, output, null, ignoreMetadataErrors: true);
-            else File.Move(temp, output, overwrite: false);
+            await PdfDocument.PutInPlaceAsync(temp, output, overwrite).ConfigureAwait(false);
         }
         finally
         {
-            File.Delete(temp);
+            PdfDocument.TryDelete(temp);
         }
     }
 

@@ -102,6 +102,7 @@ internal sealed class PersonalDataWindow : ToolWindow
     public async Task LookAsync()
     {
         var skipped = new List<int>();
+        var checkedPages = 0;
         _looking = true;
         try
         {
@@ -110,6 +111,7 @@ internal sealed class PersonalDataWindow : ToolWindow
                 var found = await _document.FindPersonalDataAsync(page, _closed.Token);
                 if (!found.IsChecked) skipped.Add(page + 1);
                 foreach (var hit in found.Hits.Where(h => !h.Place.Rects.All(r => IsMarked(h.Place.Page, r)))) _entries.Add(new Entry(hit));
+                checkedPages = page + 1;
                 if (page % 10 == 9) Tell($"尋找中 {page + 1} / {_document.PageCount} 頁");
             }
         }
@@ -121,11 +123,13 @@ internal sealed class PersonalDataWindow : ToolWindow
         }
         finally { _looking = false; }
         Count();
-        if (skipped.Count == 0) return;
         const int most = 12;
         var ranges = PageRanges.Join(skipped);
-        _unchecked.Text = $"第 {string.Join("、", ranges.Take(most))}{(ranges.Count > most ? "…" : "")} 頁沒有可以檢查的文字（例如掃描頁），請自己看過並框選。";
-        _unchecked.IsVisible = true;
+        var notes = new List<string>();
+        if (checkedPages < _document.PageCount) notes.Add($"找到的項目太多，只檢查到第 {checkedPages} 頁，後面的頁面沒有檢查。");
+        if (skipped.Count > 0) notes.Add($"第 {string.Join("、", ranges.Take(most))}{(ranges.Count > most ? "…" : "")} 頁沒有可以檢查的文字（例如掃描頁），請自己看過並框選。");
+        _unchecked.Text = string.Join('\n', notes);
+        _unchecked.IsVisible = notes.Count > 0;
     }
 
     private bool IsMarked(int page, PageRect r) =>
@@ -190,7 +194,12 @@ internal sealed class CleanFileWindow : ToolWindow
         if (!_askedAboutRest)
         {
             Tell("檢查其他地方有沒有相同的文字…");
-            var rest = await _document.FindUnmarkedAsync([.. _marks], null, ct);
+            var (rest, skipped) = await _document.FindUnmarkedAsync([.. _marks], null, ct);
+            if (skipped > 0)
+            {
+                await Dialogs.ShowAsync(this, "有些文字沒有檢查", $"標示的文字很多或很長，其中 {skipped} 行沒有檢查是否也出現在其他地方。\n\n請自己用搜尋確認其他頁面。");
+                Tell("");
+            }
             if (rest.Count > 0)
             {
                 var places = rest.SelectMany(r => r.Hits).ToArray();

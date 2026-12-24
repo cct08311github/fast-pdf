@@ -13,6 +13,9 @@ public sealed record RedactionResult(int Areas, IReadOnlyList<int> Pages, IReadO
 /// <summary>Words that were marked in one place and also stand in others.</summary>
 public sealed record RepeatedText(string Text, IReadOnlyList<SearchHit> Hits);
 
+/// <param name="Skipped">How many marked lines were not looked for.</param>
+public sealed record RepeatedTexts(IReadOnlyList<RepeatedText> Found, int Skipped);
+
 /// <summary>What a page holds that may be personal data. Not checked means that a person has to look at the page.</summary>
 public sealed record PersonalDataPage(IReadOnlyList<PersonalDataHit> Hits, bool IsChecked);
 
@@ -43,15 +46,21 @@ public sealed partial class PdfDocument
         }
     }, ct);
 
-    /// <summary>Finds the words of the marked areas in places that are not marked.</summary>
-    public async Task<IReadOnlyList<RepeatedText>> FindUnmarkedAsync(IReadOnlyList<RedactionArea> areas, IProgress<int>? progress = null, CancellationToken ct = default)
+    /// <summary>Finds the words of the marked areas in places that are not marked. Very many or very long ones are left out and counted.</summary>
+    public async Task<RepeatedTexts> FindUnmarkedAsync(IReadOnlyList<RedactionArea> areas, IProgress<int>? progress = null, CancellationToken ct = default)
     {
         const int longest = 200, mostTexts = 300;
         var texts = new Dictionary<string, string>();
+        var skipped = new HashSet<string>();
         foreach (var group in areas.GroupBy(a => a.Page))
             foreach (var text in await PdfWorker.Shared.RunAsync(PdfPriority.Search, () => TextsUnder(group.Key, group), ct).ConfigureAwait(false))
-                if (FoldedText.FoldQuery(text) is { Length: <= longest } folded && IsTelling(folded) && texts.Count < mostTexts) texts.TryAdd(folded, text.Trim());
-        if (texts.Count == 0) return [];
+            {
+                var folded = FoldedText.FoldQuery(text);
+                if (!IsTelling(folded) || texts.ContainsKey(folded)) continue;
+                if (folded.Length <= longest && texts.Count < mostTexts) texts.Add(folded, text.Trim());
+                else skipped.Add(folded);
+            }
+        if (texts.Count == 0) return new RepeatedTexts([], skipped.Count);
         var found = texts.ToDictionary(t => t.Key, _ => new List<SearchHit>());
         var marked = areas.ToLookup(a => a.Page, a => a.Bounds);
         for (var page = 0; page < PageCount; page++)
@@ -61,7 +70,7 @@ public sealed partial class PdfDocument
                     if (!hit.Rects.All(r => marked[page].Any(a => CoversMiddle(a, r)))) found[folded].Add(hit);
             progress?.Report(page + 1);
         }
-        return [.. found.Where(f => f.Value.Count > 0).Select(f => new RepeatedText(texts[f.Key], f.Value))];
+        return new RepeatedTexts([.. found.Where(f => f.Value.Count > 0).Select(f => new RepeatedText(texts[f.Key], f.Value))], skipped.Count);
 
         // One short number or one character is in too many places to say anything.
         static bool IsTelling(string text) => text.Length >= 4 || text.Length >= 2 && text.All(c => c >= 0x2E80);

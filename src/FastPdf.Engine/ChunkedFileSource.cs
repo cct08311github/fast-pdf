@@ -15,6 +15,8 @@ public sealed class ChunkedFileSource : IDisposable, IByteSource
 
     /// <summary>All open files together keep at most this much in memory; further files keep only recent blocks.</summary>
     private const long SharedLimit = 1L << 30;
+    /// <summary>A file on a server can claim any length without having it.</summary>
+    private const long LongestFile = 1L << 40;
     private const int RecentChunks = 64;
     private const int PrefetchAttempts = 30;
     private static long _shared;
@@ -51,6 +53,11 @@ public sealed class ChunkedFileSource : IDisposable, IByteSource
         FilePath = path;
         _file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, FileOptions.RandomAccess);
         Length = RandomAccess.GetLength(_file);
+        if (Length > LongestFile)
+        {
+            _file.Dispose();
+            throw new IOException("The file is too large.");
+        }
         LastWriteUtc = File.GetLastWriteTimeUtc(_file);
         _chunks = new byte[(Length + ChunkSize - 1) / ChunkSize][];
         _keepAll = !isLocal && Length <= FullCacheLimit && Interlocked.Add(ref _shared, Length) <= SharedLimit;

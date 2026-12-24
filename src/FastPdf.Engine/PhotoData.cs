@@ -143,8 +143,9 @@ internal static class PhotoData
 
     public static byte[]? CleanJpeg2000(byte[] data)
     {
-        // Only the picture, without a file around it. Comments in it are not looked for.
-        if (data.AsSpan().StartsWith((ReadOnlySpan<byte>)[0xFF, 0x4F, 0xFF, 0x51])) return data;
+        // Only the picture, without a file around it.
+        if (data.AsSpan().StartsWith((ReadOnlySpan<byte>)[0xFF, 0x4F, 0xFF, 0x51])) return WithoutComments(data);
+        Span<byte> box = stackalloc byte[8];
         using var output = new MemoryStream(data.Length);
         for (long at = 0; at < data.Length;)
         {
@@ -154,10 +155,42 @@ internal static class PhotoData
             if (length == 1 && head.Length >= 16) length = (long)Math.Min(BinaryPrimitives.ReadUInt64BigEndian(head[8..]), long.MaxValue / 2);
             else if (length == 0) length = data.Length - at;
             if (length < 8 || at + length > data.Length) return null;
-            if (head.Slice(4, 4) is var kind && (kind.SequenceEqual("jP  "u8) || kind.SequenceEqual("ftyp"u8) || kind.SequenceEqual("jp2h"u8) || kind.SequenceEqual("jpch"u8) || kind.SequenceEqual("jplh"u8) || kind.SequenceEqual("jp2c"u8) || kind.SequenceEqual("rreq"u8)))
+            if (head.Slice(4, 4) is var kind && (kind.SequenceEqual("jP  "u8) || kind.SequenceEqual("ftyp"u8) || kind.SequenceEqual("jp2h"u8) || kind.SequenceEqual("jpch"u8) || kind.SequenceEqual("jplh"u8) || kind.SequenceEqual("rreq"u8)))
                 output.Write(data, (int)at, (int)length);
+            else if (kind.SequenceEqual("jp2c"u8))
+            {
+                var start = BinaryPrimitives.ReadUInt32BigEndian(head) == 1 ? 16 : 8;
+                if (length < start || WithoutComments(head[start..(int)length]) is not { } picture) return null;
+                BinaryPrimitives.WriteUInt32BigEndian(box, (uint)picture.Length + 8);
+                kind.CopyTo(box[4..]);
+                output.Write(box);
+                output.Write(picture);
+            }
             at += length;
         }
         return output.ToArray();
+    }
+
+    /// <summary>Takes out the comments at the start of the picture data. Null when it is not built the way it should be.</summary>
+    private static byte[]? WithoutComments(ReadOnlySpan<byte> data)
+    {
+        const ushort startOfTile = 0xFF90, comment = 0xFF64;
+        if (!data.StartsWith((ReadOnlySpan<byte>)[0xFF, 0x4F, 0xFF, 0x51])) return null;
+        using var output = new MemoryStream(data.Length);
+        output.Write(data[..2]);
+        for (var at = 2; at + 4 <= data.Length;)
+        {
+            var marker = BinaryPrimitives.ReadUInt16BigEndian(data[at..]);
+            if (marker == startOfTile)
+            {
+                output.Write(data[at..]);
+                return output.ToArray();
+            }
+            var length = 2 + BinaryPrimitives.ReadUInt16BigEndian(data[(at + 2)..]);
+            if (marker < 0xFF00 || length < 4 || at + length > data.Length) return null;
+            if (marker != comment) output.Write(data.Slice(at, length));
+            at += length;
+        }
+        return null;
     }
 }

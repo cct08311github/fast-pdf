@@ -187,10 +187,10 @@ public sealed class RedactionTests : IDisposable
     {
         var doc = await PdfDocument.OpenAsync(MakeFile());
         var areas = await AreasOf(doc, 0, "Again");
-        var repeated = Assert.Single(await doc.FindUnmarkedAsync(areas));
+        var repeated = Assert.Single((await doc.FindUnmarkedAsync(areas)).Found);
         Assert.Equal("Again", repeated.Text);
         Assert.Equal(2, Assert.Single(repeated.Hits).Page);
-        Assert.Empty(await doc.FindUnmarkedAsync([.. areas, .. await AreasOf(doc, 2, "Again")]));
+        Assert.Empty((await doc.FindUnmarkedAsync([.. areas, .. await AreasOf(doc, 2, "Again")])).Found);
         await doc.CloseAsync();
     }
 
@@ -245,6 +245,7 @@ public sealed class RedactionTests : IDisposable
     [InlineData("出生日期：民國80年1月2日", "民國80年1月2日", PersonalDataKind.Birthday)]
     [InlineData("姓名：王小明 性別：男", "王小明", PersonalDataKind.Name)]
     [InlineData("姓名 王小明 性別 男", "王小明", PersonalDataKind.Name)]
+    [InlineData("信箱 a123456789@example.com 備用", "a123456789@example.com", PersonalDataKind.Email)]
     [InlineData("申請人 王小明 性別 男", "王小明", PersonalDataKind.Name)]
     [InlineData("戶名　陳大文", "陳大文", PersonalDataKind.Name)]
     [InlineData("4111-1111-1111-1111 12/28", "4111-1111-1111-1111", PersonalDataKind.Card)]

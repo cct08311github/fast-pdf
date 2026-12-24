@@ -77,7 +77,7 @@ internal sealed class HiddenData
         try
         {
             var data = await FindAsync(qpdf, file, temp, ct).ConfigureAwait(false);
-            return data._changed.Count == 0 && data.UnclearPages().Count == 0;
+            return data._changed.Count == 0 && data._unclear.Count == 0;
         }
         finally
         {
