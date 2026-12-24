@@ -81,13 +81,14 @@ internal static partial class Program
 internal sealed class FastPdfApp(StartOptions options, AppState state, SingleInstance? instance) : Application
 {
     private bool _isTelling;
+    private long _quietUntil;
 
     /// <summary>The last resort. Without it one forgotten case would end the program, with the changes in every tab.</summary>
     private void OnUnhandled(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
         e.Handled = true;
         Timing.Log($"unexpected: {e.Exception.GetType().Name}");
-        if (_isTelling || ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime { MainWindow: { IsVisible: true } window }) return;
+        if (_isTelling || Environment.TickCount64 < _quietUntil || ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime { MainWindow: { IsVisible: true } window }) return;
         _ = TellAsync(window, e.Exception);
     }
 
@@ -95,7 +96,11 @@ internal sealed class FastPdfApp(StartOptions options, AppState state, SingleIns
     {
         _isTelling = true;
         try { await Dialogs.ShowAsync(window, "發生沒有預期的問題", $"剛才的動作可能沒有完成。\n{Problems.Explain(problem)}\n\n請先用「另存新檔」保留還沒儲存的修改，再關閉並重新開啟 FastPdf。"); }
-        finally { _isTelling = false; }
+        finally
+        {
+            // A problem that comes again with every drawing must leave time to save.
+            (_isTelling, _quietUntil) = (false, Environment.TickCount64 + 30_000);
+        }
     }
 
     public override void Initialize()

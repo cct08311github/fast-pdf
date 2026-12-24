@@ -233,7 +233,7 @@ public sealed class SharedResourceTests : IDisposable
         var objects = kind switch
         {
             "content" => TwoPages("/Properties << /L 15 0 R >>", $"/OC /L BDC {pale} EMC"),
-            "untyped" => TwoPages("/Properties << /L << /Name (SECRETlayer) >> >>", $"/OC /L BDC {pale} EMC"),
+            "untyped" => TwoPages("/Properties << /L << /Name (SECRETlayer) >> >>", $"1 /OC /L BDC {pale} EMC"),
             "form" => TwoPages("/XObject << /Fx 12 0 R >>", "/Fx Do"),
             _ => TwoPages("", "", "/Annots [18 0 R]"),
         };

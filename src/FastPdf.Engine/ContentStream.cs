@@ -137,7 +137,7 @@ internal sealed class ContentStream
 
     private void NoteUse(string operation, List<Token> operands)
     {
-        if (operation == "BDC" && operands.Count >= 2 && operands[0] is { Kind: Kind.Name } tag && NameOf(tag) == "OC") Uses.Add(LayerUse);
+        if (operation == "BDC" && operands.SkipLast(1).Any(o => o.Kind == Kind.Name && NameOf(o) == "OC")) Uses.Add(LayerUse);
         var (kind, fromEnd) = operation switch
         {
             "Do" => ("/XObject", 1), "Tf" => ("/Font", 2), "gs" => ("/ExtGState", 1), "sh" => ("/Shading", 1), "scn" or "SCN" => ("/Pattern", 1),
