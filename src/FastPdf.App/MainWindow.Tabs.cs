@@ -211,6 +211,7 @@ internal sealed partial class MainWindow
                 if (tab is { View: not null, WhenOpen: { } next }) next();
             }
             tab.WhenOpen = null;
+            if (tab.Document is not null) _ = Inbox?.SeenAsync(tab.Path);
         }
     }
 
@@ -332,7 +333,7 @@ internal sealed partial class MainWindow
         _state.Save(_tabs.Select(t => t.Path).Where(p => !Attachments.IsCopy(p)), _current?.Path);
     }
 
-    private async Task CloseTabAsync(DocTab tab)
+    public async Task CloseTabAsync(DocTab tab)
     {
         await FinishEditorAsync();
         await IdleAsync();

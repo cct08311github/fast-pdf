@@ -25,6 +25,7 @@ internal static class Look
     public static readonly IBrush Bar = Rgb(0xF8FAFB);
     public static readonly IBrush Desk = Rgb(0xC5CDD5);
     public static readonly IBrush Problem = Rgb(0xB3261E);
+    public static readonly IBrush Unread = Rgb(0x2F6FDE);
     public static readonly IBrush PageEdge = Rgb(0xA9B3BD);
     public static readonly IBrush Hover = Rgb(0xE6EBEF);
     public static readonly IBrush Marker = Rgb(0xFFDC4A);
@@ -56,6 +57,10 @@ internal static class Look
     public const string SwapIcon = "M3,7 H16 M12.5,3.5 L16,7 L12.5,10.5 M17,13 H4 M7.5,9.5 L4,13 L7.5,16.5";
     public const string UpIcon = "M5,12.5 L10,7.5 L15,12.5";
     public const string DownIcon = "M5,7.5 L10,12.5 L15,7.5";
+    public const string LeftIcon = "M12.5,5 L7.5,10 L12.5,15";
+    public const string LaserIcon = "M3,17 L10,10 M12.5,7.5 A1.2,1.2 0 1 1 12.4,7.5 M12.5,2.5 V4 M17.5,7.5 H16 M16,4 L15,5";
+    public const string EditPenIcon = "M13.5,3 L17,6.5 L7,16.5 L3,17 L3.5,13 Z M11.5,5 L15,8.5";
+    public const string InboxIcon = "M3,11 L5.5,4 H14.5 L17,11 V16.5 H3 Z M3,11 H7.5 L8.5,13 H11.5 L12.5,11 H17";
     public const string RightIcon = "M7.5,5 L12.5,10 L7.5,15";
 
     public static string NameOf(AnnotationKind kind) => FastPdf.Engine.Markups.MarkupList.NameOf(kind);

@@ -94,6 +94,7 @@ internal sealed partial class MainWindow : Window
         var more = MenuButton(Look.Icon(Look.MoreIcon), "更多", "更多功能",
             [
                 ("另存新檔…（Ctrl+Shift+S）", async () => { if (_current is { Document: not null } tab) await SaveAsAsync(tab); }),
+                ("會議模式（F5）", MeetAsync), ("文件收件匣…", ShowInboxAsync),
                 ("對照閱讀與比對兩份 PDF…（Ctrl+Shift+D）", CompareAsync), ("匯出螢光筆與筆記…", ExportMarkupsAsync),
                 ("批次處理多個檔案…", BatchAsync),
                 ("搜尋資料夾…（Ctrl+Shift+F）", SearchFolderAsync), ("標註上的姓名…", ChangeAuthorAsync), ("設為預設 PDF 程式…", RegisterAsync), ("取消 PDF 關聯", UnregisterAsync), ("檔案總管與 Outlook 的預覽…", PreviewPaneAsync),
@@ -158,7 +159,9 @@ internal sealed partial class MainWindow : Window
         _body.Children.AddRange([_side, _empty, _host, _vertical, _horizontal, _notice]);
 
         var root = new DockPanel();
-        var tabs = new Border { Background = Look.Chrome, Child = _stripScroll, MinHeight = 39 };
+        var inbox = InboxButton();
+        DockPanel.SetDock(inbox, Dock.Right);
+        var tabs = new Border { Background = Look.Chrome, Child = new DockPanel { Children = { inbox, _stripScroll } }, MinHeight = 39 };
         DockPanel.SetDock(tabs, Dock.Top);
         DockPanel.SetDock(bar, Dock.Top);
         _editBar = EditBar();
@@ -192,6 +195,7 @@ internal sealed partial class MainWindow : Window
             else
             {
                 _ = RunSafely(CloseMissingAsync);
+                Dispatcher.UIThread.Post(() => StartInbox(Path.Combine(AppState.Folder, "inbox.txt")), DispatcherPriority.Background);
                 _ = Task.Run(Attachments.RemoveOld);
                 _ = Task.Run(PdfDocument.RemoveOldTemporaryFiles);
             }
@@ -293,12 +297,14 @@ internal sealed partial class MainWindow : Window
         folder.Click += (_, _) => _ = RunSafely(SearchFolderAsync);
         var batch = new Button { Content = "批次處理多個檔案…", Padding = new Thickness(18, 8), HorizontalAlignment = HorizontalAlignment.Center };
         batch.Click += (_, _) => _ = RunSafely(BatchAsync);
+        var inbox = new Button { Content = "文件收件匣…", Padding = new Thickness(18, 8), HorizontalAlignment = HorizontalAlignment.Center };
+        inbox.Click += (_, _) => _ = RunSafely(ShowInboxAsync);
         return new StackPanel
         {
             Spacing = 14, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
             Children =
             {
-                open, merge, folder, batch,
+                open, merge, folder, inbox, batch,
                 new TextBlock { Text = "也可以把檔案或郵件附件直接拖進這個視窗", Foreground = Look.QuietInk, HorizontalAlignment = HorizontalAlignment.Center },
             },
         };
@@ -385,6 +391,7 @@ internal sealed partial class MainWindow : Window
             (KeyModifiers.None, Key.F3) => () => _current?.Panel?.Search.Next(1),
             (shift, Key.F3) => () => _current?.Panel?.Search.Next(-1),
             (KeyModifiers.None, Key.F4) => () => SetPanel(!_state.PanelOpen, null),
+            (KeyModifiers.None, Key.F5) when document is not null => () => _ = RunSafely(MeetAsync),
             (control, Key.W) when _current is { } tab => () => _ = RunSafely(() => CloseTabAsync(tab)),
             (control, Key.Tab) when _tabs.Count > 1 => () => MoveTab(1),
             (control | shift, Key.Tab) when _tabs.Count > 1 => () => MoveTab(-1),
@@ -411,7 +418,7 @@ internal sealed partial class MainWindow : Window
         };
         if (action is null) return;
         // Lists and buttons in the side panel and the toolbar keep their own keys.
-        if (e.KeyModifiers is KeyModifiers.None or shift && e.Key is not (Key.F3 or Key.F4 or Key.Escape or Key.Delete) && view?.IsFocused != true) return;
+        if (e.KeyModifiers is KeyModifiers.None or shift && e.Key is not (Key.F3 or Key.F4 or Key.F5 or Key.Escape or Key.Delete) && view?.IsFocused != true) return;
         action();
         e.Handled = true;
     }

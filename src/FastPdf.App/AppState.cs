@@ -10,8 +10,9 @@ namespace FastPdf.App;
 internal sealed class AppState
 {
     private const int MaxSeen = 300, MaxTabs = 100;
-    private static readonly string FilePath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FastPdf", "state.txt");
+    /// <summary>Where the program keeps what it remembers.</summary>
+    public static string Folder { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FastPdf");
+    private static readonly string FilePath = Path.Combine(Folder, "state.txt");
 
     /// <summary>Where documents were left, the most recent one last.</summary>
     private readonly List<(string Path, ViewState State)> _seen = [];

@@ -264,6 +264,7 @@ internal sealed partial class MainWindow
         UpdateHeader(tab);
         UpdateCommands();
         Notify(message);
+        _ = Inbox?.SeenAsync(tab.Path);
     }
 
     /// <summary>Asks for a file name. Windows asks before an existing file is replaced.</summary>
