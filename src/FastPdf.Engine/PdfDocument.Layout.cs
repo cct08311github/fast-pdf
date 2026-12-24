@@ -3,7 +3,11 @@ using System.Runtime.InteropServices;
 namespace FastPdf.Engine;
 
 /// <summary>How letters look. Size is in points as displayed.</summary>
-public sealed record TextLook(string Font, double Size, bool Bold, bool Italic, PdfColor Color, FontKind Kind = FontKind.Plain);
+public sealed record TextLook(string Font, double Size, bool Bold, bool Italic, PdfColor Color, FontKind Kind = FontKind.Plain)
+{
+    /// <summary>What is behind light letters, which could not be seen on white paper.</summary>
+    public PdfColor? Back { get; init; }
+}
 
 /// <summary>What to use when a computer does not have the font.</summary>
 public enum FontKind { Plain, Serif, Fixed }
@@ -32,6 +36,14 @@ public sealed partial class PdfDocument
     private const int MaxFormDepth = 8, MaxRules = 50_000, SegmentLine = 0, SegmentCurve = 1, SegmentMove = 2;
     private const double ThinnestArea = 3;
 
+    private static readonly string[] HeavyNames = ["Bold", "Black", "Heavy", "Demi", "粗"];
+    // Their thin and thick letters have different names, so the thickness that a file states adds nothing. It is often wrong.
+    private static readonly string[] KnownNames = ["TimesNewRoman", "Times-", "Arial", "Helvetica", "Calibri", "Cambria", "Georgia", "Verdana", "Tahoma", "Courier", "Garamond", "Regular", "Roman", "Light", "Book"];
+
+    private static bool Heavy(string font) => HeavyNames.Any(n => font.Contains(n, StringComparison.OrdinalIgnoreCase));
+
+    private static bool Known(string font) => font.Replace(" ", "", StringComparison.Ordinal) is var name && KnownNames.Any(n => name.Contains(n, StringComparison.OrdinalIgnoreCase));
+
     /// <summary>Reads what is on a page and where, for turning it into another kind of document.</summary>
     public Task<PageLayout> ReadLayoutAsync(int pageIndex, CancellationToken ct = default) =>
         PdfWorker.Shared.RunAsync(PdfPriority.Print, () => WithText(pageIndex, (page, text) => ReadLayout(page, text, pageIndex)), ct);
@@ -47,7 +59,15 @@ public sealed partial class PdfDocument
             index++;
             Visit(obj, toDisplay, 0, index);
         }
-        return new PageLayout(PageSizes[pageIndex], glyphs, rules, fills, images, drawings, unreadable);
+        // What lies outside the visible page must not appear in the new document.
+        var size = PageSizes[pageIndex];
+        bool Shown(PageRect r) => r.X < size.Width && r.Y < size.Height && r.X + r.Width > 0 && r.Y + r.Height > 0;
+        glyphs.RemoveAll(g => (g.X + g.Right) / 2 is var middle && (middle < 0 || middle > size.Width) || g.Baseline < 0 || g.Baseline - g.Size * 0.4 > size.Height);
+        rules.RemoveAll(r => !Shown(new PageRect(r.X1, r.Y1, r.X2 - r.X1 + 0.01, r.Y2 - r.Y1 + 0.01)));
+        fills.RemoveAll(f => !Shown(f.Item1));
+        images.RemoveAll(i => !Shown(i.Bounds));
+        drawings.RemoveAll(d => !Shown(d));
+        return new PageLayout(size, glyphs, rules, fills, images, drawings, unreadable);
 
         void Visit(nint obj, Affine outer, int depth, int top)
         {
@@ -97,7 +117,10 @@ public sealed partial class PdfDocument
                 space |= unicode == ' ';
                 continue;
             }
-            if (unicode is 0 or 2 or 0xFFFE or 0xFFFF or 0xFEFF) continue;
+            // PDFium's sign for a hyphen that only divides a word at the end of a line.
+            const int divider = 2;
+            if (unicode == divider) unicode = 0xAD;
+            if (unicode is 0 or 0xFFFE or 0xFFFF or 0xFEFF) continue;
             // Some files do not say which letters their fonts show.
             if (unicode is < 32 and not (9 or 10 or 13) or >= 0xE100 and < 0xF000) unreadable++;
             var obj = Native.FPDFText_GetTextObject(text, i);
@@ -105,7 +128,9 @@ public sealed partial class PdfDocument
             if (Native.FPDFText_GetCharOrigin(text, i, out var x, out var y) == 0 || Native.FPDFText_GetLooseCharBox(text, i, out var box) == 0) continue;
             var matrix = new Affine(m.A, m.B, m.C, m.D, 0, 0).Then(toDisplay with { E = 0, F = 0 });
             var size = Native.FPDFText_GetFontSize(text, i) * Math.Sqrt(matrix.C * matrix.C + matrix.D * matrix.D);
-            if (size < 0.5) continue;
+            // Nobody can read smaller letters. Some programs hide their name that way.
+            const double least = 2;
+            if (size < least) continue;
             var start = toDisplay.Map(x, y);
             var area = Around([toDisplay.Map(box.Left, box.Bottom), toDisplay.Map(box.Right, box.Top)]);
             // Only level writing becomes text. Anything else stays a picture.
@@ -125,7 +150,7 @@ public sealed partial class PdfDocument
             {
                 var name = FontNameOf(font);
                 Native.FPDFFont_GetItalicAngle(font, out var angle);
-                look = new TextLook(name, size, thick || Native.FPDFFont_GetWeight(font) >= 600 || name.Contains("Bold", StringComparison.OrdinalIgnoreCase),
+                look = new TextLook(name, size, thick || Heavy(name) || Native.FPDFFont_GetWeight(font) >= 600 && !Known(name),
                     angle != 0 || name.Contains("Italic", StringComparison.OrdinalIgnoreCase) || name.Contains("Oblique", StringComparison.OrdinalIgnoreCase),
                     new PdfColor((byte)r, (byte)g, (byte)b), Native.FPDFFont_GetFlags(font) is var flags && (flags & 1) != 0 ? FontKind.Fixed : (flags & 2) != 0 ? FontKind.Serif : FontKind.Plain);
                 look = known.TryGetValue(look, out var same) ? same : look;

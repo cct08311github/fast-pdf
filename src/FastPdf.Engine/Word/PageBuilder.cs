@@ -8,15 +8,19 @@ internal static class PageBuilder
     {
         var whole = page.Size.Width * page.Size.Height;
         var result = new List<(PageRect Area, bool WithText)>();
-        // A page whose letters cannot be read is only a picture.
-        if (page.Unreadable > 10 && page.Unreadable > page.Glyphs.Count / 4) return [(new PageRect(0, 0, page.Size.Width, page.Size.Height), true)];
+        // A page whose letters cannot be read, or stand below each other, is only a picture.
+        if (IsUpright(page.Glyphs) || page.Unreadable > 10 && page.Unreadable > page.Glyphs.Count / 4) return [(new PageRect(0, 0, page.Size.Width, page.Size.Height), true)];
         var images = new List<PageRect>();
         foreach (var image in page.Images)
         {
             var area = Clip(image.Bounds, page.Size);
             if (area.Width < 4 || area.Height < 4) continue;
             // A picture behind a page of text is a scan with recognised text, or a background.
-            if (area.Width * area.Height > whole * 0.7 && page.Glyphs.Count > 30) continue;
+            if (area.Width * area.Height > whole * 0.7)
+            {
+                if (page.Glyphs.Count <= 30) return [(area, true)];
+                continue;
+            }
             images.Add(area);
         }
         // Drawings: shapes with curves or slanted lines, and everything that touches them.
@@ -28,17 +32,36 @@ internal static class PageBuilder
         if (clusters.Count > 0)
             foreach (var fill in page.Fills)
                 if (clusters.Any(c => Touch(c.Area, fill.Area, 1)) && fill.Area.Width * fill.Area.Height < whole * 0.4) Add(fill.Area, 1);
+        // Straight lines that touch a drawing belong to it, and so do the letters that stand at its edges.
+        foreach (var rule in clusters.Count > 0 ? page.Rules : [])
+            if (new PageRect(rule.X1, rule.Y1, rule.X2 - rule.X1, rule.Y2 - rule.Y1) is var line && line.Width < page.Size.Width * 0.6 && clusters.Any(c => Touch(c.Area, line, 1))) Add(line, 0);
+        for (var i = 0; i < clusters.Count; i++) clusters[i] = (Widen(clusters[i].Area), clusters[i].Count);
         foreach (var (area, count) in clusters)
             if (area.Width > 24 && area.Height > 24 && area.Width * area.Height < whole * 0.75 && (count > 2 || TextIn(area) < 20))
+            {
+                // The drawing shows the pictures in it.
+                result.RemoveAll(r => r.Area.X + r.Area.Width / 2 > area.X && r.Area.X + r.Area.Width / 2 < area.X + area.Width && r.Area.Y + r.Area.Height / 2 > area.Y && r.Area.Y + r.Area.Height / 2 < area.Y + area.Height);
                 result.Add((new PageRect(area.X - 1, area.Y - 1, area.Width + 2, area.Height + 2), true));
+            }
         return result;
 
         int TextIn(PageRect area) => page.Glyphs.Count(g => g.X > area.X && g.X < area.X + area.Width && g.Baseline > area.Y && g.Baseline < area.Y + area.Height);
 
+        PageRect Widen(PageRect area)
+        {
+            const double near = 4, most = 60;
+            double left = area.X, right = area.X + area.Width;
+            foreach (var glyph in page.Glyphs.Where(g => g.Baseline > area.Y && g.Baseline < area.Y + area.Height).OrderByDescending(g => g.X))
+                if (glyph.X < left && glyph.Right > left - near && glyph.X > area.X - most) left = glyph.X;
+            foreach (var glyph in page.Glyphs.Where(g => g.Baseline > area.Y && g.Baseline < area.Y + area.Height).OrderBy(g => g.X))
+                if (glyph.Right > right && glyph.X < right + near && glyph.Right < area.X + area.Width + most) right = glyph.Right;
+            return area with { X = left, Width = right - left };
+        }
+
         void Add(PageRect area, int count)
         {
             for (var i = clusters.Count - 1; i >= 0; i--)
-                if (Touch(clusters[i].Area, area, 6))
+                if (Touch(clusters[i].Area, area, 12))
                 {
                     area = Join(area, clusters[i].Area);
                     count += clusters[i].Count;
@@ -47,6 +70,15 @@ internal static class PageBuilder
                 }
             clusters.Add((area, count));
         }
+    }
+
+    /// <summary>Whether the text runs from top to bottom.</summary>
+    private static bool IsUpright(IReadOnlyList<Glyph> glyphs)
+    {
+        const int least = 20;
+        var letters = glyphs.Where(g => g.Text != " ").ToList();
+        var down = letters.Zip(letters.Skip(1), (a, b) => Letters.IsAsian(a.Text) && Math.Abs(b.X - a.X) < a.Size * 0.6 && b.Baseline - a.Baseline > a.Size * 0.7 && b.Baseline - a.Baseline < a.Size * 2).Count(x => x);
+        return down > least && down > letters.Count / 2;
     }
 
     public static bool Touch(PageRect a, PageRect b, double near) =>
@@ -75,9 +107,7 @@ internal static class PageBuilder
                 blocks.Add(table);
                 rules.RemoveAll(group.Contains);
             }
-        foreach (var picture in pictures)
-            blocks.Add(segments.Any(s => s.Middle < picture.Area.X + picture.Area.Width + 200 && s.Baseline > picture.Area.Y + 2 && s.Top < picture.Area.Y + picture.Area.Height - 2)
-                ? new Picture { Area = picture.Area, Png = picture.Png, Floating = true } : picture);
+        blocks.AddRange(pictures);
 
         var bands = new List<Band>();
         Split(segments, 0, page.Size.Height);
@@ -100,7 +130,8 @@ internal static class PageBuilder
                     }
                 var places = parts.Select(p => (Left: p.Min(s => s.X), Right: Usual(p))).ToList();
                 var end = text.Any(s => s.Baseline > gutter.Bottom) ? gutter.Bottom : bottom;
-                var columns = parts.Select((p, i) => Fill(p, places[i].Left, places[i].Right, gutter.Top - 20, end)).ToList();
+                var columns = parts.Select((p, i) => Fill(p, places[i].Left, places[i].Right, gutter.Top - 20, end,
+                    i == 0 ? double.MinValue : (places[i - 1].Right + places[i].Left) / 2, i == parts.Count - 1 ? double.MaxValue : (places[i].Right + places[i + 1].Left) / 2)).ToList();
                 bands.Add(new Band { Left = places[0].Left, Right = places[^1].Right, Top = middle.Min(s => s.Top), Columns = columns, Places = places });
                 Split([.. text.Where(s => s.Baseline > gutter.Bottom)], end, bottom);
                 return;
@@ -112,11 +143,25 @@ internal static class PageBuilder
         // Where most lines of a column end. A few letters may stick out.
         static double Usual(List<Segment> column) => column.Select(s => s.Right).OrderDescending().ElementAt(Math.Min(column.Count / 12, column.Count - 1));
 
-        // Everything in one column, from top to bottom.
-        List<Block> Fill(List<Segment> text, double from, double to, double top, double bottom)
+        // A picture with text next to it keeps its place on the page.
+        Picture Beside(Picture picture, List<Segment> text, double middle)
         {
-            var all = blocks.Where(b => b.Area.Y + b.Area.Height / 2 >= top && b.Area.Y + b.Area.Height / 2 < bottom && b.Area.X + b.Area.Width / 2 > from - 30 && b.Area.X + b.Area.Width / 2 < to + 30).ToList();
+            var beside = text.Where(s => s.Baseline > picture.Area.Y + 2 && s.Top < picture.Area.Y + picture.Area.Height - 2).ToList();
+            if (beside.Count == 0 && picture.Area.Height <= page.Size.Height * 0.7) return picture;
+            return new Picture
+            {
+                Area = picture.Area, Png = picture.Png, Floating = true,
+                Alone = beside.All(s => s.X > picture.Area.X + picture.Area.Width - 2 || Math.Abs(s.Middle - middle) < 4),
+            };
+        }
+
+        // Everything in one column, from top to bottom.
+        List<Block> Fill(List<Segment> text, double from, double to, double top, double bottom, double first = double.MinValue, double last = double.MaxValue)
+        {
+            var all = blocks.Where(b => b.Area.Y + b.Area.Height / 2 >= top && b.Area.Y + b.Area.Height / 2 < bottom && b.Area.X + b.Area.Width / 2 is var middle && middle > first && middle <= last).ToList();
             blocks.RemoveAll(all.Contains);
+            for (var i = 0; i < all.Count; i++)
+                if (all[i] is Picture picture) all[i] = Beside(picture, text, (from + to) / 2);
             text = [.. text];
             all.AddRange(TableFinder.FromText(text, rules, page.Fills));
             // Text between two other blocks is read on its own.
@@ -222,17 +267,22 @@ internal static class PageBuilder
                 if (one.Count < least || two.Count < least || !Full(one) || !Full(two)) return;
                 // Rows that only one side has at the ends belong to the text above or below.
                 var top = Math.Max(one.Min(s => s.Baseline), two.Min(s => s.Baseline)) - run[0].Size * 2;
+                // Unless they are many: then the other side has a picture there.
+                var early = run.Where(s => s.Baseline <= top).ToList();
+                if (early.Count >= least - 1 && early.Average(s => s.Width) > Math.Min(Width(one), Width(two)) * 0.6) top = double.MinValue;
                 most = to - from;
                 best = (x, run.Where(s => s.Baseline > top).Min(s => s.Baseline) - 0.1, run[^1].Baseline + 0.1);
             }
         }
         return best;
 
+        static double Width(List<Segment> column) => column.Max(s => s.Right) - column.Min(s => s.X);
+
         // Running text fills most lines of its column.
         static bool Full(List<Segment> column)
         {
-            double width = column.Max(s => s.Right) - column.Min(s => s.X);
-            return column.Count(s => s.Width > width * 0.7) >= column.Count * 0.5 && column.Average(s => s.Glyphs.Count) > 12;
+            var width = Width(column);
+            return column.Count(s => s.Width > width * 0.7) >= column.Count * 0.5 && column.Average(s => s.Width / s.Size) > 11;
         }
     }
 }

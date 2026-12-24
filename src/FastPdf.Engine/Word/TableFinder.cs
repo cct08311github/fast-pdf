@@ -18,13 +18,19 @@ internal static class TableFinder
     public static Table? FromRules(List<Rule> rules, List<Segment> segments, IReadOnlyList<(PageRect Area, PdfColor Color)> fills)
     {
         var level = rules.Where(r => r.IsLevel).ToList();
-        var upright = rules.Where(r => !r.IsLevel).ToList();
+        // The corners of some tables are drawn as small squares, which are no lines.
+        var upright = rules.Where(r => !r.IsLevel && r.Y2 - r.Y1 > Math.Max(2, r.Width * 1.5)).ToList();
         if (level.Count < 2 || upright.Count < 1) return null;
         var ys = Places(level.Select(r => r.Y1));
         var xs = Places(upright.Select(r => r.X1).Append(level.Min(r => r.X1)).Append(level.Max(r => r.X2)));
+        var (lined, walls) = (ys.ToHashSet(), xs.ToHashSet());
+        AddColumns(xs, ys, segments);
+        AddRows(xs, ys, segments);
         int rows = ys.Count - 1, columns = xs.Count - 1;
         const int most = 400;
-        if (rows < 1 || columns < 1 || rows * columns < 2 || rows > most || columns > 63) return null;
+        // A single box around a few lines, such as a notice.
+        const double highestBox = 300;
+        if (rows < 1 || columns < 1 || rows * columns < 2 && ys[^1] - ys[0] > highestBox || rows > most || columns > 63) return null;
 
         // Whether there is a line on the left of a cell, or above it.
         var beside = new bool[rows, columns + 1];
@@ -42,7 +48,14 @@ internal static class TableFinder
 
         var inside = segments.Where(s => s.Middle > xs[0] && s.Middle < xs[^1] && s.Baseline > ys[0] && s.Top < ys[^1]).ToList();
         if (inside.Count == 0) return null;
-        // Text that crosses a line means that this is a drawing and not a table.
+        // Places without a line, which only the text shows, also divide cells. Text that crosses one keeps its cells together.
+        var (wallShown, lineShown) = ((bool[,])beside.Clone(), (bool[,])above.Clone());
+        for (var r = 0; r < rows; r++)
+            for (var c = 1; c < columns; c++)
+                if (!walls.Contains(xs[c]) && !inside.Any(s => s.X < xs[c] - 1 && s.Right > xs[c] + 1 && In(s, r))) beside[r, c] = true;
+        for (var r = 1; r < rows; r++)
+            for (var c = 0; c < columns; c++)
+                if (!lined.Contains(ys[r])) above[r, c] = true;
         var used = new bool[rows, columns];
         var table = new List<(double, List<Cell>)>();
         for (var r = 0; r < rows; r++) table.Add((ys[r + 1] - ys[r], []));
@@ -65,14 +78,15 @@ internal static class TableFinder
                     before = Math.Max(0, over);
                 }
                 if (paragraphs.Count > 0) paragraphs[0].Before = centered ? 0 : before;
-                var fill = fills.Where(f => f.Area.X <= x1 + 4 && f.Area.X + f.Area.Width >= x2 - 4 && f.Area.Y <= y1 + 4 && f.Area.Y + f.Area.Height >= y2 - 4).Select(f => (PdfColor?)f.Color).LastOrDefault();
+                Fit(paragraphs, y2 - y1 - 1);
+                var fill = Color(x1, x2, (y1 + y2) / 2);
                 for (var row = r; row < bottom; row++)
                 {
                     for (var i = c; i < right; i++) used[row, i] = true;
                     table[row].Item2.Add(new Cell
                     {
                         Column = c, Span = right - c, Fill = fill, Centered = centered, StartsMerge = row == r && bottom > r + 1, ContinuesAbove = row > r,
-                        Text = row == r ? paragraphs : [], Top = row == r && above[r, c], Bottom = row == bottom - 1 && above[bottom, c], LeftEdge = beside[r, c], RightEdge = beside[r, right],
+                        Text = row == r ? paragraphs : [], Top = row == r && lineShown[r, c], Bottom = row == bottom - 1 && lineShown[bottom, c], LeftEdge = wallShown[r, c], RightEdge = wallShown[r, right],
                     });
                 }
             }
@@ -80,9 +94,63 @@ internal static class TableFinder
         segments.RemoveAll(inside.Contains);
         return new Table
         {
-            Area = new PageRect(xs[0], ys[0], xs[^1] - xs[0], ys[^1] - ys[0]), Left = xs[0], Rows = table,
+            Area = new PageRect(xs[0], ys[0], xs[^1] - xs[0], ys[^1] - ys[0]), Left = xs[0], Rows = table, LineColor = Usual(rules),
             Widths = [.. Enumerable.Range(0, columns).Select(i => xs[i + 1] - xs[i])],
         };
+
+        // Some programs colour a cell in several pieces.
+        PdfColor? Color(double from, double to, double y)
+        {
+            var found = new[] { 0.1, 0.5, 0.9 }.Select(part => from + (to - from) * part).Select(x =>
+                fills.Where(f => f.Area.X <= x && f.Area.X + f.Area.Width >= x && f.Area.Y <= y && f.Area.Y + f.Area.Height >= y).Select(f => (PdfColor?)f.Color).LastOrDefault()).Distinct().ToList();
+            return found.Count == 1 ? found[0] : null;
+        }
+
+        bool In(Segment s, int row) => s.Baseline - s.Size * 0.35 > ys[row] && s.Baseline - s.Size * 0.35 <= ys[row + 1];
+    }
+
+    private static PdfColor Usual(List<Rule> rules) => rules.Count == 0 ? default : rules.GroupBy(r => r.Color).MaxBy(g => g.Count())!.Key;
+
+    /// <summary>Finds columns between the lines of a table, when only the text shows them.</summary>
+    private static void AddColumns(List<double> xs, List<double> ys, List<Segment> segments)
+    {
+        for (var c = xs.Count - 2; c >= 0; c--)
+        {
+            var lines = Letters.Lines(segments.Where(s => s.Middle > xs[c] && s.Middle < xs[c + 1] && s.Baseline > ys[0] && s.Top < ys[^1]));
+            if (lines.Count < 3) continue;
+            if (lines.Count(l => l.Parts.Count > 1) < lines.Count * 0.5) continue;
+            // Headings can reach over several columns, so the usual lines decide.
+            var full = lines.Where(l => l.Parts.Count > 1).GroupBy(l => l.Parts.Count).OrderByDescending(g => g.Count()).ThenByDescending(g => g.Key).First().ToList();
+            if (full.Count < 3) continue;
+            xs.InsertRange(c + 1, full.Aggregate(Gaps(full[0]), Narrow).OrderBy(g => g.From).Select(g => (g.From + g.To) / 2));
+        }
+    }
+
+    /// <summary>Finds rows between the lines of a table, when lists of numbers stand beside each other.</summary>
+    private static void AddRows(List<double> xs, List<double> ys, List<Segment> segments)
+    {
+        for (var r = ys.Count - 2; r >= 0; r--)
+        {
+            var inside = segments.Where(s => s.Middle > xs[0] && s.Middle < xs[^1] && s.Baseline - s.Size * 0.35 > ys[r] && s.Baseline - s.Size * 0.35 <= ys[r + 1]).ToList();
+            var lines = Letters.Lines(inside);
+            if (lines.Count < 2 || lines.Any(l => l.Parts.Count < 3)) continue;
+            var filled = xs.Zip(xs.Skip(1)).Count(x => inside.Any(s => s.Middle > x.First && s.Middle <= x.Second));
+            if (lines.Average(l => l.Parts.Count) < filled * 0.8 || inside.Count(s => s.Text.Count(char.IsDigit) * 2 >= s.Text.Length) < inside.Count * 0.5) continue;
+            ys.InsertRange(r + 1, lines.Zip(lines.Skip(1), (a, b) => (a.Bottom + b.Top) / 2));
+        }
+    }
+
+    /// <summary>Makes the text at most as high as its cell, so that the row does not grow.</summary>
+    private static void Fit(List<Paragraph> text, double height)
+    {
+        var over = text.Sum(p => p.Before + p.LineHeight * p.LineCount) - height;
+        if (text.Count == 0 || over <= 0) return;
+        var less = Math.Min(over, text[0].Before);
+        text[0].Before -= less;
+        if (over - less <= 0.1) return;
+        var lines = text.Sum(p => p.LineHeight * p.LineCount);
+        var part = Math.Max(0.5, (lines - (over - less)) / lines);
+        foreach (var paragraph in text) paragraph.LineHeight = Math.Max(paragraph.Size * 1.02, paragraph.LineHeight * part);
     }
 
     /// <summary>Tables without lines: neighbouring lines of text with the same columns, such as a list of amounts.</summary>
@@ -177,6 +245,7 @@ internal static class TableFinder
                 var column = rows.SelectMany(l => l.Parts).Where(p => p.Middle > x1 && p.Middle <= x2).ToList();
                 var alignment = Edge(column, r);
                 var paragraphs = Paragraphs.Build(Letters.Lines(text), x1 + padding, x2 - padding, inCell: true, alignment);
+                Fit(paragraphs, ys[r + 1] - ys[r]);
                 bool Ruled(double from, double to) => level.Any(l => l.Y1 >= from && l.Y1 <= to && l.X1 < middle && l.X2 > middle);
                 var top = r == 0 ? rows[0].Top - rows[0].Size : rows[r - 1].Baseline + 0.5;
                 var bottom = r == rows.Count - 1 ? rows[r].Bottom + rows[r].Size * 2 : rows[r + 1].Top + 1;
@@ -191,7 +260,7 @@ internal static class TableFinder
         }
         return new Table
         {
-            Area = new PageRect(xs[0], ys[0], xs[^1] - xs[0], ys[^1] - ys[0]), Left = xs[0], Rows = result, Padding = padding,
+            Area = new PageRect(xs[0], ys[0], xs[^1] - xs[0], ys[^1] - ys[0]), Left = xs[0], Rows = result, Padding = padding, LineColor = Usual(level),
             Widths = [.. xs.Zip(xs.Skip(1), (a, b) => b - a)],
         };
 

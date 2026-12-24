@@ -12,6 +12,9 @@ internal static partial class Paragraphs
 
     public static bool IsMarker(string text) => text.Length > 0 && (text.Length == 1 && Bullets.Contains(text[0]) || Marker.Match(text) is { Success: true } m && m.Length == text.Length);
 
+    /// <summary>Whether a text starts with a number of a list or a chapter.</summary>
+    public static bool HasMarker(string text) => Marker.IsMatch(text);
+
     private static bool IsBullet(TextLine line) => Bullets.Contains(line.Text[0]) || line.Text.Length > 1 && line.Text[0] is '-' or '–' or '—' && line.Text[1] is ' ' or '\t';
 
     /// <param name="lines">Lines from top to bottom, all in the same column.</param>
@@ -81,6 +84,8 @@ internal static partial class Paragraphs
                 // A number and a wide space before the text is a list, where the text of all lines starts at the same place.
                 var glyphs = first.Parts[0].Glyphs;
                 if (!bullet && marker.Success && marker.Length + 1 < glyphs.Count && glyphs[marker.Length] is { Text: " " } space && glyphs[marker.Length + 1].X - space.X > size * 0.35) tab = marker.Length;
+                if (!marked && glyphs.TakeWhile(g => char.IsDigit(g.Text[0])).Count() is > 0 and < 3 and var digits && digits + 1 < glyphs.Count && glyphs[digits].Text == " " && glyphs[digits + 1].X - glyphs[digits].X > size * 0.6)
+                    (marked, tab) = (true, digits);
                 if (group.Count > 1) edge = group.Skip(1).Min(l => l.X);
                 else if (marked && first.Parts.Count > 1) edge = first.Parts[1].X;
                 else if (tab > 0) edge = glyphs[tab + 1].X;
@@ -92,8 +97,16 @@ internal static partial class Paragraphs
             {
                 Area = new PageRect(group.Min(l => l.X), first.Top, group.Max(l => l.Right) - group.Min(l => l.X), group[^1].Bottom - first.Top),
                 Runs = Letters.Runs(group, bullet ? 1 : 0, tab), Alignment = alignment, Left = Math.Max(0, edge - left), Right = alignment == Alignment.Right && inCell ? Math.Max(0, right - group.Max(l => l.Right)) : 0, FirstLine = Math.Abs(firstLine) < 1 ? 0 : firstLine,
-                LineHeight = height, Bullet = bullet, LineCount = group.Count, EndsFull = group[^1].Right > right - size * 1.2,
+                LineHeight = height, Bullet = bullet, LineCount = group.Count, Tabs = inCell || group.Count > 1 || bullet ? [] : [.. first.Parts.Skip(1).Select(p => right - p.Right < 3 ? (right - left, true) : (p.X - left, false))], EndsFull = group[^1].Right > right - size * 1.2,
             };
+            // Letters of another font can be a little wider. A single line may then stick out instead of breaking.
+            var width = first.Right - first.X;
+            if (group.Count == 1 && width > (right - left) * 0.8)
+            {
+                var room = width * (inCell ? 0.12 : 0.06);
+                if (alignment is not Alignment.Right) paragraph.Right = -room;
+                if (alignment is Alignment.Right or Alignment.Center) paragraph.Left = -room;
+            }
             // The letters stand in the lower part of a line, so the line itself starts a little above them.
             var top = first.Baseline - height * 0.8;
             paragraph.Before = Math.Max(0, result.Count == 0 ? 0 : top - bottom);

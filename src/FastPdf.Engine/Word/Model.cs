@@ -9,7 +9,7 @@ internal abstract class Block
 internal enum Alignment { Left, Center, Right, Justified }
 
 /// <summary>Letters that look the same. Chinese and Latin letters may come from two fonts.</summary>
-internal sealed record Run(string Text, TextLook Look, TextLook? Latin, TextLook? Asian, bool Underline)
+internal sealed record Run(string Text, TextLook Look, TextLook? Latin, TextLook? Asian, bool Underline, int Shift = 0)
 {
     /// <summary>A place holder for the number of the page.</summary>
     public const string PageNumber = "\uE000";
@@ -24,10 +24,12 @@ internal sealed class Paragraph : Block
     public double Right { get; set; }
     /// <summary>How far the first line starts to the right of the others. Negative for lists.</summary>
     public double FirstLine { get; init; }
-    public double LineHeight { get; init; }
+    public double LineHeight { get; set; }
     public double Before { get; set; }
     public double After { get; set; }
     public bool Bullet { get; init; }
+    /// <summary>Where the text after each wide gap starts, or ends when it stands at the right edge.</summary>
+    public List<(double At, bool Ends)> Tabs { get; init; } = [];
     public int Heading { get; set; }
     public bool RuleBelow { get; set; }
     public bool PageBreakBefore { get; set; }
@@ -60,6 +62,9 @@ internal sealed class Table : Block
     public required double[] Widths { get; init; }
     public required List<(double Height, List<Cell> Cells)> Rows { get; init; }
     public double Padding { get; init; }
+    public PdfColor LineColor { get; init; }
+    /// <summary>How many rows at the top are shown again on each page.</summary>
+    public int HeadRows { get; set; }
 }
 
 internal sealed class Picture : Block
@@ -69,6 +74,8 @@ internal sealed class Picture : Block
     public double Before { get; set; }
     /// <summary>Text stands next to it, so it keeps its place on the page.</summary>
     public bool Floating { get; init; }
+    /// <summary>The text beside it has its own indents, so it need not be pushed away.</summary>
+    public bool Alone { get; init; }
 }
 
 /// <summary>Blocks below each other, in one or more columns.</summary>
@@ -79,6 +86,8 @@ internal sealed class Band
     public required double Top { get; init; }
     public required List<List<Block>> Columns { get; init; }
     public List<(double Left, double Right)> Places { get; init; } = [];
+    /// <summary>The columns whose text runs on from the column or page before, so they need no break.</summary>
+    public HashSet<int> Flows { get; } = [];
 }
 
 internal sealed class WordPage
@@ -87,4 +96,5 @@ internal sealed class WordPage
     public required List<Band> Bands { get; init; }
     public List<Paragraph> Header { get; init; } = [];
     public List<Paragraph> Footer { get; init; } = [];
+    public string Edges => string.Concat(Header.Concat(Footer).Select(p => p.Text));
 }
