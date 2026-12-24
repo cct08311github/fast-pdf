@@ -63,7 +63,8 @@ Start-Sleep -Seconds 1
 Save-Screen 'DROP-attachment'
 [DragSource]::Drag($run.MainWindowHandle, @('note.msg', '..\..\evil:?.pdf', 'con.pdf'), @("$fixtures\A.pdf", "$fixtures\features.pdf", "$fixtures\A.pdf"), $false) | Out-Null
 Wait-Title $run 'evil__.pdf - FastPdf'
-$copies = @(Get-ChildItem "$data\attachments" -Recurse -File)
+# The file in-use shows a second copy of the program that the folder is taken.
+$copies = @(Get-ChildItem "$data\attachments" -Recurse -File | Where-Object Name -ne 'in-use')
 if ($copies.Count -ne 3) { throw "There are $($copies.Count) copies." }
 if ((Get-FileHash ($copies | Where-Object Name -eq 'evil__.pdf').FullName).Hash -ne (Get-FileHash "$fixtures\features.pdf").Hash) { throw 'The copy differs.' }
 'Several attachments in memory open, under harmless names: ' + ($copies.Name -join ', ')
