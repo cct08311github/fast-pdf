@@ -10,6 +10,9 @@ $qpdfHash = '1923ff288877af3ed67dcf3cfa2ef17eebb7e7b230f6775beeb2aa85dbd6cdad'
 
 dotnet publish "$root/src/FastPdf.App" -c Release -r win-x64 -o $folder
 if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
+dotnet publish "$root/src/FastPdf.Preview" -c Release -r win-x64 -o "$Output/preview"
+if ($LASTEXITCODE -ne 0) { throw 'The build of the preview failed.' }
+Copy-Item "$Output/preview/FastPdfPreview.dll" $folder
 Remove-Item "$folder/*.pdb"
 
 $download = "$Output/$qpdf.zip"

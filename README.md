@@ -1,6 +1,6 @@
 # fast-pdf
 
-Windows 用的快速 PDF 閱讀與標註工具：多頁籤、搜尋、螢光筆與便利貼、合併與拆分、列印。
+Windows 用的快速 PDF 閱讀與標註工具：多頁籤、搜尋、螢光筆與便利貼、合併與拆分、列印，並可在檔案總管與 Outlook 直接預覽。
 
 - 下載：[Releases](https://github.com/cct08311github/fast-pdf/releases) 的 `FastPdf-<版本>-win-x64.zip`，解壓縮後執行 `FastPdf.exe`。操作方式見 [使用說明](tools/使用說明.txt)。
 - 規格與架構：https://claude.ai/artifact/W4JG7nAM3vxYoqCBHddY3X
@@ -11,9 +11,11 @@ Windows 用的快速 PDF 閱讀與標註工具：多頁籤、搜尋、螢光筆�
 |---|---|
 | `src/FastPdf.Engine` | 唯一呼叫 PDFium 的部分：單一執行緒、依優先順序排隊；另以獨立程序呼叫 qpdf 處理頁面 |
 | `src/FastPdf.App` | Avalonia 視窗、列印、頁籤還原、單一執行個體 |
+| `src/FastPdf.Preview` | 檔案總管與 Outlook 的預覽元件，由 Windows 載入，只讀不寫 |
 | `tests/FastPdf.Tests` | 引擎與頁面工具的測試，含損壞檔案 |
 | `tools/pack.ps1` | 在 Windows 上建置程式資料夾與下載用的 zip |
 | `tools/check-windows.ps1` | 在 Windows 上實際操作程式、截圖並量時間 |
+| `tools/check-preview.ps1` | 在 Windows 上以 64 位元、32 位元的測試視窗與檔案總管檢查預覽 |
 | `licenses` | 開放原始碼元件的授權文字，隨程式一起發佈 |
 
 ## 建置與測試

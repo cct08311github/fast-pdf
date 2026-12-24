@@ -59,6 +59,7 @@ internal static class SelfTest
                 Expect(DefaultApp.IsRegistered(Environment.ProcessPath!), "The registration for PDF files is missing.");
                 DefaultApp.Unregister();
                 Expect(!DefaultApp.IsRegistered(Environment.ProcessPath!), "The registration for PDF files was not removed.");
+                TryPreviewRegistration();
                 lines.Add("registration works");
             }
 
@@ -161,6 +162,25 @@ internal static class SelfTest
         window.Open(merged);
         await WaitFirstPage(window, merged, []);
         Expect(window.CurrentDocument!.PageCount == 6 && parts.Count == 2, "The page tools gave the wrong pages.");
+    }
+
+    /// <summary>Leaves the preview switched on, for the test of the preview that follows on the build machine.</summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static void TryPreviewRegistration()
+    {
+        const string other = "{3A84F9C2-6164-485C-A7D9-4B27F8AC009E}", key = @"Software\Classes\.pdf\shellex\{8895b1c6-b41f-4c1c-a562-0d564250836f}";
+        var library = PreviewPane.Library ?? throw new InvalidOperationException("FastPdfPreview.dll is missing.");
+        using (var pdf = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(key)) pdf.SetValue(null, other);
+        PreviewPane.Register(library);
+        PreviewPane.Register(library);
+        Expect(PreviewPane.IsRegistered(library) && PreviewPane.IsUsed(), "Windows does not use the preview.");
+        PreviewPane.Unregister();
+        using (var pdf = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(key)) Expect(pdf?.GetValue(null) as string == other, "The earlier preview did not come back.");
+        Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(key);
+        PreviewPane.Register(library);
+        PreviewPane.Unregister();
+        using (var pdf = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(key)) Expect(pdf is null, "The preview was not removed.");
+        PreviewPane.Register(library);
     }
 
     private static void Expect(bool condition, string problem)

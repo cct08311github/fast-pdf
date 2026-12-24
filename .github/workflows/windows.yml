@@ -41,6 +41,12 @@ jobs:
       - name: Run the program and measure it
         shell: pwsh
         run: ./tools/check-windows.ps1 -Program artifacts/FastPdf/FastPdf.exe -Results artifacts/results
+      - name: Drop attachments and bring tabs back
+        shell: pwsh
+        run: ./tools/check-drop.ps1 -Program (Resolve-Path artifacts/FastPdf/FastPdf.exe).Path -Results artifacts/results/drop
+      - name: Show PDF files in the preview pane
+        shell: pwsh
+        run: ./tools/check-preview.ps1 -Program artifacts/FastPdf/FastPdf.exe -Results artifacts/results/preview
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:

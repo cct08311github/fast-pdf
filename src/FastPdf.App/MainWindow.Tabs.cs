@@ -50,6 +50,21 @@ internal sealed partial class MainWindow
         Dispatcher.UIThread.Post(SaveState, DispatcherPriority.Background);
     }
 
+    /// <summary>Closes the tabs of last time whose files have been deleted, moved or renamed since.</summary>
+    private async Task CloseMissingAsync()
+    {
+        var candidates = _state.Tabs.Except(_options.Files, StringComparer.OrdinalIgnoreCase).ToArray();
+        var closed = 0;
+        await foreach (var answer in MissingFiles.FindAsync(candidates))
+        {
+            // The current one last, so that no other missing file is shown in between.
+            var tabs = (await answer).Select(Find).OfType<DocTab>().Where(t => t.Document is null).OrderBy(t => t == _current).ToArray();
+            foreach (var tab in tabs) await CloseTabAsync(tab);
+            closed += tabs.Length;
+            if (tabs.Length > 0) Notify(closed == 1 ? $"已關閉「{tabs[0].Name}」的頁籤，因為檔案已經不存在" : $"已關閉 {closed} 個頁籤，因為檔案已經不存在");
+        }
+    }
+
     private DocTab? Find(string path) => _tabs.Find(t => PageTools.SamePath(t.Path, path));
 
     public bool IsOpen(string path) => Find(path) is not null;
@@ -289,14 +304,15 @@ internal sealed partial class MainWindow
 
     private void Remember(DocTab tab)
     {
-        if (tab.View is { } view) _state.Remember(tab.Path, view.State);
+        if (tab.View is { } view && !Attachments.IsCopy(tab.Path)) _state.Remember(tab.Path, view.State);
     }
 
     private void SaveState()
     {
         if (_options.SelfTestFolder is not null) return;
         foreach (var tab in _tabs) Remember(tab);
-        _state.Save(_tabs.Select(t => t.Path), _current?.Path);
+        // Copies of attachments are gone the next time.
+        _state.Save(_tabs.Select(t => t.Path).Where(p => !Attachments.IsCopy(p)), _current?.Path);
     }
 
     private async Task CloseTabAsync(DocTab tab)
@@ -324,6 +340,12 @@ internal sealed partial class MainWindow
         foreach (var tab in unsaved)
             if (!await SaveAsync(tab)) return false;
         return true;
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        base.OnClosed(e);
+        if (_options.SelfTestFolder is null) Attachments.RemoveMine();
     }
 
     protected override void OnClosing(WindowClosingEventArgs e)

@@ -253,6 +253,7 @@ internal sealed partial class MainWindow
             if (!await Dialogs.ConfirmAsync(this, "這份文件有數位簽章", "加上標註會讓簽章失效，所以只能另存成新檔案，原檔不受影響。", "另存新檔", "取消")) return false;
             return await SaveAsAsync(tab);
         }
+        if (Attachments.IsCopy(tab.Path)) return await SaveAsAsync(tab);
         try
         {
             Notify("儲存中…");
@@ -299,7 +300,7 @@ internal sealed partial class MainWindow
     /// <summary>Asks for a file name. Windows asks before an existing file is replaced.</summary>
     public static async Task<string?> AskNewFileAsync(Window owner, string title, string name, string? near)
     {
-        var folder = near is null ? null : await owner.StorageProvider.TryGetFolderFromPathAsync(Path.GetDirectoryName(near)!);
+        var folder = near is null || Attachments.IsCopy(near) ? null : await owner.StorageProvider.TryGetFolderFromPathAsync(Path.GetDirectoryName(near)!);
         var file = await owner.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             Title = title, SuggestedFileName = name, SuggestedStartLocation = folder, DefaultExtension = "pdf", ShowOverwritePrompt = true, FileTypeChoices = [PdfFiles],
@@ -428,6 +429,33 @@ internal sealed partial class MainWindow
         DefaultApp.Unregister();
         await Dialogs.ShowAsync(this, "已取消", "FastPdf 的登記已移除。Windows 下次開 PDF 時會請你選擇程式。");
     }
+
+    private async Task PreviewPaneAsync()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        if (PreviewPane.Library is not { } library)
+        {
+            await Dialogs.ShowAsync(this, "缺少檔案", "找不到 FastPdfPreview.dll。請把下載的資料夾完整解壓縮後再試。");
+            return;
+        }
+        if (PreviewPane.IsRegistered(library))
+        {
+            var note = PreviewPane.IsUsed() ? "目前由 FastPdf 顯示 PDF 預覽。" : NotUsed;
+            if (!await Dialogs.ConfirmAsync(this, "檔案總管與 Outlook 的預覽", $"{note}\n\n要取消嗎？取消後會改回原本的預覽程式。", "取消預覽功能", "保留")) return;
+            PreviewPane.Unregister();
+            Notify("已取消預覽功能");
+            return;
+        }
+        if (!await Dialogs.ConfirmAsync(this, "檔案總管與 Outlook 的預覽",
+                "啟用後，在檔案總管或傳統版 Outlook 點一下 PDF，預覽窗格就會顯示內容，不必開啟檔案。\n\n" +
+                "只影響你的 Windows 帳號，隨時可以在這裡取消。\n\n" +
+                $"程式位置：{Path.GetDirectoryName(library)}\n之後搬移資料夾，要再啟用一次。", "啟用", "不要")) return;
+        PreviewPane.Register(library);
+        await Dialogs.ShowAsync(this, "預覽功能已啟用", (PreviewPane.IsUsed() ? "" : NotUsed + "\n\n") +
+            "檔案總管：按 Alt+P 開啟預覽窗格，再點 PDF。\nOutlook：請先關閉再重新開啟，然後點一下附件。");
+    }
+
+    private const string NotUsed = "預覽功能已登記，但 Windows 目前仍使用預設 PDF 程式自己的預覽。請先把 FastPdf 設為預設 PDF 程式。";
 
     private Task AboutAsync()
     {

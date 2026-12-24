@@ -1,5 +1,6 @@
 <Solution>
   <Project Path="src/FastPdf.Engine/FastPdf.Engine.csproj" />
   <Project Path="src/FastPdf.App/FastPdf.App.csproj" />
+  <Project Path="src/FastPdf.Preview/FastPdf.Preview.csproj" />
   <Project Path="tests/FastPdf.Tests/FastPdf.Tests.csproj" />
 </Solution>
