@@ -44,10 +44,10 @@ internal static unsafe partial class Native
     private const string Lib = "pdfium";
 
     public const int RenderAnnot = 0x01, RenderPrinting = 0x800;
-    public const int AnnotText = 1, AnnotLink = 2, AnnotHighlight = 9, AnnotUnderline = 10, AnnotStrikeOut = 12, AnnotPopup = 16, AnnotWidget = 20;
+    public const int AnnotText = 1, AnnotLink = 2, AnnotFreeText = 3, AnnotHighlight = 9, AnnotUnderline = 10, AnnotStrikeOut = 12, AnnotStamp = 13, AnnotPopup = 16, AnnotWidget = 20;
     public const int AnnotFlagHidden = 2, AnnotFlagPrint = 4, AnnotFlagNoView = 32;
     public const int SaveNoIncremental = 2, SaveSubsetNewFonts = 8;
-    public const int ObjectText = 1, ObjectPath = 2, ObjectImage = 3, ObjectForm = 5;
+    public const int ObjectText = 1, ObjectPath = 2, ObjectImage = 3, ObjectForm = 5, ObjectShading = 4;
     public const int FontTrueType = 2, BitmapBgra = 4;
     public const int BitmapBgrx = 3;
     public const int StatusToBeContinued = 1, StatusDone = 2;
@@ -91,6 +91,7 @@ internal static unsafe partial class Native
 
     [LibraryImport(Lib)] public static partial nint FPDFPage_CreateAnnot(nint page, int subtype);
     [LibraryImport(Lib)] public static partial int FPDFPage_GetAnnotCount(nint page);
+    [LibraryImport(Lib)] public static partial int FPDFPage_Flatten(nint page, int flag);
     [LibraryImport(Lib)] public static partial void FPDFPage_CloseAnnot(nint annot);
     [LibraryImport(Lib)] public static partial int FPDFAnnot_SetColor(nint annot, int type, uint r, uint g, uint b, uint a);
     [LibraryImport(Lib)] public static partial int FPDFAnnot_AppendAttachmentPoints(nint annot, in FsQuad quad);
@@ -200,4 +201,26 @@ internal static unsafe partial class Native
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf16)] public static partial void FORM_ReplaceSelection(nint form, nint page, string text);
     [LibraryImport(Lib)] public static partial int FORM_SetIndexSelected(nint form, nint page, int index, int selected);
     [LibraryImport(Lib)] public static partial int FORM_ForceToKillFocus(nint form);
+
+    [LibraryImport(Lib)] public static partial int FPDFPath_CountSegments(nint path);
+    [LibraryImport(Lib)] public static partial nint FPDFPath_GetPathSegment(nint path, int index);
+    [LibraryImport(Lib)] public static partial int FPDFPathSegment_GetPoint(nint segment, out float x, out float y);
+    [LibraryImport(Lib)] public static partial int FPDFPathSegment_GetType(nint segment);
+    [LibraryImport(Lib)] public static partial int FPDFPathSegment_GetClose(nint segment);
+    [LibraryImport(Lib)] public static partial int FPDFPath_GetDrawMode(nint path, out int fill, out int stroke);
+    [LibraryImport(Lib)] public static partial int FPDFPageObj_GetStrokeColor(nint obj, out uint r, out uint g, out uint b, out uint a);
+    [LibraryImport(Lib)] public static partial int FPDFPageObj_GetStrokeWidth(nint obj, out float width);
+    [LibraryImport(Lib)] public static partial int FPDFFormObj_CountObjects(nint form);
+    [LibraryImport(Lib)] public static partial nint FPDFFormObj_GetObject(nint form, CULong index);
+    [LibraryImport(Lib)] public static partial int FPDFText_GetLooseCharBox(nint text, int index, out FsRectF rect);
+    [LibraryImport(Lib)] public static partial int FPDFText_GetMatrix(nint text, int index, out FsMatrix matrix);
+    [LibraryImport(Lib)] public static partial double FPDFText_GetFontSize(nint text, int index);
+    [LibraryImport(Lib)] public static partial int FPDFFont_GetItalicAngle(nint font, out int angle);
+    [LibraryImport(Lib)] public static partial nint FPDFImageObj_GetRenderedBitmap(nint doc, nint page, nint image);
+    [LibraryImport(Lib)] public static partial nint FPDFBitmap_GetBuffer(nint bitmap);
+    [LibraryImport(Lib)] public static partial int FPDFBitmap_GetWidth(nint bitmap);
+    [LibraryImport(Lib)] public static partial int FPDFBitmap_GetHeight(nint bitmap);
+    [LibraryImport(Lib)] public static partial int FPDFBitmap_GetStride(nint bitmap);
+    [LibraryImport(Lib)] public static partial int FPDFBitmap_GetFormat(nint bitmap);
+    [LibraryImport(Lib)] public static partial int FPDFTextObj_GetTextRenderMode(nint text);
 }

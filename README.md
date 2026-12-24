@@ -1,6 +1,6 @@
 # fast-pdf
 
-Windows 用的快速 PDF 閱讀與編輯工具：多頁籤、搜尋、螢光筆與便利貼、修改內文與圖片、填寫表單、浮水印、合併與拆分、列印，並可在檔案總管與 Outlook 直接預覽。
+Windows 用的快速 PDF 閱讀與編輯工具：多頁籤、搜尋、螢光筆與便利貼、修改內文與圖片、填寫表單、浮水印、轉成可以編輯的 Word 檔、合併與拆分、列印，並可在檔案總管與 Outlook 直接預覽。
 
 - 下載：[Releases](https://github.com/cct08311github/fast-pdf/releases) 的 `FastPdf-<版本>-win-x64.zip`，解壓縮後執行 `FastPdf.exe`。操作方式見 [使用說明](tools/使用說明.txt)。
 - 規格與架構：https://claude.ai/artifact/W4JG7nAM3vxYoqCBHddY3X

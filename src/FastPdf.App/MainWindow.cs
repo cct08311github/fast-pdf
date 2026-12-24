@@ -12,7 +12,7 @@ namespace FastPdf.App;
 /// <summary>The program's window. This part builds it; the other parts handle tabs and commands.</summary>
 internal sealed partial class MainWindow : Window
 {
-    private const double LabelsFrom = 1230, ZoomButtonsFrom = 1040;
+    private const double LabelsFrom = 1230, AllLabelsFrom = 1330, ZoomButtonsFrom = 1040, FitButtonFrom = 960;
 
     private readonly StartOptions _options;
     private readonly AppState _state;
@@ -31,7 +31,7 @@ internal sealed partial class MainWindow : Window
     };
     private readonly Dictionary<AnnotationKind, ToggleButton> _tools = [];
     private readonly ToggleButton _panelButton;
-    private readonly Button _print, _save, _undo, _redo, _colorButton, _pageTools, _edit, _search, _cancelWork;
+    private readonly Button _print, _save, _undo, _redo, _colorButton, _pageTools, _edit, _word, _search, _cancelWork;
     private readonly Border _colorDot = new() { Width = 16, Height = 16, CornerRadius = new CornerRadius(8), BorderBrush = Look.PageEdge, BorderThickness = new Thickness(1) };
     private readonly StackPanel _viewTools;
     private readonly Border _notice;
@@ -86,6 +86,7 @@ internal sealed partial class MainWindow : Window
                 ("修改內文與圖片", () => StartEditingAsync(EditTool.Content)), ("加文字", () => StartEditingAsync(EditTool.Text)),
                 ("遮蓋再重打", () => StartEditingAsync(EditTool.Cover)), ("加浮水印…", AddWatermarkAsync),
             ]);
+        _word = BarButton("轉成 Word", Look.WordIcon, "把這份 PDF 轉成可以編輯的 Word 文件", ToWordAsync);
         var more = MenuButton(Look.Icon(Look.MoreIcon), "更多", "更多功能",
             [
                 ("另存新檔…（Ctrl+Shift+S）", async () => { if (_current is { Document: not null } tab) await SaveAsAsync(tab); }),
@@ -108,11 +109,12 @@ internal sealed partial class MainWindow : Window
         var smaller = BarButton(null, Look.MinusIcon, "縮小（Ctrl+-）", () => ZoomBy(1 / 1.25));
         var larger = BarButton(null, Look.PlusIcon, "放大（Ctrl++）", () => ZoomBy(1.25));
         var turn = BarButton(null, Look.TurnIcon, "順時針旋轉檢視（Ctrl+R），不會改變檔案", () => { CurrentView?.Turn(); return Task.CompletedTask; });
+        var fit = BarButton(null, Look.FitIcon, "符合寬度（Ctrl+0），再按一次顯示整頁", FitAsync);
         _viewTools = Row(_page, _pageCount, Space(), smaller, _zoomLabel, larger,
-            BarButton(null, Look.FitIcon, "符合寬度（Ctrl+0），再按一次顯示整頁", FitAsync), turn);
+            fit, turn);
 
         var bar = new Grid { ColumnDefinitions = new("Auto,*,Auto"), Background = Look.Bar, Height = 44 };
-        var left = Row(_panelButton, BarButton("開啟", Look.OpenIcon, "開啟 PDF（Ctrl+O）", PickFilesAsync), _save, _print, _pageTools, _edit);
+        var left = Row(_panelButton, BarButton("開啟", Look.OpenIcon, "開啟 PDF（Ctrl+O）", PickFilesAsync), _save, _print, _pageTools, _edit, _word);
         var right = Row(_undo, _redo, _tools[AnnotationKind.Highlight], _tools[AnnotationKind.Underline], _tools[AnnotationKind.StrikeOut],
             _tools[AnnotationKind.Note], _colorButton, _search, more);
         left.Margin = right.Margin = new Thickness(6, 0);
@@ -162,7 +164,8 @@ internal sealed partial class MainWindow : Window
         _horizontal.ValueChanged += (_, _) => ScrollFromBars();
         SizeChanged += (_, e) =>
         {
-            foreach (var label in _labels) label.IsVisible = e.NewSize.Width >= LabelsFrom;
+            foreach (var label in _labels) label.IsVisible = e.NewSize.Width >= (label.Text is "便利貼" or "列印" ? AllLabelsFrom : LabelsFrom);
+            fit.IsVisible = e.NewSize.Width >= FitButtonFrom;
             // These also have keys, and the wheel with Ctrl.
             foreach (var button in new[] { smaller, larger, turn }) button.IsVisible = e.NewSize.Width >= ZoomButtonsFrom;
         };

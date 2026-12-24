@@ -1,0 +1,222 @@
+using System.IO.Compression;
+using System.Xml.Linq;
+using FastPdf.Engine;
+using FastPdf.Engine.Word;
+using Xunit;
+
+namespace FastPdf.Tests;
+
+/// <summary>Turning PDF documents into Word documents.</summary>
+public sealed class WordTests
+{
+    private static readonly XNamespace W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+
+    private static string Fixture(string name) => Path.Combine(AppContext.BaseDirectory, "fixtures", name);
+
+    private sealed class Result(WordExportResult summary, byte[] file)
+    {
+        public WordExportResult Summary => summary;
+        public XElement Body => Part("word/document.xml");
+        public IEnumerable<XElement> Tables => Body.Descendants(W + "tbl");
+        public string Text => TextOf(Body);
+
+        public XElement Part(string name)
+        {
+            using var zip = new ZipArchive(new MemoryStream(file));
+            using var stream = zip.GetEntry(name)!.Open();
+            return XDocument.Load(stream).Root!;
+        }
+
+        public IEnumerable<string> Names()
+        {
+            using var zip = new ZipArchive(new MemoryStream(file));
+            return [.. zip.Entries.Select(e => e.FullName)];
+        }
+
+        /// <summary>The paragraphs with a style, such as Heading1.</summary>
+        public IEnumerable<string> Styled(string style) => Body.Descendants(W + "p")
+            .Where(p => (string?)p.Element(W + "pPr")?.Element(W + "pStyle")?.Attribute(W + "val") == style).Select(TextOf);
+    }
+
+    private static string TextOf(XElement element) => string.Concat(element.Descendants(W + "t").Select(t => t.Value));
+    private static string[][] Cells(XElement table) => [.. table.Elements(W + "tr").Select(r => r.Elements(W + "tc").Select(TextOf).ToArray())];
+
+    private static async Task<Result> Convert(PdfDocument doc, params int[] pages)
+    {
+        var stream = new MemoryStream();
+        var summary = await WordExport.SaveAsync(doc, pages.Length > 0 ? pages : [.. Enumerable.Range(0, doc.PageCount)], stream);
+        return new Result(summary, stream.ToArray());
+    }
+
+    private static async Task<Result> Convert(string name, params int[] pages)
+    {
+        var doc = await PdfDocument.OpenAsync(Fixture(name));
+        try { return await Convert(doc, pages); }
+        finally { await doc.CloseAsync(); }
+    }
+
+    [Fact]
+    public async Task Report_keeps_headings_lists_and_text()
+    {
+        var word = await Convert("report.pdf");
+        Assert.Equal(4, word.Summary.Pages);
+        Assert.Empty(word.Summary.PicturePages);
+        Assert.Empty(word.Summary.DamagedPages);
+        Assert.Contains("系統汰換計畫書", word.Styled("Heading1"));
+        foreach (var heading in new[] { "一、計畫緣起", "二、實施方式", "三、預期效益" }) Assert.Contains(heading, word.Styled("Heading2").Concat(word.Styled("Heading3")));
+        // Lines are joined to paragraphs, so a sentence is found in one piece.
+        Assert.Contains(word.Body.Descendants(W + "p"), p => TextOf(p).StartsWith("為提升作業效率並降低人工錯誤", StringComparison.Ordinal) && TextOf(p).EndsWith("並保留舊系統三個月以備查詢。", StringComparison.Ordinal));
+        Assert.Contains(word.Body.Descendants(W + "p"), p => p.Descendants(W + "numPr").Any() && TextOf(p) == "辦理教育訓練。");
+        Assert.Contains(word.Body.Descendants(W + "r"), r => r.Descendants(W + "b").Any() && TextOf(r).Contains("重點工作須於期限內完成"));
+        Assert.Contains("word/media/image1.png", word.Names());
+    }
+
+    [Fact]
+    public async Task Repeated_lines_become_headers_and_footers_with_the_page_number()
+    {
+        var word = await Convert("report.pdf");
+        Assert.Equal("系統汰換計畫書", TextOf(word.Part("word/header1.xml")));
+        Assert.Contains("PAGE", string.Concat(word.Part("word/footer1.xml").DescendantsAndSelf().Select(e => e.Name == W + "instrText" ? e.Value : (string?)e.Attribute(W + "instr") ?? "")));
+        Assert.DoesNotContain("第2頁", word.Text.Replace(" ", ""));
+    }
+
+    [Fact]
+    public async Task Table_with_lines_keeps_its_merged_cells()
+    {
+        var word = await Convert("report.pdf");
+        var table = Assert.Single(word.Tables);
+        var cells = Cells(table);
+        Assert.Equal(["階段", "工作內容", "負責單位", "完成日"], cells[0]);
+        Assert.Equal(["準備", "需求訪談與流程盤點，並彙整各單位意見", "資訊部", "1/31"], cells[1]);
+        Assert.Equal(["", "採購與合約", "總務部", "2/28"], cells[2]);
+        Assert.Equal(["合計經費", "1,234,500 元"], cells[4]);
+        Assert.Equal(2, table.Descendants(W + "vMerge").Count());
+        Assert.Equal("3", (string?)Assert.Single(table.Descendants(W + "gridSpan")).Attribute(W + "val"));
+    }
+
+    [Fact]
+    public async Task Table_without_upright_lines_is_found_from_its_text()
+    {
+        var cells = Cells(Assert.Single((await Convert("finance.pdf")).Tables));
+        Assert.Equal(8, cells.Length);
+        Assert.All(cells, row => Assert.Equal(4, row.Length));
+        Assert.Equal(["應收帳款淨額", "456,789", "512,300", "(55,511)"], cells[2]);
+        Assert.Equal(["負債總計", "510,456", "548,020", "(37,564)"], cells[7]);
+    }
+
+    [Fact]
+    public async Task Two_columns_are_read_one_after_the_other()
+    {
+        var word = await Convert("paper.pdf");
+        Assert.Contains(word.Body.Descendants(W + "cols"), c => (string?)c.Attribute(W + "num") == "2");
+        Assert.Empty(word.Tables);
+        Assert.Equal(["1 Section title", "2 Section title", "3 Section title", "4 Section title", "5 Section title"], word.Styled("Heading2").Select(t => t.Trim()));
+        // The first section goes on in the second column.
+        Assert.Contains("complete audit trail for every change that a user makes. The new platform reduces", word.Text);
+    }
+
+    [Fact]
+    public async Task Charts_and_patterns_become_pictures()
+    {
+        var chart = await Convert("chart.pdf", 0);
+        Assert.InRange(chart.Summary.Pictures, 1, 3);
+        Assert.Contains("一月", chart.Text);
+        // The titles are in the pictures and must not be there twice.
+        Assert.DoesNotContain("每月收支", chart.Text);
+        // The gradual colours and the dots are one picture or two, and the photo is another.
+        Assert.InRange((await Convert("shapes.pdf")).Summary.Pictures, 2, 3);
+    }
+
+    [Fact]
+    public async Task Filled_in_forms_and_added_text_are_kept_but_notes_are_not()
+    {
+        var doc = await PdfDocument.OpenAsync(Fixture("form.pdf"));
+        var name = (await doc.GetFieldsAsync(0)).First(f => f.Name == "name");
+        await doc.SetFieldTextAsync(name, "王小明 Ming");
+        await doc.AddNoteAsync(0, (300, 500), "只給自己看的註解", new PdfColor(255, 230, 60), "test");
+        var before = (await doc.GetFieldsAsync(0)).Count;
+        var word = await Convert(doc, 0);
+        Assert.Contains("王小明 Ming", word.Text);
+        Assert.Contains("Taipei", word.Text);
+        Assert.DoesNotContain("只給自己看", word.Text);
+        // The open document still has its fields.
+        Assert.Equal(before, (await doc.GetFieldsAsync(0)).Count);
+        Assert.Single(await doc.ListAnnotationsAsync(0));
+        await doc.CloseAsync();
+    }
+
+    [Fact]
+    public async Task A_damaged_page_is_reported_and_the_others_are_converted()
+    {
+        const string content = "BT /F1 12 Tf 72 700 Td (This page is fine) Tj ET";
+        var path = Path.GetTempFileName();
+        // The second page is a number instead of a page.
+        await File.WriteAllTextAsync(path, $"""
+            %PDF-1.4
+            1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+            2 0 obj <</Type/Pages/Count 2/Kids[3 0 R 4 0 R]/MediaBox[0 0 595 842]>> endobj
+            3 0 obj <</Type/Page/Parent 2 0 R/Contents 5 0 R/Resources<</Font<</F1 6 0 R>>>>>> endobj
+            4 0 obj 12 endobj
+            5 0 obj <</Length {content.Length}>> stream
+            {content}
+            endstream endobj
+            6 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj
+            trailer <</Root 1 0 R/Size 7>>
+            %%EOF
+            """);
+        var doc = await PdfDocument.OpenAsync(path);
+        try
+        {
+            var word = await Convert(doc, 0, 1);
+            Assert.Equal([1], word.Summary.DamagedPages);
+            Assert.Contains("This page is fine", word.Text);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Convert(doc, 1));
+        }
+        finally
+        {
+            await doc.CloseAsync();
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task Only_the_chosen_pages_are_converted()
+    {
+        var word = await Convert("report.pdf", 1);
+        Assert.Equal(1, word.Summary.Pages);
+        Assert.Contains("二、實施方式", word.Text);
+        Assert.DoesNotContain("一、計畫緣起", word.Text);
+    }
+
+    [Fact]
+    public async Task Documents_that_forbid_copying_are_refused()
+    {
+        var doc = await PdfDocument.OpenAsync(Fixture("locked.pdf"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Convert(doc));
+        await doc.CloseAsync();
+    }
+
+    [Fact]
+    public async Task Conversion_can_be_stopped()
+    {
+        var doc = await PdfDocument.OpenAsync(Fixture("big.pdf"));
+        using var stop = new CancellationTokenSource();
+        var stream = new MemoryStream();
+        var progress = new Stopper(stop);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => WordExport.SaveAsync(doc, [.. Enumerable.Range(0, doc.PageCount)], stream, progress, stop.Token));
+        Assert.Equal(0, stream.Length);
+        Assert.Equal(3, progress.Last);
+        await doc.CloseAsync();
+    }
+
+    private sealed class Stopper(CancellationTokenSource stop) : IProgress<int>
+    {
+        public int Last { get; private set; }
+
+        public void Report(int value)
+        {
+            Last = value;
+            if (value == 3) stop.Cancel();
+        }
+    }
+}

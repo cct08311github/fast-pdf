@@ -1,0 +1,89 @@
+namespace FastPdf.Engine.Word;
+
+/// <summary>Finds text that runs on from one column or page to the next, so that Word can break it by itself.</summary>
+internal static class Flow
+{
+    private const string Ends = "。．.!?！？：:；;";
+
+    /// <summary>Joins paragraphs that were cut by the end of a column or page. <see cref="Band.Flows"/> says where breaks are not needed.</summary>
+    public static void Connect(List<WordPage> pages)
+    {
+        List<Block>? before = null;
+        Band? last = null;
+        WordPage? previous = null;
+        foreach (var page in pages)
+        {
+            for (var b = 0; b < page.Bands.Count; b++)
+            {
+                var band = page.Bands[b];
+                // Word makes the columns above a new section equally long, unless their ends are fixed.
+                var free = b == page.Bands.Count - 1;
+                for (var c = 0; c < band.Columns.Count; c++)
+                {
+                    var column = band.Columns[c];
+                    if (c > 0 && free && Full(band.Columns[c - 1], page))
+                    {
+                        Join(band.Columns[c - 1], column);
+                        band.Flows.Add(c);
+                    }
+                    if (c == 0 && b == 0 && last is not null && before is not null && band.Columns.Count == last.Columns.Count && Close(band, last))
+                    {
+                        var joined = Join(before, column) || JoinTables(before, column);
+                        if (joined || band.Columns.Count > 1 && Full(before, previous!)) band.Flows.Add(0);
+                    }
+                }
+                (last, before) = free ? (band, band.Columns[^1]) : (null, null);
+            }
+            if (page.Bands.Count == 0) (last, before) = (null, null);
+            previous = page;
+        }
+    }
+
+    private static bool Close(Band a, Band b) => a.Places.Zip(b.Places).All(p => Math.Abs(p.First.Left - p.Second.Left) < 4 && Math.Abs(p.First.Right - p.Second.Right) < 4);
+
+    /// <summary>Whether the column goes down as far as the page has text.</summary>
+    private static bool Full(List<Block> column, WordPage page)
+    {
+        if (column.Count == 0) return false;
+        var bottom = page.Bands.SelectMany(b => b.Columns).SelectMany(c => c).Max(b => b.Area.Y + b.Area.Height);
+        var end = column.Max(b => b.Area.Y + b.Area.Height);
+        const double fewLines = 40;
+        return end > bottom - fewLines && end > page.Size.Height * 0.75;
+    }
+
+    private static bool Join(List<Block> before, List<Block> after)
+    {
+        if (before.Count == 0 || after.Count == 0 || before[^1] is not Paragraph one || after[0] is not Paragraph two) return false;
+        if (!one.EndsFull || one.Bullet && two.Left < one.Left - 2 || two.Bullet || one.Heading > 0 || two.Heading > 0 || two.FirstLine > 2 || Paragraphs.HasMarker(two.Text) || Math.Abs(one.Size - two.Size) > 0.6
+            || one.Runs.Count == 0 || two.Runs.Count == 0 || two.Alignment is Alignment.Center or Alignment.Right || one.Alignment is Alignment.Center or Alignment.Right) return false;
+        var text = one.Runs[^1].Text;
+        if (text.Length == 0 || two.Runs[0].Text.Length == 0 || Ends.Contains(text[^1])) return false;
+        var next = two.Runs[0].Text[0];
+        if (text[^1] == '\u00AD') one.Runs[^1] = one.Runs[^1] with { Text = text[..^1] };
+        else if (!Letters.IsAsian(text[^1]) && !Letters.IsAsian(next))
+        {
+            if (text[^1] == '-' && text.Length > 1 && char.IsLetter(text[^2]) && char.IsLower(next)) text = text[..^1];
+            else if (text[^1] is not ('-' or ' ')) text += " ";
+            one.Runs[^1] = one.Runs[^1] with { Text = text };
+        }
+        one.Runs.AddRange(two.Runs);
+        one.Right = Math.Max(0, one.Right);
+        after.RemoveAt(0);
+        return true;
+    }
+
+    /// <summary>A table that goes on at the top of the next page. Its heading is not repeated in the text, because Word can show it again.</summary>
+    private static bool JoinTables(List<Block> before, List<Block> after)
+    {
+        if (before.Count == 0 || after.Count == 0 || before[^1] is not Table one || after[0] is not Table two || one.Widths.Length != two.Widths.Length) return false;
+        if (Math.Abs(one.Left - two.Left) > 4 || one.Widths.Zip(two.Widths).Any(w => Math.Abs(w.First - w.Second) > 4)) return false;
+        var same = 0;
+        while (same < Math.Min(5, Math.Min(one.Rows.Count, two.Rows.Count) - 1) && Text(one.Rows[same]) is { Length: > 0 } text && text == Text(two.Rows[same])) same++;
+        if (same > 0) one.HeadRows = same;
+        one.Rows.AddRange(two.Rows.Skip(same));
+        after.RemoveAt(0);
+        return true;
+
+        static string Text((double Height, List<Cell> Cells) row) => string.Join('\t', row.Cells.Select(c => string.Concat(c.Text.Select(p => p.Text)))).Trim();
+    }
+}
