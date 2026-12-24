@@ -1,6 +1,6 @@
 # fast-pdf
 
-Windows 用的快速 PDF 閱讀與標註工具：多頁籤、搜尋、螢光筆與便利貼、合併與拆分、列印，並可在檔案總管與 Outlook 直接預覽。
+Windows 用的快速 PDF 閱讀與編輯工具：多頁籤、搜尋、螢光筆與便利貼、修改內文與圖片、填寫表單、浮水印、合併與拆分、列印，並可在檔案總管與 Outlook 直接預覽。
 
 - 下載：[Releases](https://github.com/cct08311github/fast-pdf/releases) 的 `FastPdf-<版本>-win-x64.zip`，解壓縮後執行 `FastPdf.exe`。操作方式見 [使用說明](tools/使用說明.txt)。
 - 規格與架構：https://claude.ai/artifact/W4JG7nAM3vxYoqCBHddY3X
@@ -9,7 +9,7 @@ Windows 用的快速 PDF 閱讀與標註工具：多頁籤、搜尋、螢光筆�
 
 | 位置 | 內容 |
 |---|---|
-| `src/FastPdf.Engine` | 唯一呼叫 PDFium 的部分：單一執行緒、依優先順序排隊；另以獨立程序呼叫 qpdf 處理頁面 |
+| `src/FastPdf.Engine` | 唯一呼叫 PDFium 的部分：單一執行緒、依優先順序排隊；另以獨立程序呼叫 qpdf 處理頁面與內容 |
 | `src/FastPdf.App` | Avalonia 視窗、列印、頁籤還原、單一執行個體 |
 | `src/FastPdf.Preview` | 檔案總管與 Outlook 的預覽元件，由 Windows 載入，只讀不寫 |
 | `tests/FastPdf.Tests` | 引擎與頁面工具的測試，含損壞檔案 |
@@ -27,7 +27,7 @@ Windows 用的快速 PDF 閱讀與標註工具：多頁籤、搜尋、螢光筆�
 ./tools/check-windows.ps1 -Program artifacts/FastPdf/FastPdf.exe -Results artifacts/results
 ```
 
-`dotnet test --project tests/FastPdf.Tests` 執行測試。頁面工具的測試需要環境變數 `FASTPDF_TEST_QPDF` 指向 qpdf 執行檔，沒有設定時會略過。
+`dotnet test --project tests/FastPdf.Tests` 執行測試。頁面工具與編輯的測試需要環境變數 `FASTPDF_TEST_QPDF` 指向 qpdf 執行檔，沒有設定時會略過。
 
 每個 pull request 由 GitHub Actions 建置並檢查，成品在該次執行頁面的 `FastPdf-win-x64`。
 
@@ -39,8 +39,10 @@ Windows 用的快速 PDF 閱讀與標註工具：多頁籤、搜尋、螢光筆�
 
 - 直接存回原檔時，先寫入暫存檔並重新開啟檢查，再取代原檔。開啟之後被別人改過的檔案不會被蓋掉。
 - 合併、拆分與重排一律寫成新檔案。
+- 修改內文與圖片時只改動該處的內容，並比對前後畫面；其他地方有變化就不套用。
+- 「遮蓋再重打」與刪除文字不是機密清除：遮住的內容仍在檔案裡。
 - 程式不連網路。連結要使用者確認後才交給瀏覽器開啟，PDF 內的其他動作不會執行。
-- PDFium 不含 JavaScript 與 XFA；表單只顯示。
+- PDFium 不含 JavaScript 與 XFA；表單可以填寫，但不會執行其中的計算。
 - 程式庫只從程式資料夾與 System32 載入，不從 PDF 所在的資料夾載入。
 - 密碼不寫入磁碟，也不出現在命令列上。
 - 當機回報不含文件內容；列印佇列與時間紀錄不含檔名。`state.txt` 會記錄開過的檔案路徑。

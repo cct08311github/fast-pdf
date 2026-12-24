@@ -188,6 +188,9 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial int FPDFAnnot_GetOptionCount(nint form, nint annot);
     [LibraryImport(Lib)] public static partial CULong FPDFAnnot_GetOptionLabel(nint form, nint annot, int index, char* buffer, CULong bytes);
     [LibraryImport(Lib)] public static partial int FPDFAnnot_IsOptionSelected(nint form, nint annot, int index);
+    [LibraryImport(Lib)] public static partial nint FPDF_NewXObjectFromPage(nint target, nint source, int page);
+    [LibraryImport(Lib)] public static partial void FPDF_CloseXObject(nint xobject);
+    [LibraryImport(Lib)] public static partial nint FPDF_NewFormObjectFromXObject(nint xobject);
     [LibraryImport(Lib)] public static partial int FPDFAnnot_GetFormControlCount(nint form, nint annot);
     [LibraryImport(Lib)] public static partial int FPDFAnnot_IsChecked(nint form, nint annot);
     [LibraryImport(Lib)] public static partial int FORM_OnLButtonDown(nint form, nint page, int modifier, double x, double y);

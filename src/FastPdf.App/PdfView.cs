@@ -22,7 +22,7 @@ internal readonly record struct ViewState(double Position, double Zoom, int Turn
 }
 
 /// <summary>Shows one document as a continuous column of pages.</summary>
-internal sealed class PdfView : Control
+internal sealed partial class PdfView : Control
 {
     public const double MinZoom = 0.25, MaxZoom = 4;
     private const double PointToDip = 96.0 / 72;
@@ -361,6 +361,7 @@ internal sealed class PdfView : Control
         if (last + 1 < _tops.Length) Request(last + 1, PdfPriority.Neighbor);
         if (first > 0) Request(first - 1, PdfPriority.Neighbor);
         for (var page = first; page <= last; page++) _ = LoadItems(page);
+        LoadVisibleContents();
         Evict(first, last);
     }
 
@@ -440,7 +441,11 @@ internal sealed class PdfView : Control
     {
         if (_pending.Remove(page, out var pending)) pending.Stop.Cancel();
         if (_drawn.TryGetValue(page, out var d)) _drawn[page] = d with { Stale = true };
+        _hover = null;
         _items.Remove(page);
+        _fields.Remove(page);
+        _contents.Remove(page);
+        _failed.Remove(page);
         _itemsVersion++;
         Refresh();
     }
@@ -456,6 +461,7 @@ internal sealed class PdfView : Control
             {
                 version = _itemsVersion;
                 _items[page] = await _document.GetItemsAsync(page);
+                if (_document.CanFillForm) _fields[page] = await _document.GetFieldsAsync(page);
             } while (version != _itemsVersion);
         }
         catch (Exception e) when (e is OperationCanceledException or InvalidOperationException or IOException)
@@ -545,6 +551,8 @@ internal sealed class PdfView : Control
         if (_chosen is { } chosen && chosen.Page >= first && chosen.Page <= last)
             context.DrawRectangle(null, ChosenPen, ToScreen(chosen.Page, chosen.Bounds).Inflate(3), 3, 3);
 
+        DrawEditing(context, first, last);
+
         _lastFrameBlank = blank;
         _drawnSinceShown = true;
         if (!blank && !_firstPageShown)
@@ -572,17 +580,23 @@ internal sealed class PdfView : Control
     private (int Page, Point Point) ToPage(Point p)
     {
         var page = PageAt(p.Y + _offset.Y);
+        return (page, ToPage(p, page));
+    }
+
+    /// <summary>Where a point is in the coordinates of a certain page, also when it is outside that page.</summary>
+    private Point ToPage(Point p, int page)
+    {
         var rect = PageRectOnScreen(page);
         var k = PointToDip * _zoom;
         var size = _document.PageSizes[page];
         var (x, y) = ((p.X - rect.X) / k, (p.Y - rect.Y) / k);
-        return (page, _turns switch
+        return _turns switch
         {
             1 => new Point(y, size.Height - x),
             2 => new Point(size.Width - x, size.Height - y),
             3 => new Point(size.Width - y, x),
             _ => new Point(x, y),
-        });
+        };
     }
 
     private static bool Contains(PageRect r, Point p, double slack = 1) =>
@@ -597,6 +611,8 @@ internal sealed class PdfView : Control
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
+        // Pressed closes an open card, and with it the frame that this drag may take hold of.
+        var grip = GripAt(e.GetPosition(this));
         Pressed?.Invoke();
         Focus();
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
@@ -605,6 +621,7 @@ internal sealed class PdfView : Control
         _dragFrom = ToPage(_pressedAt);
         _dragTo = null;
         _selection = null;
+        _grip = grip;
         e.Pointer.Capture(this);
         InvalidateVisual();
     }
@@ -613,11 +630,17 @@ internal sealed class PdfView : Control
     {
         base.OnPointerMoved(e);
         var at = e.GetPosition(this);
+        if (_editTool != EditTool.None)
+        {
+            EditMoved(at);
+            return;
+        }
         if (_dragFrom is null)
         {
             if (_placingNote) return;
             var (page, point) = ToPage(at);
-            Cursor = LinkAt(page, point) is not null || AnnotationAt(page, point) is not null ? Hand : null;
+            Cursor = FieldAt(page, point) is { } field ? (field.Kind == FieldKind.Text ? Typing : Hand)
+                : LinkAt(page, point) is not null || AnnotationAt(page, point) is not null ? Hand : null;
             return;
         }
         if (!_dragging && Point.Distance(at, _pressedAt) < ClickSlack) return;
@@ -640,7 +663,16 @@ internal sealed class PdfView : Control
         if (_dragFrom is not { } from || e.InitialPressMouseButton != MouseButton.Left) return;
         var to = _dragTo;
         _dragFrom = _dragTo = null;
+        // Letting the mouse go also tells OnPointerCaptureLost, which takes an unfinished drag back.
+        var (grip, band) = (_grip, _band);
+        _grip = null;
+        _band = null;
         e.Pointer.Capture(null);
+        if (_editTool != EditTool.None)
+        {
+            EditReleased(from, grip, band);
+            return;
+        }
         if (_placingNote)
         {
             NotePlaced?.Invoke(from.Page, from.Point);
@@ -649,6 +681,7 @@ internal sealed class PdfView : Control
         if (to is null)
         {
             if (AnnotationAt(from.Page, from.Point) is { } annotation) AnnotationClicked?.Invoke(annotation);
+            else if (FieldAt(from.Page, from.Point) is { } field) FieldClicked?.Invoke(field);
             else if (LinkAt(from.Page, from.Point) is { } link) LinkClicked?.Invoke(link);
             return;
         }
@@ -662,6 +695,12 @@ internal sealed class PdfView : Control
     {
         base.OnPointerCaptureLost(e);
         _dragFrom = _dragTo = null;
+        _band = null;
+        if (_grip is not { } grip) return;
+        // Something else took the mouse in the middle of a drag: everything stays where it was.
+        _frame = (grip.Page, grip.From);
+        _grip = null;
+        InvalidateVisual();
     }
 
     /// <summary>Asks for one selection at a time, so that fast mouse moves do not pile up.</summary>

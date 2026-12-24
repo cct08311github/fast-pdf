@@ -19,6 +19,9 @@ public sealed class TextLine
     public required double FontSize { get; init; }
     public required PdfColor Color { get; init; }
 
+    /// <summary>How far down the page the letters stand, for a line that is level.</summary>
+    public required double Baseline { get; init; }
+
     /// <summary>Where each character of the text comes from. Characters that PDFium made up have part -1.</summary>
     internal (int Part, int Char)[] Map { get; init; } = [];
     internal TextPart[] Parts { get; init; } = [];
@@ -153,9 +156,11 @@ public sealed partial class PdfDocument
         {
             Page = pageIndex, Text = text.ToString(), Map = [.. map], Parts = [.. pieces.Select(p => p.Part)], Change = _changes,
             Bounds = ToDisplay(page, pageIndex, Union(pieces.Select(p => p.Box))), FontName = FontNameOf(main.Part.Font),
-            FontSize = main.Height, Color = new PdfColor((byte)r, (byte)g, (byte)b),
+            FontSize = main.Height, Baseline = ToDisplay(page, pageIndex, Spot(main.Part.Matrix)).Y, Color = new PdfColor((byte)r, (byte)g, (byte)b),
         };
     }
+
+    private static FsRectF Spot(Affine m) => new() { Left = (float)m.E, Right = (float)m.E, Bottom = (float)m.F, Top = (float)m.F };
 
     private static FsRectF Union(IEnumerable<FsRectF> boxes) => boxes.Aggregate((a, b) => new FsRectF
     {

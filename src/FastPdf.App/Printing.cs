@@ -6,8 +6,8 @@ namespace FastPdf.App;
 
 internal enum PrintScale { ShrinkIfNeeded, FitPaper, ActualSize }
 
-/// <summary>What to print. Pages count from 0.</summary>
-internal sealed record PrintJob(IReadOnlyList<int> Pages, PrintScale Scale, bool Annotations);
+/// <summary>What to print. Pages count from 0. The watermark only goes on the paper.</summary>
+internal sealed record PrintJob(IReadOnlyList<int> Pages, PrintScale Scale, bool Annotations, WatermarkSettings? Watermark = null);
 
 /// <summary>A printer chosen by the user.</summary>
 internal sealed record PrintTarget(nint Dc, nint DevMode);

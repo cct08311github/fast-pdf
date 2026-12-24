@@ -3,6 +3,8 @@ using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media.Imaging;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
 using FastPdf.Engine;
 
 namespace FastPdf.App;
@@ -50,6 +52,8 @@ internal static class SelfTest
             {
                 await TryFeatures(window, folder, features);
                 lines.Add("features work");
+                await TryEditing(window, folder, Path.GetDirectoryName(features)!);
+                lines.Add("editing works");
             }
 
             if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("FASTPDF_TEST_REGISTER") == "1")
@@ -72,7 +76,7 @@ internal static class SelfTest
             if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("FASTPDF_TEST_PRINTER") is { Length: > 0 } printer)
             {
                 var target = Printing.OpenByName(printer);
-                await window.PrintAsync(document, new PrintJob([0, 1, 2], PrintScale.ShrinkIfNeeded, true), target, Path.Combine(folder, "printed.pdf"));
+                await window.PrintAsync(document, new PrintJob([0, 1, 2], PrintScale.ShrinkIfNeeded, true, WatermarkSettings.Default), target, Path.Combine(folder, "printed.pdf"));
                 lines.Add("printed");
             }
             ok = true;
@@ -146,7 +150,7 @@ internal static class SelfTest
         foreach (var (name, make) in new (string, Func<Window>)[]
                  {
                      ("merge", () => new MergeWindow(MainWindow.Tools, [path, file])), ("split", () => new SplitWindow(MainWindow.Tools, document)),
-                     ("organize", () => new OrganizeWindow(MainWindow.Tools, document)), ("print", () => new PrintWindow(document, 1)),
+                     ("organize", () => new OrganizeWindow(MainWindow.Tools, document)), ("print", () => new PrintWindow(document, 1, new AppState())),
                  })
         {
             var tool = make();
@@ -162,6 +166,103 @@ internal static class SelfTest
         window.Open(merged);
         await WaitFirstPage(window, merged, []);
         Expect(window.CurrentDocument!.PageCount == 6 && parts.Count == 2, "The page tools gave the wrong pages.");
+    }
+
+    /// <summary>Changes text and pictures, adds text, fills in a form and adds watermarks, the way a person would.</summary>
+    private static async Task TryEditing(MainWindow window, string folder, string fixtures)
+    {
+        async Task<DocTab> Take(string name)
+        {
+            var path = Path.Combine(folder, $"edit-{name}");
+            File.Copy(Path.Combine(fixtures, name), path, overwrite: true);
+            window.Open(path);
+            await WaitFirstPage(window, path, []);
+            return window.CurrentTab!;
+        }
+        static TextBox Box(Control? card) => card as TextBox ?? card!.GetVisualDescendants().OfType<TextBox>().First();
+        static Point Middle(PageRect r) => new(r.X + r.Width / 2, r.Y + r.Height / 2);
+        static async Task<TextLine> Line(PdfDocument d, string text) =>
+            (await d.GetContentAsync(0)).Lines.FirstOrDefault(l => l.Text.Contains(text)) ?? throw new InvalidOperationException($"There is no line with {text}.");
+
+        var tab = await Take("browser.pdf");
+        var document = tab.Document!;
+        await window.StartEditingAsync(EditTool.Content);
+        await window.EditAtAsync(tab, 0, Middle((await Line(document, "合約日期")).Bounds));
+        Box(window.OpenCard).Text = Box(window.OpenCard).Text!.Replace("百分之五", "百分之二十八，優於預期");
+        await Picture(window, folder, "edit-line");
+        await window.FinishEditorAsync();
+        Expect((await Line(document, "合約日期")).Text.Trim() == "本公司第一季營收為 1,234,500 元，較去年同期成長百分之二十八，優於預期。合約日期為 2025 年 3 月 12 日。", "The line did not change as asked.");
+        await window.EditAtAsync(tab, 0, Middle((await Line(document, "年度報告")).Bounds));
+        await window.RemoveEditedAsync();
+        Expect(!(await document.GetContentAsync(0)).Lines.Any(l => l.Text.Contains("年度報告")), "The line is still there.");
+        await window.UndoAsync();
+
+        var total = await Line(document, "total");
+        await window.StartEditingAsync(EditTool.Cover);
+        await window.EditAtAsync(tab, 0, Middle(total.Bounds));
+        Expect(Box(window.OpenCard).Text == total.Text.Trim(), $"Covering \"{total.Text}\" started with \"{Box(window.OpenCard).Text}\".");
+        Box(window.OpenCard).Text = "總金額為 98,700 元 Total";
+        await Picture(window, folder, "edit-cover");
+        await window.FinishEditorAsync();
+        await window.StartEditingAsync(EditTool.Text);
+        await window.EditAtAsync(tab, 0, new Point(120, 300));
+        Box(window.OpenCard).Text = "這是在頁面上新增的一段比較長的文字，超過寬度時會自動換行。It also breaks English words.\n第二段";
+        await window.FinishEditorAsync();
+        var added = (await document.GetContentAsync(0)).Placed.Single(p => p.Cover is null);
+        await window.DragAsync(tab, 0, added.Bounds, added.Bounds with { X = 200, Y = 340 });
+        Expect((await document.GetContentAsync(0)).Placed.Any(p => p.Cover is null && Math.Abs(p.Bounds.X - 200) < 0.1), "The added text did not move.");
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+        Expect(tab.View!.Draft is null, "The draft of the added text is still there.");
+        window.SetEditTool(EditTool.None);
+        Expect(await window.SaveAsync(tab), "Saving the edited file failed.");
+        await Picture(window, folder, "edited");
+
+        tab = await Take("shapes.pdf");
+        document = tab.Document!;
+        await window.StartEditingAsync(EditTool.Content);
+        var image = (await document.GetContentAsync(0)).Images.MinBy(i => i.Bounds.Width * i.Bounds.Height)!;
+        await window.EditAtAsync(tab, 0, Middle(image.Bounds));
+        await Picture(window, folder, "edit-image");
+        await window.FinishEditorAsync();
+        await window.DragAsync(tab, 0, image.Bounds, new PageRect(300, 250, image.Bounds.Width * 1.5, image.Bounds.Height * 1.5));
+        window.SetEditTool(EditTool.None);
+        var logo = Path.Combine(folder, "logo.png");
+        using (var picture = new RenderTargetBitmap(new PixelSize(300, 100)))
+        {
+            using (var context = picture.CreateDrawingContext())
+            {
+                context.DrawEllipse(Avalonia.Media.Brushes.Red, null, new Point(50, 50), 45, 45);
+                context.FillRectangle(Avalonia.Media.Brushes.Blue, new Rect(120, 20, 170, 60));
+            }
+            picture.Save(logo, new PngBitmapEncoderOptions());
+        }
+        var settings = WatermarkSettings.Default;
+        await window.WatermarkAsync(tab, new WatermarkChoice(settings with { UseImage = true, ImagePath = logo, Size = 0.2, Angle = 20, Opacity = 0.4, Place = MarkPlace.Tiled }, [0]));
+        await window.WatermarkAsync(tab, new WatermarkChoice(settings with { Text = "機密 CONFIDENTIAL", Color = new PdfColor(200, 0, 0), Under = true }, [0]));
+        Expect(await window.SaveAsync(tab), "Saving the file with watermarks failed.");
+        await Picture(window, folder, "watermarks");
+        foreach (var (name, look) in new[] { ("text", settings), ("image", settings with { UseImage = true, ImagePath = logo, Size = 0.2, Angle = 20, Opacity = 0.4, Place = MarkPlace.Tiled }) })
+        {
+            var choose = new WatermarkWindow(document, 0, look, choosePages: true);
+            choose.Show(window);
+            await Picture(choose, folder, $"watermark-{name}");
+            choose.Close();
+        }
+
+        tab = await Take("form.pdf");
+        document = tab.Document!;
+        async Task<FormField> Field(string name) => (await document.GetFieldsAsync(0)).First(f => f.Name == name);
+        await window.FillAsync(tab, await Field("name"));
+        Box(window.OpenCard).Text = "王小明 Ming";
+        await Picture(window, folder, "form-typing");
+        await window.FinishEditorAsync();
+        await window.FillAsync(tab, await Field("agree"));
+        Expect((await Field("name")).Value == "王小明 Ming" && (await Field("agree")).Checked, "The form was not filled in.");
+        Expect(await window.SaveAsync(tab), "Saving the form failed.");
+        await Picture(window, folder, "form");
+        var again = await PdfDocument.OpenAsync(tab.Path);
+        Expect((await again.GetFieldsAsync(1)).First(f => f.Name == "name").Value == "王小明 Ming", "The saved form is not filled in.");
+        await again.CloseAsync();
     }
 
     /// <summary>Leaves the preview switched on, for the test of the preview that follows on the build machine.</summary>

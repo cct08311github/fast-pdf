@@ -12,7 +12,7 @@ namespace FastPdf.App;
 /// <summary>The program's window. This part builds it; the other parts handle tabs and commands.</summary>
 internal sealed partial class MainWindow : Window
 {
-    private const double LabelsFrom = 1230;
+    private const double LabelsFrom = 1230, ZoomButtonsFrom = 1040;
 
     private readonly StartOptions _options;
     private readonly AppState _state;
@@ -31,7 +31,7 @@ internal sealed partial class MainWindow : Window
     };
     private readonly Dictionary<AnnotationKind, ToggleButton> _tools = [];
     private readonly ToggleButton _panelButton;
-    private readonly Button _print, _save, _undo, _redo, _colorButton, _pageTools, _search, _cancelWork;
+    private readonly Button _print, _save, _undo, _redo, _colorButton, _pageTools, _edit, _search, _cancelWork;
     private readonly Border _colorDot = new() { Width = 16, Height = 16, CornerRadius = new CornerRadius(8), BorderBrush = Look.PageEdge, BorderThickness = new Thickness(1) };
     private readonly StackPanel _viewTools;
     private readonly Border _notice;
@@ -44,6 +44,7 @@ internal sealed partial class MainWindow : Window
         _options = options;
         _state = state;
         Title = "FastPdf";
+        Qpdf.Shared = QpdfTool;
         var (width, height) = (options.Settings?.WindowWidth ?? 1260, options.Settings?.WindowHeight ?? 850);
         if (Screens.Primary is { } screen)
         {
@@ -55,13 +56,13 @@ internal sealed partial class MainWindow : Window
         Width = width;
         Height = height;
         if (options.Settings?.Maximized == true) WindowState = WindowState.Maximized;
-        MinWidth = 900;
+        MinWidth = 920;
         MinHeight = 360;
 
         _panelButton = new ToggleButton { Classes = { "bar" }, Content = Look.Icon(Look.PanelIcon) };
         Describe(_panelButton, "側邊欄", "縮圖、目錄、標註與搜尋（F4）");
         _panelButton.Click += (_, _) => SetPanel(_panelButton.IsChecked == true, null);
-        _save = BarButton("儲存", Look.SaveIcon, "儲存標註到原檔（Ctrl+S）", SaveCurrentAsync);
+        _save = BarButton("儲存", Look.SaveIcon, "儲存到原檔（Ctrl+S）", SaveCurrentAsync);
         _print = BarButton("列印", Look.PrintIcon, "列印（Ctrl+P）", PrintAsync);
         _undo = BarButton(null, Look.UndoIcon, "復原（Ctrl+Z）", UndoAsync);
         _redo = BarButton(null, Look.RedoIcon, "重做（Ctrl+Y）", RedoAsync);
@@ -80,6 +81,11 @@ internal sealed partial class MainWindow : Window
         // Always with its text: the picture alone does not say what is in this menu.
         _pageTools = MenuButton(Look.Face(Look.PagesIcon, Look.Label("合併／拆分")), "合併／拆分", "合併、拆分、重排、刪除與擷取頁面",
             [("合併多個 PDF…", MergeAsync), ("拆分成多個檔案…", SplitAsync), ("重排、刪除或擷取頁面…", OrganizeAsync)]);
+        _edit = MenuButton(Look.Face(Look.EditIcon, Look.Label("編輯")), "編輯", "修改內文、加文字、遮蓋再重打、浮水印",
+            [
+                ("修改內文與圖片", () => StartEditingAsync(EditTool.Content)), ("加文字", () => StartEditingAsync(EditTool.Text)),
+                ("遮蓋再重打", () => StartEditingAsync(EditTool.Cover)), ("加浮水印…", AddWatermarkAsync),
+            ]);
         var more = MenuButton(Look.Icon(Look.MoreIcon), "更多", "更多功能",
             [
                 ("另存新檔…（Ctrl+Shift+S）", async () => { if (_current is { Document: not null } tab) await SaveAsAsync(tab); }),
@@ -99,14 +105,14 @@ internal sealed partial class MainWindow : Window
         _page.LostFocus += (_, _) => SyncBars();
         _zoomLabel.MinWidth = 40;
         _zoomLabel.TextAlignment = TextAlignment.Center;
-        _viewTools = Row(_page, _pageCount, Space(),
-            BarButton(null, Look.MinusIcon, "縮小（Ctrl+-）", () => ZoomBy(1 / 1.25)), _zoomLabel,
-            BarButton(null, Look.PlusIcon, "放大（Ctrl++）", () => ZoomBy(1.25)),
-            BarButton(null, Look.FitIcon, "符合寬度（Ctrl+0），再按一次顯示整頁", FitAsync),
-            BarButton(null, Look.TurnIcon, "順時針旋轉檢視（Ctrl+R），不會改變檔案", () => { CurrentView?.Turn(); return Task.CompletedTask; }));
+        var smaller = BarButton(null, Look.MinusIcon, "縮小（Ctrl+-）", () => ZoomBy(1 / 1.25));
+        var larger = BarButton(null, Look.PlusIcon, "放大（Ctrl++）", () => ZoomBy(1.25));
+        var turn = BarButton(null, Look.TurnIcon, "順時針旋轉檢視（Ctrl+R），不會改變檔案", () => { CurrentView?.Turn(); return Task.CompletedTask; });
+        _viewTools = Row(_page, _pageCount, Space(), smaller, _zoomLabel, larger,
+            BarButton(null, Look.FitIcon, "符合寬度（Ctrl+0），再按一次顯示整頁", FitAsync), turn);
 
         var bar = new Grid { ColumnDefinitions = new("Auto,*,Auto"), Background = Look.Bar, Height = 44 };
-        var left = Row(_panelButton, BarButton("開啟", Look.OpenIcon, "開啟 PDF（Ctrl+O）", PickFilesAsync), _save, _print, _pageTools);
+        var left = Row(_panelButton, BarButton("開啟", Look.OpenIcon, "開啟 PDF（Ctrl+O）", PickFilesAsync), _save, _print, _pageTools, _edit);
         var right = Row(_undo, _redo, _tools[AnnotationKind.Highlight], _tools[AnnotationKind.Underline], _tools[AnnotationKind.StrikeOut],
             _tools[AnnotationKind.Note], _colorButton, _search, more);
         left.Margin = right.Margin = new Thickness(6, 0);
@@ -147,17 +153,24 @@ internal sealed partial class MainWindow : Window
         var tabs = new Border { Background = Look.Chrome, Child = _stripScroll, MinHeight = 39 };
         DockPanel.SetDock(tabs, Dock.Top);
         DockPanel.SetDock(bar, Dock.Top);
-        root.Children.AddRange([tabs, bar, _body]);
+        _editBar = EditBar();
+        DockPanel.SetDock(_editBar, Dock.Top);
+        root.Children.AddRange([tabs, bar, _editBar, _body]);
         Content = root;
 
         _vertical.ValueChanged += (_, _) => ScrollFromBars();
         _horizontal.ValueChanged += (_, _) => ScrollFromBars();
-        SizeChanged += (_, e) => { foreach (var label in _labels) label.IsVisible = e.NewSize.Width >= LabelsFrom; };
+        SizeChanged += (_, e) =>
+        {
+            foreach (var label in _labels) label.IsVisible = e.NewSize.Width >= LabelsFrom;
+            // These also have keys, and the wheel with Ctrl.
+            foreach (var button in new[] { smaller, larger, turn }) button.IsVisible = e.NewSize.Width >= ZoomButtonsFrom;
+        };
         FileDrop.Accept(this, dropped =>
         {
             OpenFiles(dropped.Paths);
             if (dropped.Problem is { } problem) _ = Dialogs.ShowAsync(this, "無法開啟", problem);
-            else if (dropped.Paths.Any(Attachments.IsCopy)) Notify("這是附件的複本。加上標註後，按「儲存」可以另存成檔案。");
+            else if (dropped.Paths.Any(Attachments.IsCopy)) Notify("這是附件的複本。修改或加上標註後，按「儲存」可以另存成檔案。");
         });
         AddHandler(KeyDownEvent, OnShortcut, Avalonia.Interactivity.RoutingStrategies.Tunnel);
 
@@ -171,6 +184,7 @@ internal sealed partial class MainWindow : Window
             {
                 _ = RunSafely(CloseMissingAsync);
                 _ = Task.Run(Attachments.RemoveOld);
+                _ = Task.Run(PdfDocument.RemoveOldTemporaryFiles);
             }
         };
         OpenStartTabs();
@@ -225,7 +239,8 @@ internal sealed partial class MainWindow : Window
 
     private MenuItem MenuEntry(string text, Func<Task> action)
     {
-        var item = new MenuItem { Header = text };
+        // One underscore alone would mark a key and not be shown.
+        var item = new MenuItem { Header = text.Replace("_", "__") };
         item.Click += (_, _) => _ = RunSafely(action);
         return item;
     }
@@ -243,7 +258,7 @@ internal sealed partial class MainWindow : Window
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
         foreach (var (name, color) in AppState.Palette)
         {
-            var (button, _) = AnnotationEditor.Swatch(name, color);
+            var (button, _) = Swatches.One(name, color);
             button.Click += (_, _) =>
             {
                 _state.Colors[_tool ?? AnnotationKind.Highlight] = color;
@@ -367,7 +382,7 @@ internal sealed partial class MainWindow : Window
             (control, Key.Y) or (control | shift, Key.Z) => () => _ = RunSafely(RedoAsync),
             (control, Key.C) => () => _ = RunSafely(CopyAsync),
             (control, Key.A) => () => _ = RunSafely(SelectPageAsync),
-            (KeyModifiers.None, Key.Delete) when _editing is { Target: not null } => () => _ = RunSafely(() => FinishEditorAsync(new EditorResult("", null, true))),
+            (KeyModifiers.None, Key.Delete) when _editing is { Remove: not null } => () => _ = RunSafely(RemoveEditedAsync),
             (KeyModifiers.None, Key.Escape) => () => _ = RunSafely(StopAsync),
             (KeyModifiers.None, Key.PageDown or Key.Space) => () => view.ScrollBy(0, page),
             (KeyModifiers.None, Key.PageUp) or (shift, Key.Space) => () => view.ScrollBy(0, -page),

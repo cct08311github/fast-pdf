@@ -28,7 +28,7 @@ public sealed partial class PdfDocument
     private const int CoordinateScale = 16;
     private const int SizesReadAtOpen = 20;
     private const int AcroForm = 1;
-    private const uint FieldTint = 0x4F8FE0;
+    private const uint FieldTint = 0xFFB070; // Blue, green, red.
 
     /// <summary>A file can claim any page size. This limit keeps every later pixel calculation inside an int.</summary>
     private const float MaxPagePoints = 200_000;
@@ -229,7 +229,7 @@ public sealed partial class PdfDocument
                 {
                     // The tint shows where to type. It is never printed.
                     Native.FPDF_SetFormFieldHighlightColor(_form, 0, new CULong(FieldTint));
-                    Native.FPDF_SetFormFieldHighlightAlpha(_form, TintFields && CanFillForm && !forPrinter ? (byte)70 : (byte)0);
+                    Native.FPDF_SetFormFieldHighlightAlpha(_form, TintFields && CanFillForm && !forPrinter ? (byte)45 : (byte)0);
                     Native.FPDF_FFLDraw(_form, bitmap, page, -area.X, -area.Y, area.PageWidth, area.PageHeight, area.Turns & 3, flags);
                 }
             }

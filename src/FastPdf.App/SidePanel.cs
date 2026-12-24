@@ -83,6 +83,13 @@ internal sealed class SidePanel : DockPanel
     {
         _pages?.PageChanged(page);
         _ = _annotations?.Reload(page);
+        _ = Search.Reload(page);
+    }
+
+    public void AllPagesChanged()
+    {
+        _pages?.AllPagesChanged();
+        Search.Repeat();
     }
 
     public static TextBlock Message(string text) =>
@@ -358,6 +365,37 @@ internal sealed class SearchPanel : DockPanel
         _view.SetHits(_byPage, null);
         _status.Text = "";
         if (query.Trim().Length > 0) _ = Run(query, _running = new CancellationTokenSource());
+    }
+
+    /// <summary>Looks again, because the text of the document changed.</summary>
+    public void Repeat()
+    {
+        if (_hits.Count > 0 || _running is not null) Start(_query);
+    }
+
+    /// <summary>Looks again on one page after its text changed. The window stays where it is.</summary>
+    public async Task Reload(int page)
+    {
+        if (_running is not null || _query.Trim().Length == 0) return;
+        var query = _query;
+        PageSearch found;
+        try { found = await _document.SearchPageAsync(page, query); }
+        catch (Exception e) when (e is OperationCanceledException or InvalidOperationException or IOException) { return; }
+        if (_running is not null || query != _query) return;
+        var old = _hits.Where(h => h.Page == page).ToArray();
+        if (old.Length == found.Hits.Count && old.Zip(found.Hits).All(p => p.First.Rects.SequenceEqual(p.Second.Rects))) return;
+        var at = old.Length > 0 ? _hits.IndexOf(old[0]) : _hits.Count;
+        var chosen = _current;
+        _current = -1;
+        foreach (var hit in old) _hits.Remove(hit);
+        foreach (var hit in found.Hits.Reverse()) _hits.Insert(at, hit);
+        if (found.Hits.Count > 0) _byPage[page] = [.. found.Hits];
+        else _byPage.Remove(page);
+        _current = Math.Min(Math.Max(0, chosen), _hits.Count - 1);
+        _list.SelectedIndex = _current;
+        _view.SetHits(_byPage, _current >= 0 ? _hits[_current] : null);
+        if (_hits.Count == 0) _status.Text = "找不到。";
+        else ShowStatus(null);
     }
 
     private async Task Run(string query, CancellationTokenSource stop)

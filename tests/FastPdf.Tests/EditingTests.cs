@@ -368,9 +368,11 @@ public sealed class EditingTests : IDisposable
         new Random(1).NextBytes(pixels);
         for (var i = 0; i < pixels.Length; i += 4) (pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]) = ((byte)(pixels[i] / 8), (byte)(pixels[i + 1] / 8), 255, 255);
         var image = new WatermarkImage(pixels, 200, 100);
-        await doc.AddWatermarkAsync(size => [new WatermarkMark([], image, 100, 700, 30, 200, Red, 0.5)], [.. Enumerable.Range(0, doc.PageCount)], under: false);
+        await doc.AddWatermarkAsync(
+            size => [new WatermarkMark([], image, 100, 700, 30, 200, Red, 0.5), .. Enumerable.Range(0, 60).Select(i => new WatermarkMark([], image, 20, 10 + 9 * i, 0, 16, Red, 0.5))],
+            [.. Enumerable.Range(0, doc.PageCount)], under: false);
         var saved = await SaveAndReopen(doc);
-        Assert.True(new FileInfo(saved.FilePath).Length < 8_000_000);
+        Assert.True(new FileInfo(saved.FilePath).Length < 6_600_000);
         var shown = await Draw(saved, 7);
         Assert.True(shown.Count(p => (p >> 16 & 255) > 240 && (p >> 8 & 255) is > 110 and < 160 && (p & 255) is > 110 and < 160) > 3000);
         await saved.CloseAsync();

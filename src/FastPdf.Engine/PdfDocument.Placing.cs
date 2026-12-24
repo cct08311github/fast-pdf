@@ -9,32 +9,32 @@ public sealed record PlacedRun(FontRun Font, double X, double Y);
 
 /// <summary>
 /// Text that the user put on a page, and optionally a plain area behind it that covers what was there. The file keeps
-/// this description with the text, so that it can be changed again later.
+/// this description with the text, so that it can be changed again later. Top is the space above the first line.
 /// </summary>
-public sealed record PlacedText(int Page, string Id, PageRect Bounds, string Text, double Size, PdfColor Color, PdfColor? Cover, bool Bold)
+public sealed record PlacedText(int Page, string Id, PageRect Bounds, string Text, double Size, PdfColor Color, PdfColor? Cover, bool Bold, double Top = 0)
 {
     internal string Encode()
     {
         static string N(double v) => v.ToString("0.###", CultureInfo.InvariantCulture);
         static string C(PdfColor c) => $"{c.R:X2}{c.G:X2}{c.B:X2}";
         var text = Convert.ToBase64String(Encoding.UTF8.GetBytes(Text));
-        return string.Join('|', "1", N(Bounds.X), N(Bounds.Y), N(Bounds.Width), N(Bounds.Height), N(Size), C(Color), Cover is { } c ? C(c) : "-", Bold ? "1" : "0", text);
+        return string.Join('|', "1", N(Bounds.X), N(Bounds.Y), N(Bounds.Width), N(Bounds.Height), N(Size), C(Color), Cover is { } c ? C(c) : "-", Bold ? "1" : "0", N(Top), text);
     }
 
     /// <summary>Null when the description is damaged or comes from a later version.</summary>
     internal static PlacedText? Decode(int page, string id, string data)
     {
         var parts = data.Split('|');
-        if (parts.Length != 10 || parts[0] != "1") return null;
+        if (parts.Length != 11 || parts[0] != "1") return null;
         var numbers = new double[5];
         for (var i = 0; i < numbers.Length; i++)
             if (!double.TryParse(parts[i + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out numbers[i]) || !(Math.Abs(numbers[i]) < 200_000)) return null;
         static PdfColor? C(string s) => uint.TryParse(s, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var v) ? new PdfColor((byte)(v >> 16), (byte)(v >> 8), (byte)v) : null;
-        if (C(parts[6]) is not { } color || numbers[4] is < 1 or > 1000 || numbers[2] <= 0 || numbers[3] <= 0) return null;
+        if (C(parts[6]) is not { } color || numbers[4] is < 1 or > 1000 || !double.TryParse(parts[9], NumberStyles.Float, CultureInfo.InvariantCulture, out var top) || !(Math.Abs(top) < 200_000) || numbers[2] <= 0 || numbers[3] <= 0) return null;
         try
         {
-            var text = Encoding.UTF8.GetString(Convert.FromBase64String(parts[9]));
-            return new PlacedText(page, id, new PageRect(numbers[0], numbers[1], numbers[2], numbers[3]), text, numbers[4], color, C(parts[7]), parts[8] == "1");
+            var text = Encoding.UTF8.GetString(Convert.FromBase64String(parts[10]));
+            return new PlacedText(page, id, new PageRect(numbers[0], numbers[1], numbers[2], numbers[3]), text, numbers[4], color, C(parts[7]), parts[8] == "1", top);
         }
         catch (FormatException) { return null; }
     }

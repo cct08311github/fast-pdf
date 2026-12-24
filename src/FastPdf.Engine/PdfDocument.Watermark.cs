@@ -51,6 +51,7 @@ public sealed partial class PdfDocument
     {
         var version = new FileVersion(new MemorySource());
         version.Create();
+        var pictures = new Dictionary<(WatermarkImage, double), nint>();
         try
         {
             for (var i = 0; i < pages.Length; i++)
@@ -71,7 +72,12 @@ public sealed partial class PdfDocument
                             Native.FPDFPage_InsertObject(page, NewText(version, run, place with { E = x, F = y }, mark.Size, (mark.Color.R, mark.Color.G, mark.Color.B, alpha)));
                             at += run.Width * mark.Size;
                         }
-                        if (mark.Image is { } image) Native.FPDFPage_InsertObject(page, NewImage(version.Doc, image, place, mark.Size, mark.Opacity));
+                        if (mark.Image is not { } image) continue;
+                        if (!pictures.TryGetValue((image, mark.Opacity), out var picture)) pictures[(image, mark.Opacity)] = picture = NewPicture(version.Doc, image, mark.Opacity);
+                        var shown = Native.FPDF_NewFormObjectFromXObject(picture);
+                        var scale = mark.Size / image.Width;
+                        Native.FPDFPageObj_SetMatrix(shown, ToNative(new Affine(scale, 0, 0, scale, 0, 0).Then(place)));
+                        Native.FPDFPage_InsertObject(page, shown);
                     }
                     Generate(page);
                 }
@@ -84,11 +90,32 @@ public sealed partial class PdfDocument
         }
         finally
         {
+            foreach (var picture in pictures.Values) Native.FPDF_CloseXObject(picture);
             version.Free();
         }
     }
 
-    private static unsafe nint NewImage(nint doc, WatermarkImage image, Affine place, double width, double opacity)
+    /// <summary>A picture that can be shown many times while its data is in the file once. One pixel is one point.</summary>
+    private static nint NewPicture(nint doc, WatermarkImage image, double opacity)
+    {
+        var small = new FileVersion(new MemorySource());
+        small.Create();
+        try
+        {
+            var page = Native.FPDFPage_New(small.Doc, 0, image.Width, image.Height);
+            try
+            {
+                Native.FPDFPage_InsertObject(page, NewImage(small.Doc, image, opacity));
+                Generate(page);
+            }
+            finally { Native.FPDF_ClosePage(page); }
+            var picture = Native.FPDF_NewXObjectFromPage(doc, small.Doc, 0);
+            return picture != 0 ? picture : throw new InvalidOperationException("無法使用這張圖片。");
+        }
+        finally { small.Free(); }
+    }
+
+    private static unsafe nint NewImage(nint doc, WatermarkImage image, double opacity)
     {
         if (image.Width <= 0 || image.Height <= 0 || image.Pixels.Length < (long)image.Width * image.Height * 4) throw new ArgumentException("Bad picture.", nameof(image));
         var pixels = image.Pixels.ToArray();
@@ -101,8 +128,7 @@ public sealed partial class PdfDocument
             if (bitmap != 0) Native.FPDFBitmap_Destroy(bitmap);
             if (!ok) throw new InvalidOperationException("無法使用這張圖片。");
         }
-        var height = width * image.Height / image.Width;
-        Native.FPDFPageObj_SetMatrix(obj, ToNative(new Affine(width, 0, 0, height, 0, 0).Then(place)));
+        Native.FPDFPageObj_SetMatrix(obj, ToNative(new Affine(image.Width, 0, 0, image.Height, 0, 0)));
         return obj;
     }
 }
