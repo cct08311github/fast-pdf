@@ -243,8 +243,9 @@ public sealed class InterruptionTests : IDisposable
         File.WriteAllText(backup, "original");
         await PdfDocument.RestoreAsync(backup, path);
         Assert.Equal("original", File.ReadAllText(path));
-        var error = await Assert.ThrowsAsync<IOException>(() => PdfDocument.RestoreAsync(backup, Path.Combine(_dir, "b.pdf")));
+        var error = await Assert.ThrowsAsync<BackupKeptException>(() => PdfDocument.RestoreAsync(backup, Path.Combine(_dir, "b.pdf")));
         Assert.Contains(".x.bak", error.Message);
+        Assert.False(error.IsSaved);
         // A file that is there is never replaced.
         File.WriteAllText(backup, "older");
         await PdfDocument.RestoreAsync(backup, path);
@@ -261,8 +262,9 @@ public sealed class InterruptionTests : IDisposable
         Assert.Equal("theirs", File.ReadAllText(path));
         // Nothing can be moved to the place of a folder.
         File.WriteAllText(backup, "theirs");
-        var error = await Assert.ThrowsAsync<IOException>(() => PdfDocument.PutBackAsync(backup, _dir));
+        var error = await Assert.ThrowsAsync<BackupKeptException>(() => PdfDocument.PutBackAsync(backup, _dir));
         Assert.Contains(".y.bak", error.Message);
+        Assert.False(error.IsSaved);
         Assert.Equal("theirs", File.ReadAllText(backup));
     }
 

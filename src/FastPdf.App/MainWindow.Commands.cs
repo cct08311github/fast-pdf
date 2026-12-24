@@ -249,6 +249,13 @@ internal sealed partial class MainWindow
             Saved(tab, "已儲存");
             return true;
         }
+        catch (BackupKeptException e) when (e.IsSaved)
+        {
+            Saved(tab, "已儲存");
+            await Dialogs.ShowAsync(this, "已儲存，請再確認", $"{tab.Name}\n\n{e.Message}");
+            return true;
+        }
+        catch (BackupKeptException e) { problem = $"{e.Message}\n\n修改還在這裡，可以另存成新檔案。"; }
         catch (FileChangedException)
         {
             problem = "檔案在開啟之後被改過或移走了。為了不蓋掉別人的修改，請另存成新檔案。";

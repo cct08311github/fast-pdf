@@ -5,6 +5,13 @@ namespace FastPdf.Engine;
 /// <summary>The file was changed by someone else after it was opened.</summary>
 public sealed class FileChangedException() : IOException("The file changed on disk after it was opened.");
 
+/// <summary>An older version of a file stays beside it under another name, and the message says which.</summary>
+/// <param name="saved">The new file is complete and in its place.</param>
+public sealed class BackupKeptException(string message, bool saved, Exception? inner = null) : IOException(message, inner)
+{
+    public bool IsSaved => saved;
+}
+
 /// <summary>
 /// The connection to the file was lost while it was read. PDFium then goes on as if the missing parts were not in the
 /// file, so what it would write could lack pages or pictures.
@@ -108,10 +115,12 @@ public sealed partial class PdfDocument
         try
         {
             var pages = await WriteCheckedAsync(temp, edits => _editsWritten = edits).ConfigureAwait(false);
+            BackupKeptException? kept = null;
             await Task.Run(async () =>
             {
                 var written = FileStamp.Of(temp);
-                await PutInPlaceAsync(temp, path, overwrite, expected).ConfigureAwait(false);
+                try { await PutInPlaceAsync(temp, path, overwrite, expected).ConfigureAwait(false); }
+                catch (BackupKeptException e) when (e.IsSaved) { kept = e; }
                 _stamp = await StampOfNewAsync(path).ConfigureAwait(false) ?? written;
             }).ConfigureAwait(false);
             await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () =>
@@ -122,6 +131,7 @@ public sealed partial class PdfDocument
                 // Edits made while the file was being written still have to be checked next time.
                 if (!IsModified) _editedPages.ExceptWith(pages);
             }).ConfigureAwait(false);
+            if (kept is not null) throw kept;
         }
         catch
         {
@@ -287,7 +297,7 @@ public sealed partial class PdfDocument
         if (expected is { } before)
         {
             if (await StampOfNewAsync(backup).ConfigureAwait(false) is not { } replaced)
-                throw new IOException($"檔案已經存好，但看不出別人剛才有沒有也存過。之前的版本還留著，叫做「{Path.GetFileName(backup)}」，在同一個資料夾裡。");
+                throw new BackupKeptException($"檔案已經存好，但看不出別人剛才有沒有也存過。之前的版本還留著，叫做「{Path.GetFileName(backup)}」，在同一個資料夾裡。", saved: true);
             if (replaced != before)
             {
                 await PutBackAsync(backup, path).ConfigureAwait(false);
@@ -309,7 +319,7 @@ public sealed partial class PdfDocument
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                if (attempt == 5) throw new IOException($"別人剛才也存了這份檔案，但他的版本放不回去。它現在叫做「{Path.GetFileName(backup)}」，在同一個資料夾裡，內容是完整的。「{Path.GetFileName(path)}」是你的版本。", e);
+                if (attempt == 5) throw new BackupKeptException($"別人剛才也存了這份檔案，但他的版本放不回去。它現在叫做「{Path.GetFileName(backup)}」，在同一個資料夾裡，內容是完整的。「{Path.GetFileName(path)}」是你的版本。", saved: false, e);
                 await Task.Delay(200 * attempt).ConfigureAwait(false);
             }
         }
@@ -331,7 +341,7 @@ public sealed partial class PdfDocument
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { problem = e; }
             }
-            if (attempt == 5) throw new IOException($"存檔中途失敗。原檔可能暫時叫做「{Path.GetFileName(backup)}」，在同一個資料夾裡，內容是完整的。如果找不到「{Path.GetFileName(path)}」，請把它改回這個名稱。", problem);
+            if (attempt == 5) throw new BackupKeptException($"存檔中途失敗。原檔可能暫時叫做「{Path.GetFileName(backup)}」，在同一個資料夾裡，內容是完整的。如果找不到「{Path.GetFileName(path)}」，請把它改回這個名稱。", saved: false, problem);
             await Task.Delay(200 * attempt).ConfigureAwait(false);
         }
     }

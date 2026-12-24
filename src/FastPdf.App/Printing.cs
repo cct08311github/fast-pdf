@@ -109,7 +109,7 @@ internal static partial class Printing
         var pixelHeight = Math.Max(1, (int)Math.Round(height * Math.Min(1.0, (double)dpi / dpiY)));
         // A page can be many metres wide.
         const int largestStrip = 1 << 28;
-        if (pixelWidth > largestStrip / 4) throw new InvalidOperationException("這一頁太寬，無法用實際大小列印。請改選「符合紙張大小」。");
+        if (pixelWidth > largestStrip / 4) throw new InvalidOperationException("這一頁太寬，無法用實際大小列印。請改選「放大或縮小到符合紙張」。");
         var stride = pixelWidth * 4;
         var strip = Math.Clamp(largestStrip / stride, 1, Math.Min(StripRows, pixelHeight));
         var pixels = GC.AllocateUninitializedArray<byte>(stride * strip, pinned: true);

@@ -96,7 +96,7 @@ internal sealed class WatermarkWindow : ToolWindow
             Refresh();
             _text.Focus();
             if (_imagePath.Length == 0) return;
-            await LoadImageAsync(_imagePath);
+            await (_loading = LoadImageAsync(_imagePath));
             Refresh();
         };
 
@@ -145,10 +145,14 @@ internal sealed class WatermarkWindow : ToolWindow
             Title = "選擇浮水印圖片", FileTypeFilter = [new FilePickerFileType("圖片") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.bmp", "*.gif", "*.webp"] }],
         });
         if (files.Count == 0 || files[0].TryGetLocalPath() is not { } path) return;
-        var problem = await LoadImageAsync(path);
+        var loading = LoadImageAsync(path);
+        _loading = loading;
+        var problem = await loading;
         Refresh();
         if (problem is not null) Tell(problem);
     }
+
+    private Task _loading = Task.CompletedTask;
 
     /// <summary>Returns what went wrong, if anything.</summary>
     private async Task<string?> LoadImageAsync(string path)
@@ -170,14 +174,15 @@ internal sealed class WatermarkWindow : ToolWindow
         finally { _pick.IsEnabled = true; }
     }
 
-    protected override Task RunAsync(CancellationToken ct)
+    protected override async Task RunAsync(CancellationToken ct)
     {
+        // The picture that was chosen last counts, also when it is not read yet.
+        await _loading;
         var settings = Current;
         var ranges = _some.IsChecked == true ? PageRanges.Parse(_pages.Text ?? "", _document.PageCount) : [new PageRange(1, _document.PageCount)];
         if (settings.Problem is { } problem) Tell(problem);
         else if (ranges is null) Tell($"頁碼看不懂，或超出 1 到 {_document.PageCount} 頁。");
         else Finish(new WatermarkChoice(settings, [.. ranges.SelectMany(r => Enumerable.Range(r.First - 1, r.Count)).Distinct()]));
-        return Task.CompletedTask;
     }
 
     /// <summary>A page with the marks drawn over it, in the same places as in the file.</summary>

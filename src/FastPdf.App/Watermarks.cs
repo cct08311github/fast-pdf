@@ -18,7 +18,7 @@ internal sealed record WatermarkSettings(bool UseImage, string Text, string Imag
 internal static class Watermarks
 {
     private const int MaxImageSide = 1600, MaxMarks = 200;
-    private const long MaxImageFile = 100 << 20, MaxImagePixels = 64_000_000;
+    private const long MaxImageFile = 100 << 20, MaxImagePixels = 100_000_000;
 
     /// <summary>Reads the picture or finds the fonts once, and returns what places the marks on a page of any size.</summary>
     public static Func<PageSize, IReadOnlyList<WatermarkMark>> Prepare(WatermarkSettings settings, WatermarkImage? image = null)
