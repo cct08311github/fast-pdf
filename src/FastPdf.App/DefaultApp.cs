@@ -12,7 +12,7 @@ namespace FastPdf.App;
 [SupportedOSPlatform("windows")]
 internal static partial class DefaultApp
 {
-    private const string Id = "FastPdf.Document";
+    public const string Id = "FastPdf.Document";
     private const string Classes = @"Software\Classes\", Program = @"Software\FastPdf", Registered = @"Software\RegisteredApplications", OpenWith = @".pdf\OpenWithProgids";
 
     public static void Register(string program)

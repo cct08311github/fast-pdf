@@ -281,6 +281,8 @@ internal static class SelfTest
         PreviewPane.Register(library);
         PreviewPane.Unregister();
         using (var pdf = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(key)) Expect(pdf is null, "The preview was not removed.");
+        const string ours = @"Software\Classes\FastPdf.Document\shellex";
+        using (var type = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(ours)) Expect(type is null, "The preview of the file type was not removed.");
         PreviewPane.Register(library);
     }
 
