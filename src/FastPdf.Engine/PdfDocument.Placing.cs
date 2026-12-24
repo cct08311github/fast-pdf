@@ -123,14 +123,24 @@ public sealed partial class PdfDocument
     private void InsertText(nint page, FontRun run, Affine matrix, double size, (uint R, uint G, uint B, uint Alpha) color, (string Id, string Data)? mark)
     {
         var obj = NewText(_version, run, matrix, size, color);
-        if (mark is { } m) Mark(obj, m);
+        try { if (mark is { } m) Mark(obj, m); }
+        catch
+        {
+            Native.FPDFPageObj_Destroy(obj);
+            throw;
+        }
         Native.FPDFPage_InsertObject(page, obj);
     }
 
     private static nint NewText(FileVersion version, FontRun run, Affine matrix, double size, (uint R, uint G, uint B, uint Alpha) color)
     {
         var obj = Native.FPDFPageObj_CreateTextObj(version.Doc, FontIn(version, run.Font), (float)size);
-        if (obj == 0 || Native.FPDFText_SetText(obj, run.Text) == 0) throw new InvalidOperationException("無法加上文字。");
+        if (obj == 0) throw new InvalidOperationException("無法加上文字。");
+        if (Native.FPDFText_SetText(obj, run.Text) == 0)
+        {
+            Native.FPDFPageObj_Destroy(obj);
+            throw new InvalidOperationException("無法加上文字。");
+        }
         Native.FPDFPageObj_SetMatrix(obj, ToNative(matrix));
         Native.FPDFPageObj_SetFillColor(obj, color.R, color.G, color.B, color.Alpha);
         return obj;

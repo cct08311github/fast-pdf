@@ -163,7 +163,13 @@ public sealed partial class PdfDocument
             var text = Native.FPDFText_LoadPage(page);
             if (text == 0) throw new InvalidOperationException($"第 {range.Page + 1} 頁的文字已損壞。");
             List<FsRectF> rects;
-            try { rects = ReadRects(text, range.Start, range.Count); }
+            int turn;
+            try
+            {
+                rects = ReadRects(text, range.Start, range.Count);
+                // On a turned page, or beside a table, the text itself is turned.
+                turn = (4 - (int)Math.Round(Math.Max(0, Native.FPDFText_GetCharAngle(text, range.Start)) / (Math.PI / 2)) % 4) % 4;
+            }
             finally { Native.FPDFText_ClosePage(text); }
             if (rects.Count == 0) throw new InvalidOperationException("這裡沒有可以標記的文字。");
             var bounds = new FsRectF
@@ -171,7 +177,7 @@ public sealed partial class PdfDocument
                 Left = rects.Min(r => r.Left), Right = rects.Max(r => r.Right),
                 Top = rects.Max(r => r.Top), Bottom = rects.Min(r => r.Bottom),
             };
-            return Create(page, range.Page, subtype, rects, bounds, color, "", author);
+            return Create(page, range.Page, subtype, [.. rects.Select(r => QuadOf(r, turn))], bounds, color, "", author);
         });
     }
 
@@ -194,7 +200,19 @@ public sealed partial class PdfDocument
         });
     }
 
-    private PdfAnnotation Create(nint page, int pageIndex, int subtype, List<FsRectF> quads, FsRectF bounds, PdfColor color, string contents, string author, Func<nint, bool>? finish = null)
+    /// <summary>
+    /// The corners in the order top left, top right, bottom left and bottom right, as the reader of the text sees them.
+    /// </summary>
+    /// <param name="turn">The direction of the text in quarter turns: to the right, up, to the left, or down.</param>
+    private static FsQuad QuadOf(FsRectF r, int turn) => turn switch
+    {
+        1 => new FsQuad { X1 = r.Left, Y1 = r.Bottom, X2 = r.Left, Y2 = r.Top, X3 = r.Right, Y3 = r.Bottom, X4 = r.Right, Y4 = r.Top },
+        2 => new FsQuad { X1 = r.Right, Y1 = r.Bottom, X2 = r.Left, Y2 = r.Bottom, X3 = r.Right, Y3 = r.Top, X4 = r.Left, Y4 = r.Top },
+        3 => new FsQuad { X1 = r.Right, Y1 = r.Top, X2 = r.Right, Y2 = r.Bottom, X3 = r.Left, Y3 = r.Top, X4 = r.Left, Y4 = r.Bottom },
+        _ => new FsQuad { X1 = r.Left, Y1 = r.Top, X2 = r.Right, Y2 = r.Top, X3 = r.Left, Y3 = r.Bottom, X4 = r.Right, Y4 = r.Bottom },
+    };
+
+    private PdfAnnotation Create(nint page, int pageIndex, int subtype, List<FsQuad> quads, FsRectF bounds, PdfColor color, string contents, string author, Func<nint, bool>? finish = null)
     {
         var annot = Native.FPDFPage_CreateAnnot(page, subtype);
         if (annot == 0) throw new InvalidOperationException("無法加上標註。");
@@ -203,19 +221,14 @@ public sealed partial class PdfDocument
         {
             index = Native.FPDFPage_GetAnnotIndex(page, annot);
             var ok = index >= 0;
-            foreach (var r in quads)
-                ok &= Native.FPDFAnnot_AppendAttachmentPoints(annot, new FsQuad
-                {
-                    X1 = r.Left, Y1 = r.Top, X2 = r.Right, Y2 = r.Top,
-                    X3 = r.Left, Y3 = r.Bottom, X4 = r.Right, Y4 = r.Bottom,
-                }) != 0;
+            foreach (var quad in quads) ok &= Native.FPDFAnnot_AppendAttachmentPoints(annot, quad) != 0;
             ok &= Native.FPDFAnnot_SetRect(annot, bounds) != 0;
             ok &= Native.FPDFAnnot_SetFlags(annot, Native.AnnotFlagPrint) != 0;
             ok &= Native.FPDFAnnot_SetStringValue(annot, "NM", OwnPrefix + Guid.NewGuid()) != 0;
             ok &= Native.FPDFAnnot_SetStringValue(annot, "T", author) != 0;
             if (subtype == Native.AnnotText) ok &= Native.FPDFAnnot_SetStringValue(annot, "Name", "Note") != 0;
             ok &= WriteContents(annot, contents);
-            ok &= WriteColor(annot, color);
+            ok &= WriteColor(page, annot, color);
             ok &= finish?.Invoke(annot) != false;
             if (!ok)
             {
@@ -241,8 +254,12 @@ public sealed partial class PdfDocument
     public Task DeleteAsync(PdfAnnotation target) => EditAsync(target.Page, page =>
     {
         var group = WithLinked(page, target.Index);
+        // Closed pop-up windows can be hidden from the start, and have to stay so.
+        var hidden = new HashSet<int>();
+        foreach (var index in group)
+            WithAnnot(page, index, annot => { if ((Native.FPDFAnnot_GetFlags(annot) & Native.AnnotFlagHidden) != 0) hidden.Add(index); });
         SetDeleted(page, target.Page, group, true);
-        Record(new Edit(target.Page, p => SetDeleted(p, target.Page, group, true), p => SetDeleted(p, target.Page, group, false)));
+        Record(new Edit(target.Page, p => SetDeleted(p, target.Page, group, true), p => SetDeleted(p, target.Page, group, false, hidden)));
         return true;
     });
 
@@ -272,22 +289,22 @@ public sealed partial class PdfDocument
     public Task SetColorAsync(PdfAnnotation target, PdfColor color)
     {
         if (!target.Own || target.Color is not { } old) throw new InvalidOperationException("這則標註是其他軟體加上的，不能修改。");
-        return ChangeAsync(target, annot => WriteColor(annot, color), annot => WriteColor(annot, old));
+        return ChangeAsync(target, (page, annot) => WriteColor(page, annot, color), (page, annot) => WriteColor(page, annot, old));
     }
 
     public Task SetContentsAsync(PdfAnnotation target, string contents)
     {
         if (!target.Own) throw new InvalidOperationException("這則標註是其他軟體加上的，不能修改。");
-        return ChangeAsync(target, annot => WriteContents(annot, contents), annot => WriteContents(annot, target.Contents));
+        return ChangeAsync(target, (_, annot) => WriteContents(annot, contents), (_, annot) => WriteContents(annot, target.Contents));
     }
 
-    private Task ChangeAsync(PdfAnnotation target, Func<nint, bool> change, Func<nint, bool> restore) => EditAsync(target.Page, page =>
+    private Task ChangeAsync(PdfAnnotation target, Func<nint, nint, bool> change, Func<nint, nint, bool> restore) => EditAsync(target.Page, page =>
     {
-        void Apply(nint p, Func<nint, bool> action)
+        void Apply(nint p, Func<nint, nint, bool> action)
         {
             WithAnnot(p, target.Index, annot =>
             {
-                if (!action(annot)) throw new InvalidOperationException("無法修改標註。");
+                if (!action(p, annot)) throw new InvalidOperationException("無法修改標註。");
             });
             DrawOnce(p);
         }
@@ -303,37 +320,65 @@ public sealed partial class PdfDocument
                Native.FPDFAnnot_SetStringValue(annot, "M", DateTime.UtcNow.ToString("'D:'yyyyMMddHHmmss'Z'", CultureInfo.InvariantCulture)) != 0;
     }
 
-    private static unsafe bool WriteColor(nint annot, PdfColor color)
+    private static unsafe bool WriteColor(nint page, nint annot, PdfColor color)
     {
         // The color can only be set while there is no appearance.
         Native.FPDFAnnot_SetAP(annot, 0, null);
         var ok = Native.FPDFAnnot_SetColor(annot, 0, color.R, color.G, color.B, 255) != 0;
         ok &= Native.FPDFAnnot_SetStringValue(annot, ColorKey, $"{color.R:X2}{color.G:X2}{color.B:X2}") != 0;
-        if (Native.FPDFAnnot_GetSubtype(annot) != Native.AnnotText) return ok;
-        ok &= Native.FPDFAnnot_GetRect(annot, out var r) != 0;
-        fixed (char* drawing = NoteDrawing(r, color)) ok &= Native.FPDFAnnot_SetAP(annot, 0, drawing) != 0;
+        var subtype = Native.FPDFAnnot_GetSubtype(annot);
+        string? own = null;
+        if (subtype == Native.AnnotText) own = Native.FPDFAnnot_GetRect(annot, out var r) != 0 ? NoteDrawing(r, color, Native.FPDFPage_GetRotation(page)) : null;
+        else if (subtype is Native.AnnotUnderline or Native.AnnotStrikeOut) own = TurnedLines(annot, subtype == Native.AnnotUnderline, color);
+        // PDFium draws the others itself.
+        if (own is null) return ok && subtype != Native.AnnotText;
+        fixed (char* drawing = own) ok &= Native.FPDFAnnot_SetAP(annot, 0, drawing) != 0;
         return ok;
     }
 
-    /// <summary>A small sheet with three lines of writing.</summary>
-    private static string NoteDrawing(FsRectF r, PdfColor color)
+    private static string N(double value) => value.ToString("0.###", CultureInfo.InvariantCulture);
+
+    /// <summary>Lines under or through text that does not run to the right. Null when all of it does, which PDFium can draw.</summary>
+    private static string? TurnedLines(nint annot, bool under, PdfColor color)
     {
-        static string N(double value) => value.ToString("0.###", CultureInfo.InvariantCulture);
-        double w = r.Right - r.Left, h = r.Top - r.Bottom;
-        string At(double x, double y) => $"{N(r.Left + w * x)} {N(r.Bottom + h * y)}";
-        var lines = string.Concat(new[] { 0.70, 0.50, 0.30 }.Select((y, i) => $"{At(0.25, y)} m {At(i == 2 ? 0.55 : 0.75, y)} l S\n"));
-        return $"q {N(color.R / 255.0)} {N(color.G / 255.0)} {N(color.B / 255.0)} rg 0.2 0.25 0.3 RG 1 w\n" +
-               $"{At(0.08, 0.08)} {N(w * 0.84)} {N(h * 0.84)} re B\n{lines}Q";
+        const double up = 1;
+        var lines = new System.Text.StringBuilder($"q {N(color.R / 255.0)} {N(color.G / 255.0)} {N(color.B / 255.0)} RG 1 w\n");
+        var turned = false;
+        for (var i = 0; i < (long)Native.FPDFAnnot_CountAttachmentPoints(annot); i++)
+        {
+            if (Native.FPDFAnnot_GetAttachmentPoints(annot, (nuint)i, out var q) == 0) continue;
+            turned |= q.X2 <= q.X1;
+            // From the bottom of the letters to their top.
+            var (x, y) = (q.X1 - q.X3, q.Y1 - q.Y3);
+            var height = Math.Max(0.01, Math.Abs(x) + Math.Abs(y));
+            var part = under ? Math.Min(0.5, up / height) : 0.5;
+            lines.Append($"{N(q.X3 + x * part)} {N(q.Y3 + y * part)} m {N(q.X4 + x * part)} {N(q.Y4 + y * part)} l S\n");
+        }
+        return turned ? lines.Append('Q').ToString() : null;
     }
 
-    private void SetDeleted(nint page, int pageIndex, int[] indexes, bool deleted)
+    /// <summary>A small sheet with three lines of writing, upright for the reader.</summary>
+    private static string NoteDrawing(FsRectF r, PdfColor color, int turn)
+    {
+        double w = r.Right - r.Left, h = r.Top - r.Bottom;
+        string At(double x, double y)
+        {
+            (x, y) = turn switch { 1 => (1 - y, x), 2 => (1 - x, 1 - y), 3 => (y, 1 - x), _ => (x, y) };
+            return $"{N(r.Left + w * x)} {N(r.Bottom + h * y)}";
+        }
+        var lines = string.Concat(new[] { 0.70, 0.50, 0.30 }.Select((y, i) => $"{At(0.25, y)} m {At(i == 2 ? 0.55 : 0.75, y)} l S\n"));
+        return $"q {N(color.R / 255.0)} {N(color.G / 255.0)} {N(color.B / 255.0)} rg 0.2 0.25 0.3 RG 1 w\n" +
+               $"{N(r.Left + w * 0.08)} {N(r.Bottom + h * 0.08)} {N(w * 0.84)} {N(h * 0.84)} re B\n{lines}Q";
+    }
+
+    private void SetDeleted(nint page, int pageIndex, int[] indexes, bool deleted, IReadOnlySet<int>? hidden = null)
     {
         foreach (var index in indexes)
         {
             WithAnnot(page, index, annot =>
             {
                 var flags = Native.FPDFAnnot_GetFlags(annot);
-                Native.FPDFAnnot_SetFlags(annot, deleted ? flags | Native.AnnotFlagHidden : flags & ~Native.AnnotFlagHidden);
+                Native.FPDFAnnot_SetFlags(annot, deleted || hidden?.Contains(index) == true ? flags | Native.AnnotFlagHidden : flags & ~Native.AnnotFlagHidden);
             });
             if (deleted) _deleted.Add((pageIndex, index));
             else _deleted.Remove((pageIndex, index));

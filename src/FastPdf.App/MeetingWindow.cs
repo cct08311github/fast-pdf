@@ -87,8 +87,10 @@ internal sealed partial class MeetingWindow : Window
         ScalingChanged += (_, _) => View.Refresh();
         _hide.Tick += (_, _) =>
         {
+            // Looks again later, because the pointer can leave the bar without coming near it again.
+            if (_bar.IsPointerOver) return;
             _hide.Stop();
-            _bar.IsVisible = _bar.IsPointerOver;
+            _bar.IsVisible = false;
         };
         AddHandler(PointerMovedEvent, (_, e) =>
         {

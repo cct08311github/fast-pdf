@@ -117,6 +117,12 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial int FPDFAnnot_GetColor(nint annot, int type, out uint r, out uint g, out uint b, out uint a);
     [LibraryImport(Lib)] public static partial nuint FPDFAnnot_CountAttachmentPoints(nint annot);
     [LibraryImport(Lib)] public static partial int FPDFAnnot_GetAttachmentPoints(nint annot, nuint index, out FsQuad quad);
+    /// <summary>In quarter turns, clockwise.</summary>
+    [LibraryImport(Lib)] public static partial int FPDFPage_GetRotation(nint page);
+
+    /// <summary>In radians, clockwise, or -1.</summary>
+    [LibraryImport(Lib)] public static partial float FPDFText_GetCharAngle(nint text, int index);
+
     [LibraryImport(Lib)] public static partial int FPDFAnnot_SetAP(nint annot, int mode, char* value);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     public static partial CULong FPDFAnnot_GetStringValue(nint annot, string key, char* buffer, CULong bytes);

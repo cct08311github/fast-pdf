@@ -157,7 +157,7 @@ internal static class TextLayer
             text.Append($"/F0 {N(size)} Tf\n");
             foreach (var c in line.Characters)
             {
-                if (c.End <= c.Start || c.Text.Length == 0) continue;
+                if (c.End <= c.Start || c.Text.Length == 0 || size <= 0) continue;
                 var x = line.X + c.Start * cos - down * sin;
                 var y = page.Height - (line.Y + c.Start * sin + down * cos);
                 // Each character is made as wide as it is in the picture, so that a selection covers just that.

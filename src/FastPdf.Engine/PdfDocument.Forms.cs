@@ -86,6 +86,8 @@ public sealed partial class PdfDocument
     public Task SetFieldOptionsAsync(FormField field, IReadOnlyList<int> options)
     {
         if (field.Kind is not (FieldKind.Choice or FieldKind.List)) throw new ArgumentException("Not a list.", nameof(field));
+        // Once something is chosen in a drop-down list, nothing can clear it again.
+        if (field is { Kind: FieldKind.Choice, CanType: false, Selected.Count: 0 } && options.Count > 0) return FillInNewVersionAsync(field, page => Choose(page, field, options));
         return FillAsync(field, page => Choose(page, field, options));
     }
 
@@ -104,17 +106,23 @@ public sealed partial class PdfDocument
             await FillAsync(field, page => Click(page, field.Index)).ConfigureAwait(false);
             return;
         }
-        // Once a round button is chosen, nothing can clear the group again, so undo needs the file as it was.
+        // Once a round button is chosen, nothing can clear the group again.
+        await FillInNewVersionAsync(field, page => Click(page, field.Index)).ConfigureAwait(false);
+    }
+
+    /// <summary>For what cannot be taken back in the form itself: undo goes back to the file as it was.</summary>
+    private Task FillInNewVersionAsync(FormField field, Action<nint> work)
+    {
         CheckFill(field);
-        await RewriteAsync(field.Page, true, (input, output) => Task.Run(() => File.Move(input, output)), _ =>
+        return RewriteAsync(field.Page, true, (input, output) => Task.Run(() => File.Move(input, output)), _ =>
         {
             WithPage(field.Page, page =>
             {
-                WithSamePages(page, field.Page, [field], () => Click(page, field.Index));
+                WithSamePages(page, field.Page, [field], () => work(page));
                 return true;
             });
             _filledPages.Add(field.Page);
-        }, CancellationToken.None).ConfigureAwait(false);
+        }, CancellationToken.None);
     }
 
     private void CheckFill(FormField field)
