@@ -29,6 +29,8 @@ Windows 用的 PDF 閱讀與編輯工具。.NET 10、Avalonia、Native AOT；PDF
 
 Claude 與 Codex 輪流開發，只靠儲存庫內容交接。對話、記憶與本機檔案對方都看不到，沒推上 GitHub 就等於沒做。
 
+使用者只說「接手」時，照「接手」的步驟做，再從 `docs/HANDOFF.md` 的下一步開始；只說「交棒」時，照「交棒」的步驟收尾。
+
 **接手**
 
 1. `git fetch origin`，切到上面寫的工作分支。分支裡還沒有 `AGENTS.md` 時，先合併 `origin/main`。
@@ -41,7 +43,7 @@ Claude 與 Codex 輪流開發，只靠儲存庫內容交接。對話、記憶與
 **進行中**
 
 - 小步提交，每完成一段就推送。用量用完時，已推送的部分才接得下去。
-- 沿用工作分支與它的 PR。工具只能推自己的分支時，從工作分支開 `codex/<主題>` 或 `claude/<主題>`，PR 的目標設為工作分支，不是 `main`，並把分支名稱寫進接力棒。
+- 沿用工作分支與它的 PR。工具只能推自己的分支時，從工作分支開 `codex/<主題>` 或 `claude/<主題>`，PR 的目標設為工作分支，不是 `main`，並把分支名稱寫進接力棒。GitHub 上只有 PR 與 `main` 會跑檢查。
 - 不強制推送，不改寫已推送的歷史，不刪對方的分支。
 - 不同儲存庫可以同時由不同工具進行；同一個儲存庫一次只有一方。
 
@@ -67,6 +69,6 @@ Claude 與 Codex 輪流開發，只靠儲存庫內容交接。對話、記憶與
 
 ## 全家桶
 
-公開的有 fast-pdf（PDF，C#）、fast-files（檔案管理，C#）、fast-edit（文字編輯，Rust）、fast-common（共用部分，Rust 與 C#）。FastRemote、FastNotes、FastHub、FastVault 在使用者的私人儲存庫。
+公開的有 fast-pdf（PDF，C#）、fast-files（檔案管理，C#）、fast-edit（文字編輯，Rust）、fast-common（共用部分，Rust 與 C#）。其他工具在使用者的私人儲存庫，公開的地方不寫它們的內容。
 
-整體設計與本工具的完整計畫在私人儲存庫 fast-hub 的 `docs/suite.md` 與 `docs/plans/`。有權限時先讀；沒有時，依本儲存庫的文件進行。溝通格式只以 fast-common 的 `protocol/SPEC.md` 為準。
+整體設計與本工具的完整計畫也在私人儲存庫。有權限時先讀，位置問使用者；沒有時，依本儲存庫的文件進行。溝通格式只以 fast-common 的 `protocol/SPEC.md` 為準。
