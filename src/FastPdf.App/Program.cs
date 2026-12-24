@@ -34,6 +34,7 @@ internal static partial class Program
     {
         Timing.MarkStart();
         var refused = OperatingSystem.IsWindows() ? ProcessHardening.Apply() : [];
+        if (OperatingSystem.IsWindows() && PreviewPane.RunCommand(args) is { } result) return result;
         var options = StartOptions.Parse(args);
         using var instance = options.SelfTestFolder is null ? SingleInstance.TryBecomeFirst(options.Files) : null;
         if (instance is null && options.SelfTestFolder is null) return 0;
