@@ -116,15 +116,18 @@ internal sealed class MergeWindow : ToolWindow
         DockPanel.SetDock(side, Dock.Right);
         var help = new TextBlock
         {
-            Text = "由上到下依序合併成一個新檔案，原檔不會改變。可以把檔案拖進來。新檔只保留第一個檔案的目錄。",
+            Text = "由上到下依序合併成一個新檔案，原檔不會改變。可以把檔案或郵件附件拖進來。新檔只保留第一個檔案的目錄。",
             TextWrapping = TextWrapping.Wrap, Foreground = Look.QuietInk, Margin = new Thickness(0, 0, 0, 10),
         };
         DockPanel.SetDock(help, Dock.Top);
         var body = new DockPanel();
         body.Children.AddRange([help, side, new Border { BorderBrush = Look.PageEdge, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4), Background = Brushes.White, Child = _list }]);
         Build(body);
-        DragDrop.SetAllowDrop(this, true);
-        AddHandler(DragDrop.DropEvent, (_, e) => _ = AddAsync(e.DataTransfer.TryGetFiles()?.Select(i => i.TryGetLocalPath()).OfType<string>() ?? []));
+        FileDrop.Accept(this, async dropped =>
+        {
+            await AddAsync(dropped.Paths);
+            if (dropped.Problem is { } problem) Tell(problem);
+        });
         Opened += (_, _) => _ = AddAsync(start);
     }
 
@@ -243,7 +246,7 @@ internal sealed class SplitWindow : ToolWindow
             Tell($"範圍看不懂，或超出 1 到 {_document.PageCount} 頁。");
             return;
         }
-        var start = await StorageProvider.TryGetFolderFromPathAsync(Path.GetDirectoryName(_document.FilePath)!);
+        var start = Attachments.IsCopy(_document.FilePath) ? null : await StorageProvider.TryGetFolderFromPathAsync(Path.GetDirectoryName(_document.FilePath)!);
         var picked = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = $"{parts.Count} 個新檔案要放在哪裡", SuggestedStartLocation = start });
         if (picked.Count == 0 || picked[0].TryGetLocalPath() is not { } folder) return;
         Tell($"拆分中 0 / {parts.Count}");

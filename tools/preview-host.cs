@@ -177,13 +177,13 @@ public static class PreviewHost
             Pump(random.Next(0, 40));
             var clock = Stopwatch.StartNew();
             if (i % 5 != 4) preview.Unload();
-            if (clock.ElapsedMilliseconds > 200) Console.WriteLine("Slow close: number {0}, {1}, {2} ms", i, Path.GetFileName(files[i % files.Length]), clock.ElapsedMilliseconds);
+            if (clock.ElapsedMilliseconds > 300) Console.WriteLine("Slow close: number {0}, {1}, {2} ms", i, Path.GetFileName(files[i % files.Length]), clock.ElapsedMilliseconds);
             slowest = Math.Max(slowest, clock.ElapsedMilliseconds);
             Marshal.FinalReleaseComObject(instance);
             Marshal.FinalReleaseComObject(stream);
         }
         Console.WriteLine("{0} files clicked quickly, slowest close {1} ms", rounds, slowest);
-        Expect(slowest < 1000, "Closing a preview takes too long.");
+        Expect(slowest < 500, "Closing a preview takes too long.");
         form.Close();
     }
 

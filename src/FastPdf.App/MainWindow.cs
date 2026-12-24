@@ -77,7 +77,8 @@ internal sealed partial class MainWindow : Window
         Describe(_colorButton, "標註顏色", "標註顏色");
         _colorButton.Flyout = new Flyout { Placement = PlacementMode.Bottom, Content = ColorChoices() };
 
-        _pageTools = MenuButton(Face("頁面", Look.PagesIcon), "頁面", "合併、拆分、重排與擷取頁面",
+        // Always with its text: the picture alone does not say what is in this menu.
+        _pageTools = MenuButton(Look.Face(Look.PagesIcon, Look.Label("合併／拆分")), "合併／拆分", "合併、拆分、重排、刪除與擷取頁面",
             [("合併多個 PDF…", MergeAsync), ("拆分成多個檔案…", SplitAsync), ("重排、刪除或擷取頁面…", OrganizeAsync)]);
         var more = MenuButton(Look.Icon(Look.MoreIcon), "更多", "更多功能",
             [
@@ -152,8 +153,12 @@ internal sealed partial class MainWindow : Window
         _vertical.ValueChanged += (_, _) => ScrollFromBars();
         _horizontal.ValueChanged += (_, _) => ScrollFromBars();
         SizeChanged += (_, e) => { foreach (var label in _labels) label.IsVisible = e.NewSize.Width >= LabelsFrom; };
-        DragDrop.SetAllowDrop(this, true);
-        AddHandler(DragDrop.DropEvent, (_, e) => OpenFiles(PathsOf(e.DataTransfer.TryGetFiles())));
+        FileDrop.Accept(this, dropped =>
+        {
+            OpenFiles(dropped.Paths);
+            if (dropped.Problem is { } problem) _ = Dialogs.ShowAsync(this, "無法開啟拖進來的檔案", problem);
+            else if (dropped.Paths.Any(Attachments.IsCopy)) Notify("這是附件的複本。加上標註後，按「儲存」可以另存成檔案。");
+        });
         AddHandler(KeyDownEvent, OnShortcut, Avalonia.Interactivity.RoutingStrategies.Tunnel);
 
         Opened += (_, _) =>
@@ -162,6 +167,11 @@ internal sealed partial class MainWindow : Window
             Dispatcher.UIThread.Post(() => Icon = new WindowIcon(Avalonia.Platform.AssetLoader.Open(new Uri("avares://FastPdf/Assets/fastpdf.ico"))),
                 DispatcherPriority.Background);
             if (_options.SelfTestFolder is { } folder) _ = SelfTest.RunAsync(this, folder, _options.Files);
+            else
+            {
+                _ = RunSafely(CloseMissingAsync);
+                _ = Task.Run(Attachments.RemoveOld);
+            }
         };
         OpenStartTabs();
     }
@@ -253,13 +263,15 @@ internal sealed partial class MainWindow : Window
             HorizontalAlignment = HorizontalAlignment.Center,
         };
         open.Click += (_, _) => _ = RunSafely(PickFilesAsync);
+        var merge = new Button { Content = "合併多個 PDF…", Padding = new Thickness(18, 8), HorizontalAlignment = HorizontalAlignment.Center };
+        merge.Click += (_, _) => _ = RunSafely(MergeAsync);
         return new StackPanel
         {
             Spacing = 14, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
             Children =
             {
-                open,
-                new TextBlock { Text = "也可以把檔案直接拖進這個視窗", Foreground = Look.QuietInk, HorizontalAlignment = HorizontalAlignment.Center },
+                open, merge,
+                new TextBlock { Text = "也可以把檔案或郵件附件直接拖進這個視窗", Foreground = Look.QuietInk, HorizontalAlignment = HorizontalAlignment.Center },
             },
         };
     }

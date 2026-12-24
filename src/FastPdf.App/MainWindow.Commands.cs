@@ -253,6 +253,7 @@ internal sealed partial class MainWindow
             if (!await Dialogs.ConfirmAsync(this, "這份文件有數位簽章", "加上標註會讓簽章失效，所以只能另存成新檔案，原檔不受影響。", "另存新檔", "取消")) return false;
             return await SaveAsAsync(tab);
         }
+        if (Attachments.IsCopy(tab.Path)) return await SaveAsAsync(tab);
         try
         {
             Notify("儲存中…");
@@ -299,7 +300,7 @@ internal sealed partial class MainWindow
     /// <summary>Asks for a file name. Windows asks before an existing file is replaced.</summary>
     public static async Task<string?> AskNewFileAsync(Window owner, string title, string name, string? near)
     {
-        var folder = near is null ? null : await owner.StorageProvider.TryGetFolderFromPathAsync(Path.GetDirectoryName(near)!);
+        var folder = near is null || Attachments.IsCopy(near) ? null : await owner.StorageProvider.TryGetFolderFromPathAsync(Path.GetDirectoryName(near)!);
         var file = await owner.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             Title = title, SuggestedFileName = name, SuggestedStartLocation = folder, DefaultExtension = "pdf", ShowOverwritePrompt = true, FileTypeChoices = [PdfFiles],

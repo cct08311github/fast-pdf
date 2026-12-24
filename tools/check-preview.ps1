@@ -36,7 +36,7 @@ Copy-Item "$env:windir\System32\WindowsPowerShell\v1.0\powershell.exe" $low
 & "$env:windir\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command "Add-Type -Path '$PSScriptRoot\preview-host.cs' -ReferencedAssemblies System.Windows.Forms, System.Drawing -OutputAssembly '$low\host.dll'"
 Set-Content "$low\run.ps1" @"
 `$ErrorActionPreference = 'Stop'
-Add-Type -Path '$low\host.dll'
+[void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes('$low\host.dll'))
 [PreviewHost]::Run('$handler', @('$fixtures\A.pdf', '$fixtures\big.pdf'), '$low\temp')
 "@ -Encoding utf8BOM
 & "$env:windir\System32\icacls.exe" $low /setintegritylevel '(OI)(CI)low' /T | Out-Null

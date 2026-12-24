@@ -133,11 +133,12 @@ internal sealed class PreviewWindow
     {
         var handle = Handle;
         if (handle != 0) Win32.DestroyWindow(handle);
-        // The stream belongs to the other program, which may need an answer from this thread before it lets go. A plain
-        // wait would block that answer.
+        // The stream belongs to the other program. When a read is still under way, that program only answers it after
+        // this method has returned, so waiting long would only make clicking through many files slow. The file is then
+        // free a moment later.
         var released = Release();
         if (released.IsCompleted) return;
-        const uint dispatchCalls = 8, longestMs = 2000;
+        const uint dispatchCalls = 8, longestMs = 100;
         var done = ((IAsyncResult)released).AsyncWaitHandle.SafeWaitHandle;
         Win32.CoWaitForMultipleHandles(dispatchCalls, longestMs, 1, [done.DangerousGetHandle()], out _);
         GC.KeepAlive(done);
