@@ -226,7 +226,7 @@ internal static class PhotoData
     private static ReadOnlySpan<byte> TilesWithoutComments(ReadOnlySpan<byte> data, out bool usable)
     {
         const ushort startOfTile = 0xFF90, startOfData = 0xFF93, endOfPicture = 0xFFD9, comment = 0xFF64;
-        const int shortest = 14;
+        const int shortest = 14, headLength = 10;
         usable = false;
         for (var at = 0; ;)
         {
@@ -242,19 +242,25 @@ internal static class PhotoData
                 usable = true;
                 return data;
             }
-            if (rest.Length < shortest || BinaryPrimitives.ReadUInt16BigEndian(rest) != startOfTile) return default;
+            if (rest.Length < shortest || BinaryPrimitives.ReadUInt16BigEndian(rest) != startOfTile || BinaryPrimitives.ReadUInt16BigEndian(rest[2..]) != headLength) return default;
             var length = BinaryPrimitives.ReadUInt32BigEndian(rest[6..]);
-            // Only the last one may leave its length open. It reaches to the end then.
-            if (length == 0) length = (uint)rest.Length;
+            // Only the last one may leave its length open. It reaches to the end of the picture then.
+            var isOpen = length == 0;
+            if (isOpen) length = (uint)rest.Length;
             if (length < shortest || length > rest.Length) return default;
-            for (var inside = 0; ;)
+            var inside = 0;
+            while (true)
             {
                 if (inside + 2 > length) return default;
                 var marker = BinaryPrimitives.ReadUInt16BigEndian(rest[inside..]);
                 if (marker == startOfData) break;
                 if (marker < 0xFF00 || marker == comment || inside + 4 > length) return default;
-                inside += 2 + BinaryPrimitives.ReadUInt16BigEndian(rest[(inside + 2)..]);
+                var size = BinaryPrimitives.ReadUInt16BigEndian(rest[(inside + 2)..]);
+                if (size < 2) return default;
+                inside += 2 + size;
             }
+            // The data itself never has this pair of bytes.
+            if (isOpen && rest[inside..].IndexOf((ReadOnlySpan<byte>)[0xFF, 0xD9]) is var found and >= 0) length = (uint)(inside + found);
             at += (int)length;
         }
     }

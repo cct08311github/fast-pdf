@@ -204,11 +204,15 @@ public sealed class SharedResourceTests : IDisposable
         // The end can be missing, and the last part can leave its length open.
         var open = Whole(sizes, Picture("", Tile("") + Tile("", open: true) + end));
         Assert.Equal(open, PhotoData.CleanJpeg2000(open)!);
+        Assert.Equal(open, PhotoData.CleanJpeg2000(Whole(sizes, Picture("", Tile("") + Tile("", open: true) + end + "SECRET")))!);
         var endless = Whole(sizes, Picture("", Tile("")));
         Assert.Equal(endless, PhotoData.CleanJpeg2000(endless)!);
         // Comments between the parts of the picture, labels, and anything unknown: the page becomes a picture instead.
         Assert.Null(PhotoData.CleanJpeg2000(Whole(sizes, Picture("", Tile("") + Tile(note) + end))));
         Assert.Null(PhotoData.CleanJpeg2000(Whole(sizes, Picture("", Tile("") + "SECRET"))));
+        // Wrong lengths that would step over the comment.
+        Assert.Null(PhotoData.CleanJpeg2000(Whole(sizes, Picture("", "\u00FF\u0090\0\u0008\0\0\0\0\0\0\u00FF\u0093" + note + "\u00FF\u0093data" + end))));
+        Assert.Null(PhotoData.CleanJpeg2000(Whole(sizes, Picture("", Tile("\u00FFX\0\u0001\0") + end))));
         Assert.Null(PhotoData.CleanJpeg2000(Whole(sizes + "\0\0\0\u000Elbl SECRET", Picture("", Tile("") + end))));
         static string Picture(string comment, string tiles) => $"\u00FFO\u00FFQ\0\u0004ab{comment}{tiles}";
         static string Tile(string header, bool open = false) => $"\u00FF\u0090\0\u000A\0\0\0\0\0{(open ? '\0' : (char)(18 + header.Length))}\0\u0001{header}\u00FF\u0093data";
