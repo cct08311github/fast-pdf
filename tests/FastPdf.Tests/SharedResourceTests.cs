@@ -204,7 +204,7 @@ public sealed class SharedResourceTests : IDisposable
         // The end can be missing, and the last part can leave its length open.
         var open = Whole(sizes, Picture("", Tile("") + Tile("", open: true) + end));
         Assert.Equal(open, PhotoData.CleanJpeg2000(open)!);
-        Assert.Equal(open, PhotoData.CleanJpeg2000(Whole(sizes, Picture("", Tile("") + Tile("", open: true) + end + "SECRET")))!);
+        Assert.Null(PhotoData.CleanJpeg2000(Whole(sizes, Picture("", Tile("") + Tile("", open: true) + end + "SECRET"))));
         var endless = Whole(sizes, Picture("", Tile("")));
         Assert.Equal(endless, PhotoData.CleanJpeg2000(endless)!);
         // Comments between the parts of the picture, labels, and anything unknown: the page becomes a picture instead.

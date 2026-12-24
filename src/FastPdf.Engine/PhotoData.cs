@@ -259,8 +259,8 @@ internal static class PhotoData
                 if (size < 2) return default;
                 inside += 2 + size;
             }
-            // The data itself never has this pair of bytes.
-            if (isOpen && rest[inside..].IndexOf((ReadOnlySpan<byte>)[0xFF, 0xD9]) is var found and >= 0) length = (uint)(inside + found);
+            // Nobody can tell then whether what follows belongs to the picture.
+            if (isOpen && rest[inside..].IndexOf((ReadOnlySpan<byte>)[0xFF, 0xD9]) is var found and >= 0 && inside + found != rest.Length - 2) return default;
             at += (int)length;
         }
     }
