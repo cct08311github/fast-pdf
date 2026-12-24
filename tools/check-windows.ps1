@@ -80,7 +80,7 @@ if (-not (Select-String 'start to first page.*300 pages' $log)) { throw 'The las
 # Small pictures in the log, for whoever cannot download the results: the window, and the printed page opened again.
 . "$PSScriptRoot/show-picture.ps1"
 Show-Picture 'WINDOW' ([System.Drawing.Image]::FromFile("$Results/screen.png"))
-foreach ($name in 'annotations', 'organize') { Show-Picture $name.ToUpper() ([System.Drawing.Image]::FromFile("$Results/picture-$name.png")) }
+foreach ($name in 'annotations', 'organize', 'edit-line', 'edit-cover', 'edited', 'edit-image', 'watermarks', 'watermark-text', 'form') { Show-Picture $name.ToUpper() ([System.Drawing.Image]::FromFile("$Results/picture-$name.png")) }
 if (Test-Path "$Results/printed.pdf") {
     $viewer = Start-Process $Program -PassThru -ArgumentList "`"$Results\printed.pdf`""
     Start-Sleep -Seconds 3

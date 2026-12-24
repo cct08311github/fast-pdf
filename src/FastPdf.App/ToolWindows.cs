@@ -330,8 +330,13 @@ internal sealed class PrintWindow : ToolWindow
     private readonly ComboBox _scale = new() { ItemsSource = new[] { "自動（過大的頁面才縮小）", "放大或縮小到符合紙張", "實際大小" }, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly CheckBox _annotations = new() { Content = "一起印出標註", IsChecked = true };
 
-    public PrintWindow(PdfDocument document, int currentPage) : base("列印", "選擇印表機…")
+    private readonly CheckBox _watermark = new() { Content = "加上浮水印（只印在紙上，不會存進檔案）" };
+    private readonly TextBlock _watermarkText = new() { Foreground = Look.QuietInk, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly AppState _state;
+
+    public PrintWindow(PdfDocument document, int currentPage, AppState state) : base("列印", "選擇印表機…")
     {
+        _state = state;
         _document = document;
         _currentPage = currentPage;
         Width = 460;
@@ -342,11 +347,30 @@ internal sealed class PrintWindow : ToolWindow
         var body = new StackPanel
         {
             Spacing = 6,
-            Children = { _all, _one, _some, _text, new TextBlock { Text = "縮放", Margin = new Thickness(0, 8, 0, 0) }, _scale, _annotations },
+            Children = { _all, _one, _some, _text, new TextBlock { Text = "縮放", Margin = new Thickness(0, 8, 0, 0) }, _scale, _annotations, _watermark },
         };
+        var look = new Button { Classes = { "quiet" }, Content = "浮水印設定…", Margin = new Thickness(28, 0, 10, 0) };
+        look.Click += async (_, _) => await ChooseWatermarkAsync();
+        DockPanel.SetDock(look, Dock.Left);
+        body.Children.Add(new DockPanel { Children = { look, _watermarkText } });
+        ShowWatermark();
         if (!document.CanPrintHighQuality)
             body.Children.Add(new TextBlock { Text = "這份 PDF 只允許低解析度列印（150 DPI）。", Foreground = Look.QuietInk });
         Build(body);
+    }
+
+    private void ShowWatermark()
+    {
+        var w = _state.Watermark;
+        _watermarkText.Text = w.Problem is not null ? "還沒設定" : w.UseImage ? SafeText.FileName(w.ImagePath) : $"「{w.Text}」";
+    }
+
+    private async Task ChooseWatermarkAsync()
+    {
+        if (await new WatermarkWindow(_document, _currentPage, _state.Watermark, choosePages: false).ShowDialog<WatermarkChoice?>(this) is not { } choice) return;
+        _state.Watermark = choice.Settings;
+        _watermark.IsChecked = true;
+        ShowWatermark();
     }
 
     protected override Task RunAsync(CancellationToken ct)
@@ -354,7 +378,9 @@ internal sealed class PrintWindow : ToolWindow
         var ranges = _some.IsChecked == true ? PageRanges.Parse(_text.Text ?? "", _document.PageCount)
             : _one.IsChecked == true ? [new PageRange(_currentPage + 1, _currentPage + 1)] : [new PageRange(1, _document.PageCount)];
         if (ranges is null) Tell($"頁碼看不懂，或超出 1 到 {_document.PageCount} 頁。");
-        else Finish(new PrintJob([.. ranges.SelectMany(r => Enumerable.Range(r.First - 1, r.Count))], (PrintScale)_scale.SelectedIndex, _annotations.IsChecked == true));
+        else if (_watermark.IsChecked == true && _state.Watermark.Problem is { } problem) Tell($"浮水印還沒設定好：{problem}");
+        else Finish(new PrintJob([.. ranges.SelectMany(r => Enumerable.Range(r.First - 1, r.Count))], (PrintScale)_scale.SelectedIndex, _annotations.IsChecked == true,
+            _watermark.IsChecked == true ? _state.Watermark : null));
         return Task.CompletedTask;
     }
 }

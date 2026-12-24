@@ -1,0 +1,127 @@
+using FastPdf.Engine;
+using SkiaSharp;
+
+namespace FastPdf.App;
+
+internal enum MarkPlace { Center, Tiled, TopLeft, TopRight, BottomLeft, BottomRight }
+
+/// <summary>What a watermark looks like. Size is its width as a part of the page's width, and Angle is in degrees against the clock.</summary>
+internal sealed record WatermarkSettings(bool UseImage, string Text, string ImagePath, double Size, double Opacity, double Angle, PdfColor Color, MarkPlace Place, bool Under)
+{
+    public static WatermarkSettings Default { get; } = new(false, "機密", "", 0.55, 0.2, 45, new PdfColor(128, 128, 128), MarkPlace.Center, false);
+
+    /// <summary>What is missing before it can be used, or null.</summary>
+    public string? Problem => UseImage ? (ImagePath.Length == 0 ? "請先選擇圖片。" : null) : string.IsNullOrWhiteSpace(Text) ? "請輸入浮水印文字。" : null;
+}
+
+/// <summary>Works out where the marks of a watermark go.</summary>
+internal static class Watermarks
+{
+    private const int MaxImageSide = 1600, MaxMarks = 200;
+    private const long MaxImageFile = 100 << 20, MaxImagePixels = 200_000_000;
+
+    /// <summary>Reads the picture or finds the fonts once, and returns what places the marks on a page of any size.</summary>
+    public static Func<PageSize, IReadOnlyList<WatermarkMark>> Prepare(WatermarkSettings settings, WatermarkImage? image = null)
+    {
+        if (settings.Problem is { } problem) throw new InvalidOperationException(problem);
+        if (settings.UseImage) image ??= ReadImage(settings.ImagePath);
+        else image = null;
+        var runs = settings.UseImage ? [] : Fonts.Choose(settings.Text.Trim(), "", true, false);
+        return page => Place(settings, runs, image, page);
+    }
+
+    private static IReadOnlyList<WatermarkMark> Place(WatermarkSettings settings, IReadOnlyList<FontRun> runs, WatermarkImage? image, PageSize page)
+    {
+        const double margin = 28, inkHeight = 0.72;
+        var width = settings.Size * page.Width;
+        // Size is the font size for text, and the width for a picture.
+        double size, height;
+        if (image is not null)
+        {
+            size = width = Math.Min(width, page.Height * 0.95 * image.Width / image.Height);
+            height = width * image.Height / image.Width;
+        }
+        else
+        {
+            var ems = Math.Max(0.1, runs.Sum(r => r.Width));
+            size = Math.Clamp(width / ems, 4, page.Height * 0.5);
+            width = size * ems;
+            height = size * inkHeight;
+        }
+        var (sin, cos) = Math.SinCos(settings.Angle * Math.PI / 180);
+        double boxWidth = Math.Abs(cos) * width + Math.Abs(sin) * height, boxHeight = Math.Abs(sin) * width + Math.Abs(cos) * height;
+
+        WatermarkMark At(double x, double y) => new(runs, image, x - (cos * width / 2 - sin * height / 2), y + (sin * width / 2 + cos * height / 2),
+            settings.Angle, size, settings.Color, settings.Opacity);
+
+        double left = margin + boxWidth / 2, top = margin + boxHeight / 2, right = page.Width - left, bottom = page.Height - top;
+        return settings.Place switch
+        {
+            MarkPlace.Tiled => Tiles(),
+            MarkPlace.TopLeft => [At(left, top)],
+            MarkPlace.TopRight => [At(right, top)],
+            MarkPlace.BottomLeft => [At(left, bottom)],
+            MarkPlace.BottomRight => [At(right, bottom)],
+            _ => [At(page.Width / 2, page.Height / 2)],
+        };
+
+        List<WatermarkMark> Tiles()
+        {
+            double across = boxWidth + 40, down = boxHeight + 50;
+            var spread = Math.Sqrt(Math.Max(1, page.Width / across * (page.Height / down) / MaxMarks));
+            (across, down) = (across * spread, down * spread);
+            var marks = new List<WatermarkMark>();
+            // From the middle outwards, every other row moved by half, and only marks that are at least partly on the page.
+            var rows = (int)Math.Ceiling((page.Height / 2 + boxHeight / 2) / down);
+            var columns = (int)Math.Ceiling((page.Width / 2 + boxWidth / 2) / across) + 1;
+            for (var row = -rows; row <= rows; row++)
+                for (var column = -columns; column <= columns; column++)
+                {
+                    var (x, y) = (page.Width / 2 + (column + (row & 1) * 0.5) * across, page.Height / 2 + row * down);
+                    if (x + boxWidth / 2 > 0 && x - boxWidth / 2 < page.Width && y + boxHeight / 2 > 0 && y - boxHeight / 2 < page.Height) marks.Add(At(x, y));
+                }
+            return marks;
+        }
+    }
+
+    /// <summary>Reads a picture file and makes it smaller when it has far more detail than a page needs.</summary>
+    public static WatermarkImage ReadImage(string path)
+    {
+        const string problem = "這個檔案不是可用的圖片，請改用 PNG 或 JPG。";
+        if (new FileInfo(path).Length > MaxImageFile) throw new InvalidOperationException("圖片檔案太大，請改用較小的圖片。");
+        using var data = SKData.CreateCopy(File.ReadAllBytes(path));
+        using var codec = SKCodec.Create(data) ?? throw new InvalidOperationException(problem);
+        if ((long)codec.Info.Width * codec.Info.Height > MaxImagePixels) throw new InvalidOperationException("圖片尺寸太大，請改用較小的圖片。");
+        using var full = SKBitmap.Decode(codec, new SKImageInfo(codec.Info.Width, codec.Info.Height, SKColorType.Bgra8888, SKAlphaType.Premul)) ?? throw new InvalidOperationException(problem);
+        // A camera notes how it was held; the picture itself is stored lying down.
+        var turned = codec.EncodedOrigin is SKEncodedOrigin.LeftTop or SKEncodedOrigin.RightTop or SKEncodedOrigin.RightBottom or SKEncodedOrigin.LeftBottom;
+        var (width, height) = turned ? (full.Height, full.Width) : (full.Width, full.Height);
+        var scale = Math.Min(1f, (float)MaxImageSide / Math.Max(width, height));
+        using var result = new SKBitmap(new SKImageInfo(Math.Max(1, (int)(width * scale)), Math.Max(1, (int)(height * scale)), SKColorType.Bgra8888, SKAlphaType.Premul));
+        using (var canvas = new SKCanvas(result))
+        {
+            canvas.Clear(SKColors.Transparent);
+            canvas.Scale((float)result.Width / width, (float)result.Height / height);
+            var (degrees, x, y) = codec.EncodedOrigin switch
+            {
+                SKEncodedOrigin.RightTop => (90f, width, 0f),
+                SKEncodedOrigin.BottomRight => (180f, width, height),
+                SKEncodedOrigin.LeftBottom => (270f, 0f, height),
+                _ => (0f, 0f, 0f),
+            };
+            canvas.Translate(x, y);
+            canvas.RotateDegrees(degrees);
+            using var picture = SKImage.FromBitmap(full);
+            canvas.DrawImage(picture, 0, 0, new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear));
+        }
+        using var pixmap = result.PeekPixels();
+        var info = new SKImageInfo(result.Width, result.Height, SKColorType.Bgra8888, SKAlphaType.Unpremul);
+        var pixels = new byte[info.BytesSize];
+        unsafe
+        {
+            fixed (byte* p = pixels)
+                if (!pixmap.ReadPixels(info, (nint)p, info.RowBytes)) throw new InvalidOperationException(problem);
+        }
+        return new WatermarkImage(pixels, result.Width, result.Height);
+    }
+}

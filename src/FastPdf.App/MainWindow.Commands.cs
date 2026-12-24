@@ -11,11 +11,7 @@ namespace FastPdf.App;
 /// <summary>What the user can do with the open document.</summary>
 internal sealed partial class MainWindow
 {
-    /// <summary>The open annotation editor. Target is null for a note that is not on the page yet.</summary>
-    private sealed record Editing(DocTab Tab, AnnotationEditor Card, PdfAnnotation? Target, int Page, Point At);
-
     private AnnotationKind? _tool;
-    private Editing? _editing;
     private CancellationTokenSource? _printing;
 
     private void UpdateCommands()
@@ -52,6 +48,7 @@ internal sealed partial class MainWindow
     private void SetTool(AnnotationKind? tool)
     {
         _tool = tool;
+        if (tool is not null && _editTool != EditTool.None) SetEditTool(EditTool.None);
         if (CurrentView is { } view)
         {
             view.PlacingNote = tool == AnnotationKind.Note;
@@ -62,18 +59,9 @@ internal sealed partial class MainWindow
 
     public async Task MarkAsync(DocTab tab, TextRange range, AnnotationKind kind)
     {
-        if (tab is not { Document: { CanAnnotate: true } document, View: { } view }) return;
-        await document.AddMarkupAsync(range, kind, _state.Colors[kind], _state.Author);
+        if (tab is not { Document: { CanAnnotate: true }, View: { } view }) return;
         view.SetSelection(null);
-        Edited(tab, range.Page);
-    }
-
-    private void Edited(DocTab tab, int page)
-    {
-        tab.View?.PageChanged(page);
-        tab.Panel?.PageChanged(page);
-        UpdateHeader(tab);
-        UpdateCommands();
+        await ChangeAsync(tab, range.Page, d => d.AddMarkupAsync(range, kind, _state.Colors[kind], _state.Author));
     }
 
     public void EditAnnotation(DocTab tab, PdfAnnotation annotation)
@@ -85,7 +73,17 @@ internal sealed partial class MainWindow
             return;
         }
         var card = new AnnotationEditor(annotation, annotation.Color ?? _state.Colors[AnnotationKind.Highlight]);
-        OpenCard(new Editing(tab, card, annotation, annotation.Page, default), view.ToScreen(annotation.Page, annotation.Bounds));
+        Open(new Editing(tab, card, async () =>
+        {
+            var result = card.Result();
+            var (textChanged, color) = (annotation.Own && result.Text != annotation.Contents, annotation.Own ? result.Color : null);
+            if (!textChanged && color is null) return;
+            await ChangeAsync(tab, annotation.Page, async d =>
+            {
+                if (color is { } changed) await d.SetColorAsync(annotation, changed);
+                if (textChanged) await d.SetContentsAsync(annotation, result.Text);
+            });
+        }, () => ChangeAsync(tab, annotation.Page, d => d.DeleteAsync(annotation))), view.ToScreen(annotation.Page, annotation.Bounds));
         view.Choose(annotation);
     }
 
@@ -94,62 +92,19 @@ internal sealed partial class MainWindow
         if (tab.View is not { } view) return;
         SetTool(null);
         var card = new AnnotationEditor(null, _state.Colors[AnnotationKind.Note]);
-        OpenCard(new Editing(tab, card, null, page, at), view.ToScreen(page, new PageRect(at.X, at.Y, 20, 20)));
-    }
-
-    private void OpenCard(Editing editing, Rect anchor)
-    {
-        CloseCard();
-        _editing = editing;
-        editing.Card.Finished += result => _ = RunSafely(() => FinishEditorAsync(result));
-        editing.Card.Cancelled += () => { CloseCard(); editing.Tab.View?.Focus(); };
-        Grid.SetColumn(editing.Card, 1);
-        // Styles only apply to controls that are in the window, so it goes in before it is measured.
-        _body.Children.Add(editing.Card);
-        editing.Card.Measure(Size.Infinity);
-        var (room, size) = (_host.Bounds.Size, editing.Card.DesiredSize);
-        var below = anchor.Bottom + 8;
-        var top = below + size.Height <= room.Height ? below : Math.Max(4, anchor.Y - size.Height - 8);
-        editing.Card.Margin = new Thickness(Math.Clamp(anchor.X, 4, Math.Max(4, room.Width - size.Width - 4)), Math.Min(top, Math.Max(4, room.Height - size.Height - 4)), 0, 0);
-    }
-
-    private void CloseCard()
-    {
-        if (_editing is not { } editing) return;
-        _editing = null;
-        _body.Children.Remove(editing.Card);
-        editing.Tab.View?.Choose(null);
-    }
-
-    /// <summary>Closes the editor and keeps what was typed. Null takes the editor's own content.</summary>
-    private async Task FinishEditorAsync(EditorResult? result)
-    {
-        if (_editing is not { Tab: { Document: { } document } tab } editing) return;
-        result ??= editing.Card.Result();
-        CloseCard();
-        if (editing.Target is not { } target)
+        Open(new Editing(tab, card, async () =>
         {
+            var result = card.Result();
             if (result.Text.Trim().Length == 0) return;
-            await document.AddNoteAsync(editing.Page, (editing.At.X, editing.At.Y), result.Text, result.Color ?? _state.Colors[AnnotationKind.Note], _state.Author);
-        }
-        else if (result.Delete)
-        {
-            await document.DeleteAsync(target);
-        }
-        else
-        {
-            var (textChanged, color) = (target.Own && result.Text != target.Contents, target.Own ? result.Color : null);
-            if (!textChanged && color is null) return;
-            if (color is { } changed) await document.SetColorAsync(target, changed);
-            if (textChanged) await document.SetContentsAsync(target, result.Text);
-        }
-        Edited(tab, editing.Page);
+            await ChangeAsync(tab, page, d => d.AddNoteAsync(page, (at.X, at.Y), result.Text, result.Color ?? _state.Colors[AnnotationKind.Note], _state.Author));
+        }), view.ToScreen(page, new PageRect(at.X, at.Y, 20, 20)));
     }
 
-    /// <summary>Escape: closes the editor, then ends the tool, then clears the selection and the search.</summary>
+    /// <summary>Escape: closes the card, then ends the tool, then clears the selection and the search.</summary>
     private Task StopAsync()
     {
         if (_editing is not null) CloseCard();
+        else if (_editTool != EditTool.None) SetEditTool(EditTool.None);
         else if (_tool is not null) SetTool(null);
         else
         {
@@ -162,12 +117,16 @@ internal sealed partial class MainWindow
     public Task UndoAsync() => StepAsync(d => d.UndoAsync());
     public Task RedoAsync() => StepAsync(d => d.RedoAsync());
 
-    private async Task StepAsync(Func<PdfDocument, Task<int?>> step)
+    private async Task StepAsync(Func<PdfDocument, Task<PageChange?>> step)
     {
-        await FinishEditorAsync(null);
-        if (_current is not { Document: { } document } tab || await step(document) is not { } page) return;
-        Edited(tab, page);
-        if (tab.View is { } view && view.CurrentPage != page) view.GoToPage(page);
+        await FinishEditorAsync();
+        if (_current is not { Document: not null } tab) return;
+        await ChangeAsync(tab, async document =>
+        {
+            var change = await step(document);
+            if (change is { AllPages: false, Page: var page } && tab.View is { } view && view.CurrentPage != page) view.GoToPage(page);
+            return change;
+        });
     }
 
     private async Task ChangeAuthorAsync()
@@ -239,18 +198,19 @@ internal sealed partial class MainWindow
 
     private async Task SaveCurrentAsync()
     {
-        await FinishEditorAsync(null);
+        await FinishEditorAsync();
         if (_current is { Document.IsModified: true } tab) await SaveAsync(tab);
     }
 
-    /// <summary>True when the annotations are in a file.</summary>
+    /// <summary>True when the changes are in a file.</summary>
     public async Task<bool> SaveAsync(DocTab tab)
     {
         var document = tab.Document!;
         string? problem = null;
+        await IdleAsync();
         if (document.IsSigned)
         {
-            if (!await Dialogs.ConfirmAsync(this, "這份文件有數位簽章", "加上標註會讓簽章失效，所以只能另存成新檔案，原檔不受影響。", "另存新檔", "取消")) return false;
+            if (!await Dialogs.ConfirmAsync(this, "這份文件有數位簽章", "修改內容或加上標註會讓簽章失效，所以只能另存成新檔案，原檔不受影響。", "另存新檔", "取消")) return false;
             return await SaveAsAsync(tab);
         }
         if (Attachments.IsCopy(tab.Path)) return await SaveAsAsync(tab);
@@ -268,15 +228,16 @@ internal sealed partial class MainWindow
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             Timing.Log($"save failed: {e.GetType().Name} {e.HResult:X8}");
-            problem = $"無法寫回原檔，原檔沒有變動，標註也還在這裡。\n{Problems.Explain(e)}";
+            problem = $"無法寫回原檔，原檔沒有變動，修改也還在這裡。\n{Problems.Explain(e)}";
         }
         return await Dialogs.ConfirmAsync(this, "沒有儲存", $"{tab.Name}\n\n{problem}", "另存新檔", "返回") && await SaveAsAsync(tab);
     }
 
     private async Task<bool> SaveAsAsync(DocTab tab)
     {
-        await FinishEditorAsync(null);
-        if (await AskNewFileAsync(this, "另存新檔", Path.GetFileNameWithoutExtension(tab.Path) + "-標註", tab.Path) is not { } path) return false;
+        await FinishEditorAsync();
+        await IdleAsync();
+        if (await AskNewFileAsync(this, "另存新檔", Path.GetFileNameWithoutExtension(tab.Path) + "-修改", tab.Path) is not { } path) return false;
         if (_tabs.Any(t => t != tab && PageTools.SamePath(t.Path, path)))
         {
             await Dialogs.ShowAsync(this, "請換一個檔名", "這個檔案正在另一個頁籤開啟。");
@@ -310,11 +271,12 @@ internal sealed partial class MainWindow
 
     // Pages
 
-    public static PageTools Tools { get; } = new(Path.Combine(AppContext.BaseDirectory, "qpdf", OperatingSystem.IsWindows() ? "qpdf.exe" : "qpdf"));
+    public static PageTools Tools { get; } = new(QpdfTool);
+    private static Qpdf QpdfTool => Qpdf.Shared ??= new Qpdf(Path.Combine(AppContext.BaseDirectory, "qpdf", OperatingSystem.IsWindows() ? "qpdf.exe" : "qpdf"));
 
     private async Task MergeAsync()
     {
-        await FinishEditorAsync(null);
+        await FinishEditorAsync();
         var unsaved = _tabs.Where(t => t.IsModified).ToArray();
         if (unsaved.Length > 0 && !await MayUsePagesAsync(unsaved)) return;
         var start = _current?.Document is not null ? new[] { _current.Path } : [];
@@ -335,7 +297,7 @@ internal sealed partial class MainWindow
 
     private async Task<PdfDocument?> PagesReadyAsync()
     {
-        await FinishEditorAsync(null);
+        await FinishEditorAsync();
         if (_current is not { Document: { } document } tab)
         {
             Notify("請先開啟一份 PDF");
@@ -349,10 +311,10 @@ internal sealed partial class MainWindow
         return !tab.IsModified || await MayUsePagesAsync([tab]) ? document : null;
     }
 
-    /// <summary>Page tools read the files on disk, so unsaved annotations would be missing.</summary>
+    /// <summary>Page tools read the files on disk, so unsaved changes would be missing.</summary>
     private async Task<bool> MayUsePagesAsync(IReadOnlyList<DocTab> unsaved)
     {
-        if (!await Dialogs.ConfirmAsync(this, "請先儲存標註", $"{string.Join("、", unsaved.Select(t => t.Name))} 有還沒儲存的標註，要先儲存才能處理頁面。", "儲存並繼續", "取消")) return false;
+        if (!await Dialogs.ConfirmAsync(this, "請先儲存", $"{string.Join("、", unsaved.Select(t => t.Name))} 有還沒儲存的修改，要先儲存才能處理頁面。", "儲存並繼續", "取消")) return false;
         foreach (var tab in unsaved)
             if (!await SaveAsync(tab)) return false;
         return true;
@@ -362,9 +324,10 @@ internal sealed partial class MainWindow
 
     private async Task PrintAsync()
     {
-        await FinishEditorAsync(null);
+        await FinishEditorAsync();
+        await IdleAsync();
         if (_current is not { Document: { } document, View: { } view } || _printing is not null || !OperatingSystem.IsWindows()) return;
-        if (await new PrintWindow(document, view.CurrentPage).ShowDialog<PrintJob?>(this) is not { } job) return;
+        if (await new PrintWindow(document, view.CurrentPage, _state).ShowDialog<PrintJob?>(this) is not { } job) return;
         if (Printing.AskUser(TryGetPlatformHandle()?.Handle ?? 0) is not { } target) return;
         await PrintAsync(document, job, target, null);
     }
@@ -392,7 +355,19 @@ internal sealed partial class MainWindow
                 Printing.Close(target);
                 throw;
             }
-            try { await Task.Run(() => Printing.PrintAsync(copy, job, target, outputFile, progress, stop.Token)); }
+            try
+            {
+                if (job.Watermark is { } watermark)
+                {
+                    try { await AddWatermarkAsync(copy, watermark, job.Pages, stop.Token); }
+                    catch
+                    {
+                        Printing.Close(target);
+                        throw;
+                    }
+                }
+                await Task.Run(() => Printing.PrintAsync(copy, job, target, outputFile, progress, stop.Token));
+            }
             finally { await copy.CloseAsync(); }
             Timing.Log($"print {total} pages {clock.ElapsedMilliseconds} ms");
             _printing = null;

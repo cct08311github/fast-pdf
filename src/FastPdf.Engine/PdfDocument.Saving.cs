@@ -98,11 +98,13 @@ public sealed partial class PdfDocument
     {
         var deleted = Array.Empty<(int Page, int Index)>();
         var expected = new Dictionary<int, List<string>>();
+        var fields = new Dictionary<int, List<string>>();
         var copy = await CopyAsync(PdfPriority.Visible, () =>
         {
             deleted = [.. _deleted];
             onWritten(_editsDone);
             foreach (var page in _editedPages) expected[page] = Describe(page);
+            fields = _filledPages.ToDictionary(p => p, DescribeFields);
         }, onlyWhen: () => deleted.Length > 0, otherwise: () => WriteTo(temp)).ConfigureAwait(false);
 
         if (copy is not null)
@@ -142,6 +144,12 @@ public sealed partial class PdfDocument
                 if (!found.SequenceEqual(items))
                     throw new IOException($"檢查時發現第 {page + 1} 頁的標註沒有正確寫入，已放棄這次儲存。");
             }
+            foreach (var (page, items) in fields)
+            {
+                var found = await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => check.DescribeFields(page)).ConfigureAwait(false);
+                if (!found.SequenceEqual(items))
+                    throw new IOException($"檢查時發現第 {page + 1} 頁的表單內容沒有正確寫入，已放棄這次儲存。");
+            }
         }
         finally
         {
@@ -166,7 +174,7 @@ public sealed partial class PdfDocument
                 before();
                 if (!onlyWhen()) otherwise();
                 else if (_source.Length <= MemoryCopyLimit) WriteTo(memory = new MemorySource());
-                else WriteTo(file = Path.Combine(Path.GetTempPath(), $"FastPdf-{Guid.NewGuid():N}.tmp"));
+                else WriteTo(file = TemporaryPath());
             }).ConfigureAwait(false);
             if (memory is null && file is null) return null;
             IByteSource source = memory is not null ? memory : new TemporaryFileSource(file!);
@@ -181,6 +189,7 @@ public sealed partial class PdfDocument
 
     private sealed class TemporaryFileSource(string path) : IByteSource
     {
+        public string Path => path;
         private readonly ChunkedFileSource _file = new(path, prefetch: false);
         public long Length => _file.Length;
         public Exception? LastError => _file.LastError;
@@ -227,22 +236,30 @@ public sealed partial class PdfDocument
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
-    private void WriteTo(string path)
+    private void WriteTo(string path) => WriteTo(_doc, path);
+
+    private static void WriteTo(nint doc, string path)
     {
         using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 20);
-        WriteTo(stream);
+        if (!WriteTo(doc, stream, out var error)) throw new IOException("PDF 寫入失敗。", error);
         stream.Flush(flushToDisk: true);
     }
 
-    private unsafe void WriteTo(Stream stream)
+    private void WriteTo(Stream stream)
+    {
+        if (!WriteTo(_doc, stream, out var error)) throw new IOException("PDF 寫入失敗。", error ?? _source.LastError);
+    }
+
+    private static unsafe bool WriteTo(nint doc, Stream stream, out Exception? error)
     {
         var writer = new WriterState(stream);
         var handle = GCHandle.Alloc(writer);
         try
         {
             var write = new FileWriteStruct { Version = 1, WriteBlock = &WriteBlock, User = GCHandle.ToIntPtr(handle) };
-            var ok = Native.FPDF_SaveAsCopy(_doc, &write, Native.SaveNoIncremental) != 0;
-            if (!ok || writer.Error is not null) throw new IOException("PDF 寫入失敗。", writer.Error ?? _source.LastError);
+            var ok = Native.FPDF_SaveAsCopy(doc, &write, Native.SaveNoIncremental | Native.SaveSubsetNewFonts) != 0;
+            error = writer.Error;
+            return ok && error is null;
         }
         finally
         {

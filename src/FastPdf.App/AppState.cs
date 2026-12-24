@@ -23,6 +23,10 @@ internal sealed class AppState
     public string? StartTab => Tabs.Find(t => t == CurrentTab) ?? Tabs.FirstOrDefault();
     public string Author { get; set; } = Environment.UserName;
     public bool PanelOpen { get; set; }
+    public WatermarkSettings Watermark { get; set; } = WatermarkSettings.Default;
+
+    /// <summary>How text that the user adds to pages looks. The size is in points.</summary>
+    public (double Size, PdfColor Color, bool Bold) Text { get; set; } = (14, new PdfColor(0, 0, 0), false);
     public Dictionary<AnnotationKind, PdfColor> Colors { get; } = new()
     {
         [AnnotationKind.Highlight] = Palette[0].Color, [AnnotationKind.Note] = Palette[0].Color,
@@ -74,9 +78,16 @@ internal sealed class AppState
             case ["panel", var open]:
                 PanelOpen = open == "1";
                 break;
-            case ["color", var name, var value] when Enum.TryParse<AnnotationKind>(name, out var kind) && Colors.ContainsKey(kind) &&
-                                                     uint.TryParse(value, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var rgb):
-                Colors[kind] = new PdfColor((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
+            case ["color", var name, var value] when Enum.TryParse<AnnotationKind>(name, out var kind) && Colors.ContainsKey(kind) && ColorOf(value) is { } color:
+                Colors[kind] = color;
+                break;
+            case ["text", var size, var value, var bold] when Number(size, 4, 200) is { } points && ColorOf(value) is { } color:
+                Text = (points, color, bold == "1");
+                break;
+            case ["watermark", var useImage, var size, var opacity, var angle, var value, var place, var under, var text, var image] when
+                Number(size, 0.02, 1) is { } part && Number(opacity, 0.02, 1) is { } strength && Number(angle, -180, 180) is { } degrees &&
+                ColorOf(value) is { } color && Enum.TryParse<MarkPlace>(place, out var where) && Enum.IsDefined(where):
+                Watermark = new WatermarkSettings(useImage == "1", text, image, part, strength, degrees, color, where, under == "1");
                 break;
             case ["seen", var position, var zoom, var turns, { Length: > 0 } path] when
                 double.TryParse(position, NumberStyles.Float, CultureInfo.InvariantCulture, out var p) && p is >= 0 and < int.MaxValue &&
@@ -87,12 +98,23 @@ internal sealed class AppState
         }
     }
 
+    private static PdfColor? ColorOf(string value) => uint.TryParse(value, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var rgb)
+        ? new PdfColor((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb) : null;
+
+    private static double? Number(string value, double from, double to) =>
+        double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && number >= from && number <= to ? number : null;
+
+    private static string Write(PdfColor color) => $"{color.R:X2}{color.G:X2}{color.B:X2}";
+
     public void Save(IEnumerable<string> tabs, string? current)
     {
         Tabs = [.. tabs];
         CurrentTab = current;
         var lines = new List<string> { $"author\t{Author}", $"panel\t{(PanelOpen ? 1 : 0)}" };
-        lines.AddRange(Colors.Select(c => $"color\t{c.Key}\t{c.Value.R:X2}{c.Value.G:X2}{c.Value.B:X2}"));
+        lines.AddRange(Colors.Select(c => $"color\t{c.Key}\t{Write(c.Value)}"));
+        lines.Add(string.Create(CultureInfo.InvariantCulture, $"text\t{Text.Size:0.#}\t{Write(Text.Color)}\t{(Text.Bold ? 1 : 0)}"));
+        var w = Watermark;
+        lines.Add(string.Create(CultureInfo.InvariantCulture, $"watermark\t{(w.UseImage ? 1 : 0)}\t{w.Size:0.###}\t{w.Opacity:0.###}\t{w.Angle:0.#}\t{Write(w.Color)}\t{w.Place}\t{(w.Under ? 1 : 0)}\t{SafeText.Line(w.Text)}\t{w.ImagePath}"));
         lines.AddRange(Tabs.Select(t => $"tab\t{t}"));
         if (current is not null) lines.Add($"current\t{current}");
         lines.AddRange(_seen.Select(s => string.Create(CultureInfo.InvariantCulture, $"seen\t{s.State.Position:0.####}\t{s.State.Zoom:0.####}\t{s.State.Turns}\t{s.Path}")));

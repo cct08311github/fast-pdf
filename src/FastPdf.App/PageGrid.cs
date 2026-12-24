@@ -153,6 +153,15 @@ internal sealed class PageGrid : Control
         Update();
     }
 
+    public void AllPagesChanged()
+    {
+        foreach (var stop in _pending.Values) stop.Cancel();
+        _pending.Clear();
+        foreach (var picture in _pictures.Values) picture.Dispose();
+        _pictures.Clear();
+        Update();
+    }
+
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnDetachedFromVisualTree(e);

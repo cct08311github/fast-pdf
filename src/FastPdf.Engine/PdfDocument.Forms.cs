@@ -1,0 +1,268 @@
+namespace FastPdf.Engine;
+
+public enum FieldKind { Text, CheckBox, Radio, Choice, List }
+
+/// <summary>A field of a form. Index is its place among the page's annotations.</summary>
+public sealed record FormField(int Page, int Index, FieldKind Kind, PageRect Bounds, string Name, string Value, bool Checked,
+    IReadOnlyList<string> Options, IReadOnlyList<int> Selected, bool ReadOnly, bool Multiline, bool Password, bool CanType, bool ManySelected)
+{
+    /// <summary>What tells two states of a field apart.</summary>
+    internal string State => $"{Name}|{Value}|{Checked}|{string.Join(',', Selected)}";
+}
+
+public sealed partial class PdfDocument
+{
+    private const int CheckBoxField = 2, RadioField = 3, ChoiceField = 4, ListField = 5, TextField = 6;
+    private const int FlagReadOnly = 1, FlagMultiline = 1 << 12, FlagPassword = 1 << 13, FlagEdit = 1 << 18, FlagManySelected = 1 << 21;
+    private const int MaxOptions = 2000;
+
+    public Task<IReadOnlyList<FormField>> GetFieldsAsync(int pageIndex, CancellationToken ct = default) =>
+        PdfWorker.Shared.RunAsync<IReadOnlyList<FormField>>(PdfPriority.Neighbor, () => _form == 0 ? [] : WithPage(pageIndex, page => ReadFields(page, pageIndex)), ct);
+
+    private List<FormField> ReadFields(nint page, int pageIndex)
+    {
+        var fields = new List<FormField>();
+        if (_form == 0) return fields;
+        var count = Math.Min(Native.FPDFPage_GetAnnotCount(page), MaxAnnotationsPerPage);
+        for (var i = 0; i < count; i++)
+        {
+            var index = i;
+            WithAnnot(page, i, annot =>
+            {
+                if (Native.FPDFAnnot_GetSubtype(annot) != Native.AnnotWidget) return;
+                if ((Native.FPDFAnnot_GetFlags(annot) & (Native.AnnotFlagHidden | Native.AnnotFlagNoView)) != 0) return;
+                if (Native.FPDFAnnot_GetRect(annot, out var rect) == 0 || !IsUsable(rect)) return;
+                if (ReadField(annot, pageIndex, index, ToDisplay(page, pageIndex, rect)) is { } field) fields.Add(field);
+            });
+        }
+        return fields;
+    }
+
+    private unsafe FormField? ReadField(nint annot, int pageIndex, int index, PageRect bounds)
+    {
+        FieldKind kind;
+        switch (Native.FPDFAnnot_GetFormFieldType(_form, annot))
+        {
+            case CheckBoxField: kind = FieldKind.CheckBox; break;
+            case RadioField: kind = FieldKind.Radio; break;
+            case ChoiceField: kind = FieldKind.Choice; break;
+            case ListField: kind = FieldKind.List; break;
+            case TextField: kind = FieldKind.Text; break;
+            // Buttons and signature fields.
+            default: return null;
+        }
+        var form = _form;
+        var flags = Native.FPDFAnnot_GetFormFieldFlags(form, annot);
+        var options = new List<string>();
+        var selected = new List<int>();
+        if (kind is FieldKind.Choice or FieldKind.List)
+        {
+            var count = Math.Min(Native.FPDFAnnot_GetOptionCount(form, annot), MaxOptions);
+            for (var i = 0; i < count; i++)
+            {
+                var option = i;
+                options.Add(ReadUtf16((buffer, bytes) => Native.FPDFAnnot_GetOptionLabel(form, annot, option, buffer, bytes), 1000));
+                if (Native.FPDFAnnot_IsOptionSelected(form, annot, i) != 0) selected.Add(i);
+            }
+        }
+        return new FormField(pageIndex, index, kind, bounds,
+            ReadUtf16((buffer, bytes) => Native.FPDFAnnot_GetFormFieldName(form, annot, buffer, bytes), 1000),
+            ReadUtf16((buffer, bytes) => Native.FPDFAnnot_GetFormFieldValue(form, annot, buffer, bytes), MaxContents),
+            kind is FieldKind.CheckBox or FieldKind.Radio && Native.FPDFAnnot_IsChecked(form, annot) != 0,
+            options, selected, (flags & FlagReadOnly) != 0, kind == FieldKind.Text && (flags & FlagMultiline) != 0,
+            kind == FieldKind.Text && (flags & FlagPassword) != 0, kind == FieldKind.Choice && (flags & FlagEdit) != 0,
+            kind == FieldKind.List && (flags & FlagManySelected) != 0);
+    }
+
+    /// <summary>Types into a text field, or into a list that accepts other values.</summary>
+    public Task SetFieldTextAsync(FormField field, string text)
+    {
+        if (field.Kind != FieldKind.Text && !field.CanType) throw new ArgumentException("Not a text field.", nameof(field));
+        text = field.Multiline ? text.ReplaceLineEndings("\r") : text.ReplaceLineEndings(" ");
+        return FillAsync(field, page => Type(page, field, text));
+    }
+
+    /// <summary>Chooses options of a list by their numbers.</summary>
+    public Task SetFieldOptionsAsync(FormField field, IReadOnlyList<int> options)
+    {
+        if (field.Kind is not (FieldKind.Choice or FieldKind.List)) throw new ArgumentException("Not a list.", nameof(field));
+        return FillAsync(field, page => Choose(page, field, options));
+    }
+
+    /// <summary>Clicks a check box or a round button.</summary>
+    public Task ToggleFieldAsync(FormField field)
+    {
+        if (field.Kind is not (FieldKind.CheckBox or FieldKind.Radio)) throw new ArgumentException("Not a check box.", nameof(field));
+        if (field.Kind == FieldKind.CheckBox) return FillAsync(field, page => Click(page, field.Index));
+        return ChooseRadioAsync(field);
+    }
+
+    private async Task ChooseRadioAsync(FormField field)
+    {
+        if ((await GetFieldsAsync(field.Page).ConfigureAwait(false)).Any(f => f.Kind == FieldKind.Radio && f.Name == field.Name && f.Checked))
+        {
+            await FillAsync(field, page => Click(page, field.Index)).ConfigureAwait(false);
+            return;
+        }
+        // Once a round button is chosen, nothing can clear the group again, so undo needs the file as it was.
+        CheckFill(field);
+        await RewriteAsync(field.Page, true, (input, output) => Task.Run(() => File.Move(input, output)), _ =>
+        {
+            WithPage(field.Page, page =>
+            {
+                WithSamePages(page, field.Page, [field], () => Click(page, field.Index));
+                return true;
+            });
+            _filledPages.Add(field.Page);
+        }, CancellationToken.None).ConfigureAwait(false);
+    }
+
+    private void CheckFill(FormField field)
+    {
+        if (!CanFillForm) throw new InvalidOperationException("這份 PDF 不允許填寫表單。");
+        if (field.ReadOnly) throw new InvalidOperationException("這個欄位是唯讀的。");
+    }
+
+    /// <summary>
+    /// Fields with the same name share their value, also on other pages, and a round button changes its neighbours. So a
+    /// step back restores the state of every field on the page that differs.
+    /// </summary>
+    private Task FillAsync(FormField field, Action<nint> work)
+    {
+        CheckFill(field);
+        return PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => WithPage(field.Page, page =>
+        {
+            var before = ReadFields(page, field.Page);
+            WithSamePages(page, field.Page, [field], () => work(page));
+            var after = ReadFields(page, field.Page);
+            if (before.Select(f => f.State).SequenceEqual(after.Select(f => f.State))) return false;
+            Record(new Edit(field.Page, p => Restore(p, field.Page, after), p => Restore(p, field.Page, before), AllPages: true));
+            _filledPages.Add(field.Page);
+            return true;
+        }));
+    }
+
+    private readonly HashSet<int> _filledPages = [];
+
+    /// <summary>The pages of each field that shows more than once, by its name. Read when it is first needed.</summary>
+    private Dictionary<string, HashSet<int>>? _repeated;
+
+    /// <summary>PDFium only draws a changed field anew on pages that are open, so this opens every page that shows it.</summary>
+    private void WithSamePages(nint page, int pageIndex, IEnumerable<FormField> fields, Action work)
+    {
+        var names = fields.Where(f => IsRepeated(page, f)).Select(f => f.Name).ToHashSet();
+        var open = new List<nint>();
+        try
+        {
+            if (names.Count > 0)
+            {
+                _repeated ??= FindRepeated(page, pageIndex);
+                foreach (var other in names.SelectMany(n => _repeated.GetValueOrDefault(n) ?? []).Distinct().Where(p => p != pageIndex))
+                {
+                    var loaded = Native.FPDF_LoadPage(_doc, other);
+                    if (loaded == 0) continue;
+                    Native.FORM_OnAfterLoadPage(loaded, _form);
+                    open.Add(loaded);
+                }
+            }
+            work();
+            Native.FORM_ForceToKillFocus(_form);
+        }
+        finally
+        {
+            foreach (var other in open)
+            {
+                Native.FORM_OnBeforeClosePage(other, _form);
+                Native.FPDF_ClosePage(other);
+            }
+        }
+    }
+
+    private bool IsRepeated(nint page, FormField field)
+    {
+        var count = 0;
+        WithAnnot(page, field.Index, annot => count = Native.FPDFAnnot_GetFormControlCount(_form, annot));
+        return count > 1;
+    }
+
+    /// <summary>
+    /// Telling the form about a page that is already open, a second time, breaks the first one: its fields are no longer
+    /// drawn anew. So the open page is used as it is, and the others are read without the form knowing.
+    /// </summary>
+    private Dictionary<string, HashSet<int>> FindRepeated(nint openPage, int openIndex)
+    {
+        var found = new Dictionary<string, HashSet<int>>();
+        for (var i = 0; i < PageCount; i++)
+        {
+            var page = i == openIndex ? openPage : Native.FPDF_LoadPage(_doc, i);
+            if (page == 0) continue;
+            try
+            {
+                foreach (var field in ReadFields(page, i))
+                    if (IsRepeated(page, field)) (found.TryGetValue(field.Name, out var pages) ? pages : found[field.Name] = []).Add(i);
+            }
+            finally
+            {
+                if (page != openPage) Native.FPDF_ClosePage(page);
+            }
+        }
+        return found;
+    }
+
+    private void Restore(nint page, int pageIndex, List<FormField> wanted)
+    {
+        var now = ReadFields(page, pageIndex).ToDictionary(f => f.Index);
+        foreach (var field in wanted)
+        {
+            if (!now.TryGetValue(field.Index, out var current) || current.State == field.State) continue;
+            WithSamePages(page, pageIndex, [field], () => Restore(page, field));
+            now = ReadFields(page, pageIndex).ToDictionary(f => f.Index);
+        }
+    }
+
+    private void Restore(nint page, FormField field)
+    {
+        switch (field.Kind)
+        {
+            case FieldKind.CheckBox or FieldKind.Radio:
+                // Clicking the chosen round button again may do nothing; choosing another one also clears it.
+                if (field.Kind == FieldKind.CheckBox || field.Checked) Click(page, field.Index);
+                break;
+            case FieldKind.Text: Type(page, field, field.Value.ReplaceLineEndings("\r")); break;
+            default:
+                if (field.Selected.Count == 0 && field.CanType) Type(page, field, field.Value);
+                else Choose(page, field, field.Selected);
+                break;
+        }
+    }
+
+    private void Type(nint page, FormField field, string text)
+    {
+        Focus(page, field.Index);
+        Native.FORM_SelectAllText(_form, page);
+        Native.FORM_ReplaceSelection(_form, page, text);
+    }
+
+    private void Choose(nint page, FormField field, IReadOnlyList<int> options)
+    {
+        Focus(page, field.Index);
+        if (field.Kind == FieldKind.List)
+            for (var i = 0; i < field.Options.Count; i++) Native.FORM_SetIndexSelected(_form, page, i, options.Contains(i) ? 1 : 0);
+        else if (options.Count > 0) Native.FORM_SetIndexSelected(_form, page, options[0], 1);
+    }
+
+    private void Focus(nint page, int index) => WithAnnot(page, index, annot =>
+    {
+        if (Native.FORM_SetFocusedAnnot(_form, annot) == 0) throw new InvalidOperationException("無法填寫這個欄位。");
+    });
+
+    private void Click(nint page, int index) => WithAnnot(page, index, annot =>
+    {
+        if (Native.FPDFAnnot_GetRect(annot, out var r) == 0) return;
+        double x = (r.Left + r.Right) / 2, y = (r.Bottom + r.Top) / 2;
+        Native.FORM_OnLButtonDown(_form, page, 0, x, y);
+        Native.FORM_OnLButtonUp(_form, page, 0, x, y);
+    });
+
+    private List<string> DescribeFields(int pageIndex) => WithPage(pageIndex, page => ReadFields(page, pageIndex).Select(f => f.State).ToList());
+}

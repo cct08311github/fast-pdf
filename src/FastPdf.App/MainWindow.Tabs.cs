@@ -105,7 +105,7 @@ internal sealed partial class MainWindow
 
     private void Show(DocTab? tab, Task<PdfDocument>? loading = null)
     {
-        if (_current != tab || tab is null) _ = RunSafely(() => FinishEditorAsync(null));
+        if (_current != tab || tab is null) _ = RunSafely(() => FinishEditorAsync());
         _current = tab;
         foreach (var t in _tabs) t.Header.IsSelected = t == tab;
         _host.Child = tab is null ? null : (Control?)tab.View ?? Waiting(tab);
@@ -115,6 +115,7 @@ internal sealed partial class MainWindow
         if (tab?.View is not null)
         {
             tab.View.PlacingNote = _tool == AnnotationKind.Note;
+            SetEditTool(_editTool);
         }
         // The panel keeps its place from the start, but is only built once the page is on the screen.
         _side.MinWidth = tab is not null && _state.PanelOpen ? SidePanel.PanelWidth : 0;
@@ -227,20 +228,29 @@ internal sealed partial class MainWindow
 
     private void Connect(DocTab tab, PdfDocument document, EarlyPage? early, bool fromStart)
     {
+        document.TintFields = document.CanFillForm;
         var view = new PdfView(document, early, tab.Start);
         tab.SetDocument(document, view);
         view.ViewChanged += () =>
         {
             if (_current != tab) return;
-            if (_editing is not null) _ = RunSafely(() => FinishEditorAsync(null));
+            if (_editing is not null) _ = RunSafely(() => FinishEditorAsync());
             SyncBars();
             tab.Panel?.ViewChanged();
         };
-        view.Pressed += () => _ = RunSafely(() => FinishEditorAsync(null));
+        view.Pressed += () =>
+        {
+            _clickEndedCard = _editing is not null;
+            _ = RunSafely(FinishEditorAsync);
+        };
         view.TextSelected += range => { if (_tool is { } tool and not AnnotationKind.Note) _ = RunSafely(() => MarkAsync(tab, range, tool)); };
         view.AnnotationClicked += annotation => EditAnnotation(tab, annotation);
         view.LinkClicked += link => _ = RunSafely(() => FollowAsync(tab, link));
         view.NotePlaced += (page, at) => NewNote(tab, page, at);
+        view.EditClicked += (page, at) => _ = RunSafely(() => EditAtAsync(tab, page, at));
+        view.AreaDrawn += (page, area) => _ = RunSafely(() => AreaDrawnAsync(tab, page, area));
+        view.ItemDragged += (page, from, to) => _ = RunSafely(() => DragAsync(tab, page, from, to));
+        view.FieldClicked += field => _ = RunSafely(() => FillAsync(tab, field));
         view.ContextRequested += (_, e) => { ShowViewMenu(tab); e.Handled = true; };
         view.FirstPageShown += () =>
         {
@@ -317,7 +327,8 @@ internal sealed partial class MainWindow
 
     private async Task CloseTabAsync(DocTab tab)
     {
-        await FinishEditorAsync(null);
+        await FinishEditorAsync();
+        await IdleAsync();
         if (!_tabs.Contains(tab)) return;
         if (tab.IsModified && !await MayCloseAsync([tab])) return;
         var index = _tabs.IndexOf(tab);
@@ -330,11 +341,11 @@ internal sealed partial class MainWindow
         if (tab.Document is { } document) await document.CloseAsync();
     }
 
-    /// <summary>Asks what to do with unsaved annotations. True when the tabs may close.</summary>
+    /// <summary>Asks what to do with unsaved changes. True when the tabs may close.</summary>
     private async Task<bool> MayCloseAsync(IReadOnlyList<DocTab> unsaved)
     {
         var names = string.Join("、", unsaved.Select(t => t.Name));
-        var answer = await Dialogs.ChooseAsync(this, "標註還沒儲存", $"{names} 有還沒儲存的標註，要先儲存嗎？",
+        var answer = await Dialogs.ChooseAsync(this, "修改還沒儲存", $"{names} 有還沒儲存的修改，要先儲存嗎？",
             ("返回", 0, false), ("不儲存", 1, false), ("儲存", 2, true));
         if (answer != 2) return answer == 1;
         foreach (var tab in unsaved)
@@ -354,7 +365,7 @@ internal sealed partial class MainWindow
         SaveSettings();
         SaveState();
         if (_closeConfirmed || _options.SelfTestFolder is not null) return;
-        if (!_tabs.Any(t => t.IsModified) && _printing is null && _editing is null) return;
+        if (!_tabs.Any(t => t.IsModified) && _printing is null && _editing is null && _changing.CurrentCount > 0) return;
         e.Cancel = true;
         _ = RunSafely(async () =>
         {
@@ -363,7 +374,8 @@ internal sealed partial class MainWindow
                 await Dialogs.ShowAsync(this, "正在列印", "列印還沒完成，請等列印結束或先按「取消」。");
                 return;
             }
-            await FinishEditorAsync(null);
+            await FinishEditorAsync();
+            await IdleAsync();
             var unsaved = _tabs.Where(t => t.IsModified).ToArray();
             if (unsaved.Length > 0 && !await MayCloseAsync(unsaved)) return;
             _closeConfirmed = true;
