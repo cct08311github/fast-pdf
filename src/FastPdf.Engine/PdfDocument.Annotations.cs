@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 
 namespace FastPdf.Engine;
 
-public enum AnnotationKind { Highlight, Underline, StrikeOut, Note, Other }
+public enum AnnotationKind { Highlight, Underline, StrikeOut, Note, Ink, Other }
 
 public readonly record struct PdfColor(byte R, byte G, byte B);
 
@@ -91,7 +91,7 @@ public sealed partial class PdfDocument
 
     private string ReadExcerpt(nint page, int pageIndex, nint text, PdfAnnotation annotation, int limit)
     {
-        if (annotation.Kind is AnnotationKind.Note or AnnotationKind.Other) return "";
+        if (annotation.Kind is AnnotationKind.Note or AnnotationKind.Ink or AnnotationKind.Other) return "";
         var found = "";
         foreach (var r in annotation.Rects)
         {
@@ -112,12 +112,13 @@ public sealed partial class PdfDocument
         Native.AnnotUnderline => AnnotationKind.Underline,
         Native.AnnotStrikeOut => AnnotationKind.StrikeOut,
         Native.AnnotText => AnnotationKind.Note,
+        Native.AnnotInk => AnnotationKind.Ink,
         _ => AnnotationKind.Other,
     };
 
     private IReadOnlyList<PageRect> ReadQuads(nint page, int pageIndex, nint annot, AnnotationKind kind, PageRect bounds)
     {
-        if (kind is AnnotationKind.Note or AnnotationKind.Other) return [bounds];
+        if (kind is AnnotationKind.Note or AnnotationKind.Ink or AnnotationKind.Other) return [bounds];
         var rects = new List<PageRect>();
         var count = Math.Min((long)Native.FPDFAnnot_CountAttachmentPoints(annot), 2000);
         for (var i = 0; i < count; i++)
@@ -190,7 +191,7 @@ public sealed partial class PdfDocument
         });
     }
 
-    private PdfAnnotation Create(nint page, int pageIndex, int subtype, List<FsRectF> quads, FsRectF bounds, PdfColor color, string contents, string author)
+    private PdfAnnotation Create(nint page, int pageIndex, int subtype, List<FsRectF> quads, FsRectF bounds, PdfColor color, string contents, string author, Func<nint, bool>? finish = null)
     {
         var annot = Native.FPDFPage_CreateAnnot(page, subtype);
         if (annot == 0) throw new InvalidOperationException("無法加上標註。");
@@ -212,6 +213,7 @@ public sealed partial class PdfDocument
             if (subtype == Native.AnnotText) ok &= Native.FPDFAnnot_SetStringValue(annot, "Name", "Note") != 0;
             ok &= WriteContents(annot, contents);
             ok &= WriteColor(annot, color);
+            ok &= finish?.Invoke(annot) != false;
             if (!ok)
             {
                 if (index >= 0) Native.FPDFPage_RemoveAnnot(page, index);

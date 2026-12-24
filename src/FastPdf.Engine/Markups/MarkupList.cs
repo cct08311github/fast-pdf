@@ -22,6 +22,7 @@ public static class MarkupList
         AnnotationKind.Underline => "底線",
         AnnotationKind.StrikeOut => "刪除線",
         AnnotationKind.Note => "便利貼",
+        AnnotationKind.Ink => "手繪線條",
         _ => "其他標註",
     };
 
@@ -35,7 +36,7 @@ public static class MarkupList
             try
             {
                 result.AddRange((await document.ListAnnotationsAsync(page, MostText, ct).ConfigureAwait(false))
-                    .Where(a => a.Annotation.Kind is not (AnnotationKind.Other or AnnotationKind.Note) || !string.IsNullOrWhiteSpace(a.Annotation.Contents))
+                    .Where(a => a.Annotation.Kind is not (AnnotationKind.Other or AnnotationKind.Ink or AnnotationKind.Note) || !string.IsNullOrWhiteSpace(a.Annotation.Contents))
                     .OrderBy(a => a.Annotation.Bounds.Y).ThenBy(a => a.Annotation.Bounds.X)
                     .Select(a => new Markup(page, a.Annotation.Kind, a.Annotation.Color, a.Excerpt, a.Annotation.Contents.Replace("\r\n", "\n").Replace('\r', '\n').Trim(), a.Annotation.Author.Trim())));
             }

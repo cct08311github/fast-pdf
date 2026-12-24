@@ -9,6 +9,9 @@ internal struct FsSizeF { public float Width, Height; }
 internal struct FsRectF { public float Left, Top, Right, Bottom; }
 
 [StructLayout(LayoutKind.Sequential)]
+internal struct FsPointF { public float X, Y; }
+
+[StructLayout(LayoutKind.Sequential)]
 internal struct FsMatrix { public float A, B, C, D, E, F; }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -44,7 +47,7 @@ internal static unsafe partial class Native
     private const string Lib = "pdfium";
 
     public const int RenderAnnot = 0x01, RenderPrinting = 0x800;
-    public const int AnnotText = 1, AnnotLink = 2, AnnotFreeText = 3, AnnotHighlight = 9, AnnotUnderline = 10, AnnotStrikeOut = 12, AnnotStamp = 13, AnnotPopup = 16, AnnotWidget = 20;
+    public const int AnnotText = 1, AnnotLink = 2, AnnotFreeText = 3, AnnotHighlight = 9, AnnotUnderline = 10, AnnotStrikeOut = 12, AnnotStamp = 13, AnnotInk = 15, AnnotPopup = 16, AnnotWidget = 20;
     public const int AnnotFlagHidden = 2, AnnotFlagPrint = 4, AnnotFlagNoView = 32;
     public const int SaveNoIncremental = 2, SaveSubsetNewFonts = 8;
     public const int ObjectText = 1, ObjectPath = 2, ObjectImage = 3, ObjectForm = 5, ObjectShading = 4;
@@ -95,6 +98,8 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial void FPDFPage_CloseAnnot(nint annot);
     [LibraryImport(Lib)] public static partial int FPDFAnnot_SetColor(nint annot, int type, uint r, uint g, uint b, uint a);
     [LibraryImport(Lib)] public static partial int FPDFAnnot_AppendAttachmentPoints(nint annot, in FsQuad quad);
+    [LibraryImport(Lib)] public static partial int FPDFAnnot_AddInkStroke(nint annot, FsPointF* points, nuint count);
+    [LibraryImport(Lib)] public static partial int FPDFAnnot_SetBorder(nint annot, float horizontalRadius, float verticalRadius, float width);
     [LibraryImport(Lib)] public static partial int FPDFAnnot_SetRect(nint annot, in FsRectF rect);
     [LibraryImport(Lib)] public static partial int FPDFAnnot_SetFlags(nint annot, int flags);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]

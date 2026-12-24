@@ -28,9 +28,9 @@ internal sealed class AnnotationEditor : Card
                 Text = _original, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 68, MaxHeight = 180, MaxLength = PdfDocument.MaxContents,
                 PlaceholderText = annotation is null or { Kind: AnnotationKind.Note } ? "輸入筆記" : "加上筆記（可不填）", VerticalContentAlignment = VerticalAlignment.Top,
             };
-            _colors = new Swatches(AppState.Palette, _originalColor);
             Rows.Children.Add(_text);
-            Rows.Children.Add(_colors);
+            // The color of drawn lines is part of their drawing.
+            if (annotation is not { Kind: AnnotationKind.Ink }) Rows.Children.Add(_colors = new Swatches(AppState.Palette, _originalColor));
             Start(_text);
         }
         else

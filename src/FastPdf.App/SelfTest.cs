@@ -58,6 +58,8 @@ internal static class SelfTest
                 await TryBatch(window, folder, Path.GetDirectoryName(features)!);
                 await TryRedaction(window, folder, features);
                 await TryCompare(window, folder, Path.GetDirectoryName(features)!);
+                await TryMeeting(window, folder, Path.GetDirectoryName(features)!);
+                await TryInbox(window, folder, Path.GetDirectoryName(features)!);
                 lines.Add("editing works");
             }
 
@@ -441,6 +443,76 @@ internal static class SelfTest
         export.Show(window);
         await Picture(export, folder, "export-marks");
         export.Close();
+    }
+
+    private static async Task TryMeeting(MainWindow window, string folder, string fixtures)
+    {
+        var path = Path.Combine(folder, "meeting.pdf");
+        File.Copy(Path.Combine(fixtures, "features.pdf"), path, overwrite: true);
+        window.Open(path);
+        await WaitFirstPage(window, path, []);
+        var (tab, document) = (window.CurrentTab!, window.CurrentDocument!);
+        var meeting = new MeetingWindow(document, 0, 0);
+        meeting.Show(window);
+        var view = meeting.View;
+        await Until(() => view.IsDrawn && view.Bounds.Width > 0, "The page of the meeting was not drawn.");
+        view.PointAt(new Point(view.Bounds.Width * 0.5, view.Bounds.Height * 0.4));
+        await Picture(meeting, folder, "meeting-laser");
+        view.Use(MeetingTool.Lens);
+        view.PointAt(new Point(view.Bounds.Width * 0.38, view.Bounds.Height * 0.16));
+        await Until(() => view.HasSharpLens, "The magnifying glass did not get its picture.");
+        await Picture(meeting, folder, "meeting-lens");
+        view.Use(MeetingTool.Pen);
+        view.Draw([.. Enumerable.Range(0, 60).Select(i => new Point(view.Bounds.Width * (0.5 + 0.08 * Math.Cos(i / 9.0)), view.Bounds.Height * (0.4 + 0.06 * Math.Sin(i / 9.0))))]);
+        await Picture(meeting, folder, "meeting-pen");
+        view.Step(1);
+        Expect(view.Page == 1 && !view.HasStrokesHere, "The meeting did not go to the next page.");
+        view.Step(-1);
+        Expect(view.Strokes is [{ Page: 0, Strokes: [{ Points.Count: > 20 }] }], "The drawing got lost.");
+        meeting.Close();
+        var turned = new MeetingWindow(document, 0, 1);
+        turned.Show(window);
+        await Until(() => turned.View.IsDrawn && turned.View.Bounds.Width > 0, "The turned page of the meeting was not drawn.");
+        var middle = turned.View.Bounds.Center;
+        turned.View.Draw([middle, middle + new Point(80, 0)]);
+        // Turned clockwise, the right side of the screen is the top of the page.
+        Expect(turned.View.Strokes is [{ Strokes: [{ Points: [var from, .., var to] }] }] && Math.Abs(from.X - to.X) < 0.1 && to.Y < from.Y - 20, "Lines on a turned page are in the wrong place.");
+        turned.Close();
+        await window.KeepInkAsync(tab, view.Strokes);
+        Expect((await document.GetItemsAsync(0)).Annotations.Any(a => a is { Kind: AnnotationKind.Ink, Own: true }), "The drawing is not in the document.");
+        await Picture(window, folder, "meeting-kept");
+        await document.SaveAsync();
+        await window.CloseTabAsync(tab);
+    }
+
+    private static async Task TryInbox(MainWindow window, string folder, string fixtures)
+    {
+        var watched = Path.Combine(folder, "收件匣");
+        if (Directory.Exists(watched)) Directory.Delete(watched, recursive: true);
+        Directory.CreateDirectory(watched);
+        File.Copy(Path.Combine(fixtures, "A.pdf"), Path.Combine(watched, "舊文件.pdf"));
+        var store = Path.Combine(folder, "inbox.txt");
+        File.Delete(store);
+        window.StartInbox(store);
+        var watcher = window.Inbox!;
+        watcher.Watch(watched);
+        await Until(() => watcher.HasLooked, "The inbox did not look into its folder.");
+        Expect(watcher.Inbox is { Unread: 0, Files.Count: 1 }, "Old files count as new.");
+        foreach (var name in new[] { "features", "form", "report" }) File.Copy(Path.Combine(fixtures, name + ".pdf"), Path.Combine(watched, $"新文件-{name}.pdf"));
+        await watcher.LookAsync();
+        Expect(watcher.Inbox.Unread == 3, "The new files are not in the inbox.");
+        watcher.Change(i => i.SetToDo("新文件-form.pdf", true));
+        var list = new InboxWindow(watcher);
+        list.Show(window);
+        Expect(list.Shown == 4, "The inbox does not show its files.");
+        var path = Path.Combine(watched, "新文件-features.pdf");
+        window.Open(path);
+        await WaitFirstPage(window, path, []);
+        await Until(() => watcher.Inbox.Unread == 2, "A file that was opened is still unread.");
+        await Picture(list, folder, "inbox");
+        await Picture(window, folder, "inbox-main");
+        list.Close();
+        await window.CloseTabAsync(window.CurrentTab!);
     }
 
     private static async Task TryRedaction(MainWindow window, string folder, string file)
