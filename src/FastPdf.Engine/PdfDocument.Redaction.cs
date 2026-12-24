@@ -132,6 +132,7 @@ public sealed partial class PdfDocument
                 }
                 File.Delete(draft);
             }
+            source.ThrowIfIncomplete();
             ct.ThrowIfCancellationRequested();
             await PutInPlaceAsync(draft, path, overwrite: true).ConfigureAwait(false);
             return new RedactionResult(areas.Count, [.. marked.Select(g => g.Key).Order()], [.. others]);
@@ -289,6 +290,7 @@ public sealed partial class PdfDocument
             fixed (int* list = pages)
                 if (Native.FPDF_ImportPagesByIndex(target.Doc, _doc, list, new CULong((nuint)pages.Length), 0) == 0 || Native.FPDF_GetPageCount(target.Doc) != pages.Length)
                     throw new InvalidOperationException("有些頁面已經損壞，無法複製到新檔。");
+            ThrowIfIncomplete();
             WriteTo(target.Doc, path, smallerFonts: false);
         }
         finally

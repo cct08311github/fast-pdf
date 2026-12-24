@@ -213,15 +213,33 @@ internal sealed partial class MainWindow
     /// <summary>True when the changes are in a file.</summary>
     public async Task<bool> SaveAsync(DocTab tab)
     {
+        await SavedAsync(tab);
+        return !tab.IsModified || await (tab.Saving = StoreAsync(tab));
+    }
+
+    private async Task<bool> SaveAsAsync(DocTab tab)
+    {
+        await SavedAsync(tab);
+        return await (tab.Saving = StoreAsAsync(tab));
+    }
+
+    /// <summary>Waits until no save of this tab is under way. Whoever started it reports what went wrong.</summary>
+    private static async Task SavedAsync(DocTab tab)
+    {
+        while (tab.IsSaving) await tab.Saving!.ContinueWith(_ => { }, TaskScheduler.Default);
+    }
+
+    private async Task<bool> StoreAsync(DocTab tab)
+    {
         var document = tab.Document!;
         string? problem = null;
         await IdleAsync();
         if (document.IsSigned)
         {
             if (!await Dialogs.ConfirmAsync(this, "這份文件有數位簽章", "修改內容或加上標註會讓簽章失效，所以只能另存成新檔案，原檔不受影響。", "另存新檔", "取消")) return false;
-            return await SaveAsAsync(tab);
+            return await StoreAsAsync(tab);
         }
-        if (Attachments.IsCopy(tab.Path)) return await SaveAsAsync(tab);
+        if (Attachments.IsCopy(tab.Path) || document.IsIncomplete) return await StoreAsAsync(tab);
         try
         {
             Notify("儲存中…");
@@ -238,13 +256,16 @@ internal sealed partial class MainWindow
             Timing.Log($"save failed: {e.GetType().Name} {e.HResult:X8}");
             problem = $"無法寫回原檔，原檔沒有變動，修改也還在這裡。\n{Problems.Explain(e)}";
         }
-        return await Dialogs.ConfirmAsync(this, "沒有儲存", $"{tab.Name}\n\n{problem}", "另存新檔", "返回") && await SaveAsAsync(tab);
+        return await Dialogs.ConfirmAsync(this, "沒有儲存", $"{tab.Name}\n\n{problem}", "另存新檔", "返回") && await StoreAsAsync(tab);
     }
 
-    private async Task<bool> SaveAsAsync(DocTab tab)
+    private async Task<bool> StoreAsAsync(DocTab tab)
     {
         await FinishEditorAsync();
         await IdleAsync();
+        var incomplete = tab.Document!.IsIncomplete;
+        if (incomplete && !await Dialogs.ConfirmAsync(this, "內容可能不完整",
+            $"{tab.Name}\n\n讀取這份檔案時連線中斷過，有些頁面或圖片可能沒讀到，所以不會存回原檔，原檔沒有變動。\n\n如果要保留剛才的修改，可以另存成新檔案，再和原檔核對。沒有要保留的修改時，請關閉頁籤後重新開啟。", "另存新檔", "返回")) return false;
         if (await AskNewFileAsync(this, "另存新檔", Path.GetFileNameWithoutExtension(tab.Path) + "-修改", tab.Path) is not { } path) return false;
         if (_tabs.Any(t => t != tab && PageTools.SamePath(t.Path, path)))
         {
@@ -252,7 +273,7 @@ internal sealed partial class MainWindow
             return false;
         }
         Notify("儲存中…");
-        await tab.Document!.SaveAsAsync(path, overwrite: true);
+        await tab.Document!.SaveAsAsync(path, overwrite: true, evenIncomplete: incomplete);
         tab.Path = path;
         Saved(tab, "已另存新檔");
         SaveState();
@@ -267,10 +288,18 @@ internal sealed partial class MainWindow
         _ = Inbox?.SeenAsync(tab.Path);
     }
 
+    /// <summary>The folder of a file, to start a file dialog in. Null when its server does not answer soon.</summary>
+    public static async Task<IStorageFolder?> FolderOfAsync(Window owner, string path)
+    {
+        var folder = Path.GetDirectoryName(path)!;
+        var there = Task.Run(() => Directory.Exists(folder));
+        return await Task.WhenAny(there, Task.Delay(2000)) == there && await there ? await owner.StorageProvider.TryGetFolderFromPathAsync(folder) : null;
+    }
+
     /// <summary>Asks for a file name. Windows asks before an existing file is replaced.</summary>
     public static async Task<string?> AskNewFileAsync(Window owner, string title, string name, string? near, FilePickerFileType? kind = null)
     {
-        var folder = near is null || Attachments.IsCopy(near) ? null : await owner.StorageProvider.TryGetFolderFromPathAsync(Path.GetDirectoryName(near)!);
+        var folder = near is null || Attachments.IsCopy(near) ? null : await FolderOfAsync(owner, near);
         var file = await owner.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             Title = title, SuggestedFileName = name, SuggestedStartLocation = folder, DefaultExtension = (kind ?? PdfFiles).Patterns![0][2..],

@@ -121,6 +121,7 @@ public sealed class FolderSearch
                 var found = await document.SearchPageAsync(page, query, ct).ConfigureAwait(false);
                 texts[page] = found.Text;
                 hits.AddRange(found.Hits);
+                document.ThrowIfIncomplete();
                 if (hits.Count > MaxHitsPerFile && file.Known is not null) break;
             }
         }

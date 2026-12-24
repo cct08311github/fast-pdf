@@ -34,6 +34,9 @@ public sealed partial class PdfDocument
     private int _editsDone;
     private int _editsSaved;
 
+    /// <summary>How many edits the file holds that is being written now, or -1.</summary>
+    private int _editsWritten = -1;
+
     /// <summary>True when there are changes that have not been saved.</summary>
     public bool IsModified => _editsDone != _editsSaved;
     public bool CanUndo => _editsDone > 0;
@@ -355,6 +358,7 @@ public sealed partial class PdfDocument
     {
         // The saved state can no longer be reached once the edits that led to it are dropped.
         if (_editsSaved > _editsDone) _editsSaved = -1;
+        if (_editsWritten > _editsDone) _editsWritten = -1;
         _edits.RemoveRange(_editsDone, _edits.Count - _editsDone);
         _edits.Add(edit);
         _editsDone++;

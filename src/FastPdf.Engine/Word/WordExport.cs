@@ -47,6 +47,7 @@ public static class WordExport
             }
         }
         finally { if (flat is not null) await flat.CloseAsync(); }
+        document.ThrowIfIncomplete();
         if (damaged.Count == pages.Count) throw new InvalidOperationException("這些頁面已經損壞，讀不出內容。");
         await Task.Run(() => Write(layouts, pictures, target), ct);
         return new WordExportResult(pages.Count, scanned, damaged, count);

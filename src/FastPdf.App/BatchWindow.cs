@@ -194,7 +194,7 @@ internal sealed class BatchWindow : ToolWindow
             Tell(problem);
             return;
         }
-        var start = await StorageProvider.TryGetFolderFromPathAsync(Path.GetDirectoryName(_rows[0].Path)!);
+        var start = await MainWindow.FolderOfAsync(this, _rows[0].Path);
         var picked = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "新檔案要放在哪裡", SuggestedStartLocation = start });
         if (picked.Count == 0 || picked[0].TryGetLocalPath() is not { } folder) return;
         await RunAsync(work, folder, ct);

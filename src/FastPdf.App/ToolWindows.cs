@@ -249,7 +249,7 @@ internal sealed class SplitWindow : ToolWindow
             Tell($"範圍看不懂，或超出 1 到 {_document.PageCount} 頁。");
             return;
         }
-        var start = Attachments.IsCopy(_document.FilePath) ? null : await StorageProvider.TryGetFolderFromPathAsync(Path.GetDirectoryName(_document.FilePath)!);
+        var start = Attachments.IsCopy(_document.FilePath) ? null : await MainWindow.FolderOfAsync(this, _document.FilePath);
         var picked = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = $"{parts.Count} 個新檔案要放在哪裡", SuggestedStartLocation = start });
         if (picked.Count == 0 || picked[0].TryGetLocalPath() is not { } folder) return;
         Tell($"拆分中 0 / {parts.Count}");

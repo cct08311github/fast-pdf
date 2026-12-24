@@ -85,6 +85,34 @@ internal sealed partial class MainWindow
 
     public void Open(string path) => OpenFiles([path]);
 
+    /// <summary>Opens a file the way it is now. A tab that still shows an older one is opened again.</summary>
+    public async Task OpenNewestAsync(string path)
+    {
+        var old = Find(path);
+        Open(path);
+        if (old?.Document is not { } document || !await document.HasChangedOnDiskAsync() || !_tabs.Contains(old)) return;
+        if (old.IsModified || old.IsSaving)
+        {
+            await Dialogs.ShowAsync(this, "檔案已經更新", $"{old.Name}\n\n這份檔案在你開啟之後被更新過。頁籤裡還有沒儲存的修改，所以仍顯示舊的內容。\n\n要看新的內容，請先把修改另存成新檔案，再重新開啟這份檔案。");
+            return;
+        }
+        var index = _tabs.IndexOf(old);
+        await CloseTabAsync(old);
+        if (_tabs.Contains(old)) return;
+        Open(path);
+        if (Find(path) is { } tab) MoveTab(tab, index);
+        Notify("檔案已經更新，重新開啟了");
+    }
+
+    private void MoveTab(DocTab tab, int index)
+    {
+        _tabs.Remove(tab);
+        _strip.Children.Remove(tab.Header);
+        _tabs.Insert(index, tab);
+        _strip.Children.Insert(index, tab.Header);
+        SaveState();
+    }
+
     public void OpenFromOtherInstance(string[] paths) => Dispatcher.UIThread.Post(() =>
     {
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
@@ -337,6 +365,7 @@ internal sealed partial class MainWindow
     {
         await FinishEditorAsync();
         await IdleAsync();
+        await SavedAsync(tab);
         if (!_tabs.Contains(tab)) return;
         if (tab.IsModified && !await MayCloseAsync([tab])) return;
         var index = _tabs.IndexOf(tab);
@@ -373,7 +402,7 @@ internal sealed partial class MainWindow
         SaveSettings();
         SaveState();
         if (_closeConfirmed || _options.SelfTestFolder is not null) return;
-        if (!_tabs.Any(t => t.IsModified) && _printing is null && _editing is null && _changing.CurrentCount > 0) return;
+        if (!_tabs.Any(t => t.IsModified || t.IsSaving) && _printing is null && _editing is null && _changing.CurrentCount > 0) return;
         e.Cancel = true;
         _ = RunSafely(async () =>
         {
@@ -384,6 +413,8 @@ internal sealed partial class MainWindow
             }
             await FinishEditorAsync();
             await IdleAsync();
+            if (_tabs.Any(t => t.IsSaving)) Notify("儲存中，完成後就會關閉…");
+            foreach (var tab in _tabs.ToArray()) await SavedAsync(tab);
             var unsaved = _tabs.Where(t => t.IsModified).ToArray();
             if (unsaved.Length > 0 && !await MayCloseAsync(unsaved)) return;
             _closeConfirmed = true;
