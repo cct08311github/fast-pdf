@@ -108,6 +108,7 @@ internal sealed partial class MainWindow
     {
         _tabs.Remove(tab);
         _strip.Children.Remove(tab.Header);
+        index = Math.Min(index, _tabs.Count);
         _tabs.Insert(index, tab);
         _strip.Children.Insert(index, tab.Header);
         SaveState();
@@ -381,11 +382,22 @@ internal sealed partial class MainWindow
         if (tab.Document is { } document) await document.CloseAsync();
     }
 
+    private bool _isClosing;
+
     /// <summary>
     /// True when the tabs may close. The user can go on working while a file is written, so after that everything is
     /// looked at again.
     /// </summary>
     private async Task<bool> MayCloseAsync(Func<IEnumerable<DocTab>> closing)
+    {
+        // Closing twice while a file is written would ask the same question twice.
+        if (_isClosing) return false;
+        _isClosing = true;
+        try { return await FinishAllAsync(closing); }
+        finally { _isClosing = false; }
+    }
+
+    private async Task<bool> FinishAllAsync(Func<IEnumerable<DocTab>> closing)
     {
         while (true)
         {

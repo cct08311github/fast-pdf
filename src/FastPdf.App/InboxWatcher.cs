@@ -59,7 +59,7 @@ internal sealed class InboxWatcher
         var reading = _seeing[path] = Task.Run(() =>
         {
             try { return new FileInfo(path) is { Exists: true } info ? new FoundFile(name, info.LastWriteTimeUtc, info.Length) : default; }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return default; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException or ArgumentException or NotSupportedException) { return default; }
         });
         var file = await reading;
         // A later call knows better.

@@ -124,8 +124,7 @@ public sealed class ChunkedFileSource : IDisposable, IByteSource
             }
             else if (_loaded == _chunks.Length)
             {
-                _file?.Dispose();
-                _file = null;
+                CloseFiles();
             }
         }
         return buffer;
@@ -210,11 +209,16 @@ public sealed class ChunkedFileSource : IDisposable, IByteSource
         _stop.Cancel();
         lock (_gate)
         {
-            _file?.Dispose();
-            _file = null;
-            foreach (var file in _broken) file.Dispose();
-            _broken.Clear();
+            CloseFiles();
         }
+    }
+
+    private void CloseFiles()
+    {
+        _file?.Dispose();
+        _file = null;
+        foreach (var file in _broken) file.Dispose();
+        _broken.Clear();
     }
 
     /// <summary>Closes the file and waits for a background read to let go of it, so that it can be changed right away.</summary>

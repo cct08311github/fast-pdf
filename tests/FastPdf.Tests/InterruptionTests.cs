@@ -59,6 +59,16 @@ public sealed class InterruptionTests : IDisposable
         Assert.True(doc.IsModified);
         Assert.Empty(Directory.GetFiles(_dir, "*.tmp"));
 
+        // The changes can be kept while the server is still gone.
+        await doc.SaveAsAsync(Path.Combine(_dir, "rescued.pdf"), overwrite: false, evenIncomplete: true);
+        Assert.False(doc.IsModified);
+        await doc.CloseAsync();
+        server.IsGone = false;
+        doc = await PdfDocument.OpenAsync(server);
+        await Note(doc);
+        server.IsGone = true;
+        await Assert.ThrowsAsync<IncompleteException>(() => doc.SaveAsAsync(output, overwrite: true));
+
         // PDFium may have kept a part as missing, so this stays when the server is back.
         server.IsGone = false;
         await Assert.ThrowsAsync<IncompleteException>(() => doc.SaveAsAsync(output, overwrite: true));
@@ -233,6 +243,8 @@ public sealed class InterruptionTests : IDisposable
         File.WriteAllText(backup, "original");
         await PdfDocument.RestoreAsync(backup, path);
         Assert.Equal("original", File.ReadAllText(path));
+        var error = await Assert.ThrowsAsync<IOException>(() => PdfDocument.RestoreAsync(backup, Path.Combine(_dir, "b.pdf")));
+        Assert.Contains(".x.bak", error.Message);
         // A file that is there is never replaced.
         File.WriteAllText(backup, "older");
         await PdfDocument.RestoreAsync(backup, path);

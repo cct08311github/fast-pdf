@@ -30,13 +30,14 @@ public sealed partial class PdfDocument
     private FileStamp? _stamp;
     private volatile int _failedReads;
     private volatile int _knownFailedReads;
+    private volatile bool _takesIncomplete;
 
     /// <summary>Something could not be read, so the document may lack parts of its file until it is opened again.</summary>
     public bool IsIncomplete => _failedReads > _knownFailedReads;
 
     internal void ThrowIfIncomplete()
     {
-        if (IsIncomplete) throw new IncompleteException(_source.LastError);
+        if (IsIncomplete && !_takesIncomplete) throw new IncompleteException(_source.LastError);
     }
 
     /// <summary>Whether the file is now another one than the one that was opened or saved. False when nobody can tell.</summary>
@@ -84,14 +85,14 @@ public sealed partial class PdfDocument
             path = Path.GetFullPath(path);
             if (IsSigned && string.Equals(path, Path.GetFullPath(FilePath), StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("有數位簽章的 PDF 只能另存成其他檔案。");
-            var known = _knownFailedReads;
-            if (evenIncomplete) _knownFailedReads = _failedReads;
-            try { await WriteAsync(path, overwrite, null).ConfigureAwait(false); }
-            catch
+            // The server can still be gone, so more parts can turn out to be missing while the file is written.
+            _takesIncomplete = evenIncomplete;
+            try
             {
-                _knownFailedReads = known;
-                throw;
+                await WriteAsync(path, overwrite, null).ConfigureAwait(false);
+                if (evenIncomplete) _knownFailedReads = _failedReads;
             }
+            finally { _takesIncomplete = false; }
             FilePath = path;
         }
         finally
@@ -109,8 +110,9 @@ public sealed partial class PdfDocument
             var pages = await WriteCheckedAsync(temp, edits => _editsWritten = edits).ConfigureAwait(false);
             await Task.Run(async () =>
             {
+                var written = FileStamp.Of(temp);
                 await PutInPlaceAsync(temp, path, overwrite, expected).ConfigureAwait(false);
-                _stamp = FileStamp.Of(path);
+                _stamp = await StampOfNewAsync(path).ConfigureAwait(false) ?? written;
             }).ConfigureAwait(false);
             await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () =>
             {
@@ -130,6 +132,17 @@ public sealed partial class PdfDocument
         {
             TryDelete(temp);
         }
+    }
+
+    /// <summary>The file is saved by now, so a virus scanner that holds it for a moment must not turn that into a failure.</summary>
+    private static async Task<FileStamp?> StampOfNewAsync(string path)
+    {
+        for (var attempt = 1; attempt <= 5; attempt++)
+        {
+            try { return FileStamp.Of(path); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { await Task.Delay(100 * attempt).ConfigureAwait(false); }
+        }
+        return null;
     }
 
     /// <summary>Writes a complete file and opens it again to check it. Returns the pages it checked.</summary>
@@ -276,14 +289,21 @@ public sealed partial class PdfDocument
     /// <summary>Gives the original its name back. When that does not work, the user has to know where it is.</summary>
     internal static async Task RestoreAsync(string backup, string path)
     {
-        for (var attempt = 1; !File.Exists(path) && File.Exists(backup); attempt++)
+        for (var attempt = 1; !File.Exists(path); attempt++)
         {
-            try { File.Move(backup, path); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            Exception? problem = null;
+            // When the server is gone, neither of the two seems to be there.
+            if (File.Exists(backup))
             {
-                if (attempt == 5) throw new IOException($"存檔中途失敗，原檔內容完整，但暫時叫做「{Path.GetFileName(backup)}」，在同一個資料夾裡。請把它改回「{Path.GetFileName(path)}」。", e);
-                await Task.Delay(200 * attempt).ConfigureAwait(false);
+                try
+                {
+                    File.Move(backup, path);
+                    return;
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { problem = e; }
             }
+            if (attempt == 5) throw new IOException($"存檔中途失敗。原檔可能暫時叫做「{Path.GetFileName(backup)}」，在同一個資料夾裡，內容是完整的。如果找不到「{Path.GetFileName(path)}」，請把它改回這個名稱。", problem);
+            await Task.Delay(200 * attempt).ConfigureAwait(false);
         }
     }
 
