@@ -14,13 +14,13 @@ public sealed class OddFileTests : IDisposable
     private static byte[] Value(string text) => Encoding.Latin1.GetBytes(text);
     private static byte[] Stream(string dictionary, string data) => MadeFile.Stream(dictionary, Encoding.Latin1.GetBytes(data));
 
-    private Task<PdfDocument> Open(string annotations, SortedDictionary<int, byte[]> more, string content = "", string font = "", string catalog = "")
+    private Task<PdfDocument> Open(string annotations, SortedDictionary<int, byte[]> more, string content = "", string font = "", string catalog = "", string name = "Helvetica")
     {
         more[1] = Value($"<< /Type /Catalog /Pages 2 0 R {catalog} >>");
         more[2] = Value("<< /Type /Pages /Count 1 /Kids [3 0 R] >>");
         more[3] = Value($"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R /Annots [{annotations}] >>");
         more[4] = Stream("", content);
-        more[5] = Value($"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding {font} >>");
+        more[5] = Value($"<< /Type /Font /Subtype /Type1 /BaseFont /{name} /Encoding /WinAnsiEncoding {font} >>");
         var path = Path.Combine(_dir, $"{Guid.NewGuid():N}.pdf");
         File.WriteAllBytes(path, MadeFile.Pdf(more));
         return PdfDocument.OpenAsync(path);
@@ -112,5 +112,38 @@ public sealed class OddFileTests : IDisposable
         Assert.False(again.CanPrint);
         Assert.Contains("龘", (await again.SearchPageAsync(0, "龘")).Text);
         await again.CloseAsync();
+    }
+
+    private static async Task<Engine.Word.WordExportResult> ToWord(PdfDocument doc)
+    {
+        using var target = new MemoryStream();
+        var result = await Engine.Word.WordExport.SaveAsync(doc, [0], target);
+        await doc.CloseAsync();
+        return result;
+    }
+
+    [Fact]
+    public async Task A_page_of_only_chinese_in_a_typewriter_font_becomes_a_document()
+    {
+        var map = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /A def /CMapType 2 def\n1 begincodespacerange <00> <FF> endcodespacerange\n1 beginbfchar <41> <4E00> endbfchar\nendcmap end end";
+        var lines = string.Concat(Enumerable.Range(0, 6).Select(i => $"BT /F 12 Tf 20 {180 - i * 20} Td ({new string('A', 20)}) Tj ET "));
+        var doc = await Open("", new() { [6] = Stream("", map) }, lines, "/ToUnicode 6 0 R", "", "Courier");
+        Assert.Equal(1, (await ToWord(doc)).Pages);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(3)]
+    [InlineData(6)]
+    [InlineData(7)]
+    public async Task Columns_that_do_not_stand_beside_each_other_become_a_document(int lower)
+    {
+        var lines = new StringBuilder();
+        for (var i = 0; i < 7; i++)
+        {
+            lines.Append($"BT /F 6 Tf 10 {190 - i * 9} Td (left column with words that fill all of it {i}) Tj ET ");
+            lines.Append($"BT /F 6 Tf 160 {190 - (i + lower) * 9} Td (right column with words that fill it all {i}) Tj ET ");
+        }
+        Assert.Equal(1, (await ToWord(await Open("", [], lines.ToString()))).Pages);
     }
 }

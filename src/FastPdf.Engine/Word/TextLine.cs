@@ -39,6 +39,9 @@ internal sealed class TextLine(List<Segment> parts)
 
 internal static class Letters
 {
+    /// <summary>Between two letters of a list from an old printer.</summary>
+    private const int MostSpaces = 500;
+
     public static bool IsAsian(char c) => c is >= '\u2E80' and <= '\u9FFF' or >= '\uF900' and <= '\uFAFF' or >= '\uFE30' and <= '\uFE4F' or >= '\uFF00' and <= '\uFFEF' or >= '\uD840' and <= '\uDFFF' or '「' or '」';
     public static bool IsAsian(string text) => text.Length > 0 && IsAsian(text[0]);
 
@@ -86,7 +89,7 @@ internal static class Letters
                     if (gap > 0 && walls.Count > 0 && walls.Any(x => x > glyph.X - gap - 0.5 && x < glyph.X + 0.5)) Finish();
                     else if (pitch > 0)
                     {
-                        for (var n = (int)Math.Round((glyph.X - last.X) / pitch) - 1; n > 0; n--) part.Add(new Glyph(" ", glyph.X - n * pitch, glyph.X - (n - 1) * pitch, glyph.Baseline, last.Look));
+                        for (var n = (int)Math.Min(MostSpaces, Math.Round((glyph.X - last.X) / pitch) - 1); n > 0; n--) part.Add(new Glyph(" ", glyph.X - n * pitch, glyph.X - (n - 1) * pitch, glyph.Baseline, last.Look));
                     }
                     else if (gap > size * 1.15) Finish();
                     else if (gap > size * 0.18 && last.Text != " " && glyph.Text != " " && !(IsAsian(last.Text) && IsAsian(glyph.Text)) && gap > size * (IsAsian(last.Text) || IsAsian(glyph.Text) ? 0.35 : 0.18))

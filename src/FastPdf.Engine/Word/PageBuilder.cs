@@ -279,7 +279,9 @@ internal static class PageBuilder
         var rows = text.OrderBy(s => s.Baseline).ToList();
         (double X, double Top, double Bottom)? best = null;
         var most = 0;
-        for (var x = left + (right - left) * 0.2; x < right - (right - left) * 0.2; x += 2)
+        // Wider steps when something lies far beside the page, or this would never end.
+        var step = Math.Max(2, (right - left) / 5000);
+        for (var x = left + (right - left) * 0.2; x < right - (right - left) * 0.2; x += step)
         {
             var start = 0;
             for (var i = 0; i <= rows.Count; i++)
@@ -300,6 +302,8 @@ internal static class PageBuilder
                 // Unless they are many: then the other side has a picture there.
                 var early = run.Where(s => s.Baseline <= top).ToList();
                 if (early.Count >= least - 1 && early.Average(s => s.Width) > Math.Min(Width(one), Width(two)) * 0.6) top = double.MinValue;
+                // One column can end above the start of the other.
+                if (one[^1].Baseline <= top || two[^1].Baseline <= top) return;
                 most = to - from;
                 best = (x, run.Where(s => s.Baseline > top).Min(s => s.Baseline) - 0.1, run[^1].Baseline + 0.1);
             }

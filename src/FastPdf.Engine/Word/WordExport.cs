@@ -108,8 +108,9 @@ public static class WordExport
     {
         var letters = glyphs.Where(g => g.Text != " ").ToList();
         if (letters.Count < 50 || letters.Count(g => FontNames.Find(g.Look, false) == "Courier New") < letters.Count * 0.9) return 0;
-        var widths = letters.Where(g => !Letters.IsAsian(g.Text)).GroupBy(g => Math.Round(g.Right - g.X, 1)).OrderByDescending(g => g.Count()).First();
-        return widths.Count() > letters.Count * 0.7 ? widths.Average(g => g.Right - g.X) : 0;
+        var widths = letters.Where(g => !Letters.IsAsian(g.Text)).GroupBy(g => Math.Round(g.Right - g.X, 1)).OrderByDescending(g => g.Count()).FirstOrDefault();
+        const double least = 1;
+        return widths is not null && widths.Count() > letters.Count * 0.7 && widths.Average(g => g.Right - g.X) is >= least and var width ? width : 0;
     }
 
     /// <summary>Short paragraphs in larger letters are headings. The largest size is the first level.</summary>

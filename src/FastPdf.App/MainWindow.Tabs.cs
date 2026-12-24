@@ -253,7 +253,7 @@ internal sealed partial class MainWindow
 
     public static string Explain(PdfOpenException e) => e.Error switch
     {
-        OpenError.File => Problems.Explain(e.InnerException ?? e),
+        OpenError.File => e.InnerException is { } inner ? Problems.Explain(inner) : "檔案讀不到。",
         OpenError.Format => "檔案不是 PDF，或內容已損壞。",
         OpenError.Password => "需要密碼才能開啟。",
         OpenError.Security => "這份 PDF 使用不支援的加密方式。",

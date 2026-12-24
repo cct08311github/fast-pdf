@@ -5,6 +5,9 @@ internal static class TableFinder
 {
     private const double Near = 2.5;
 
+    /// <summary>Word cannot have more.</summary>
+    private const int MostColumns = 63;
+
     /// <summary>Places along one direction, in order. Values closer than <see cref="Near"/> are one place.</summary>
     private static List<double> Places(IEnumerable<double> values)
     {
@@ -30,7 +33,7 @@ internal static class TableFinder
         const int most = 400;
         // A single box around a few lines, such as a notice.
         const double highestBox = 300;
-        if (rows < 1 || columns < 1 || rows * columns < 2 && ys[^1] - ys[0] > highestBox || rows > most || columns > 63) return null;
+        if (rows < 1 || columns < 1 || rows * columns < 2 && ys[^1] - ys[0] > highestBox || rows > most || columns > MostColumns) return null;
 
         // Whether there is a line on the left of a cell, or above it.
         var beside = new bool[rows, columns + 1];
@@ -138,7 +141,10 @@ internal static class TableFinder
             if (lines.Count < 2 || lines.Any(l => l.Parts.Count < 3)) continue;
             var filled = xs.Zip(xs.Skip(1)).Count(x => inside.Any(s => s.Middle > x.First && s.Middle <= x.Second));
             if (lines.Average(l => l.Parts.Count) < filled * 0.8 || inside.Count(s => s.Text.Count(char.IsDigit) * 2 >= s.Text.Length) < inside.Count * 0.5) continue;
-            ys.InsertRange(r + 1, lines.Zip(lines.Skip(1), (a, b) => (a.Bottom + b.Top) / 2));
+            // Letters of very different sizes can overlap. Word does not open a file with a row of less than no height.
+            var between = lines.Zip(lines.Skip(1), (a, b) => (a.Bottom + b.Top) / 2).ToArray();
+            double[] all = [ys[r], .. between, ys[r + 1]];
+            if (all.Zip(all.Skip(1)).All(p => p.Second > p.First)) ys.InsertRange(r + 1, between);
         }
     }
 
@@ -180,7 +186,7 @@ internal static class TableFinder
             // A heading or total line between the rows can be part of the table, but the lines after the last full row are not.
             var rows = lines.GetRange(start, end - start);
             gutters = rows.Aggregate(Gaps(rows[0]), Narrow);
-            if (gutters.Count == 0 || !Tabular(rows)) continue;
+            if (gutters.Count is 0 or >= MostColumns || !Tabular(rows)) continue;
             tables.Add(Make(rows, gutters, rules, fills));
             var taken = rows.SelectMany(r => r.Parts).ToHashSet();
             segments.RemoveAll(taken.Contains);
@@ -235,6 +241,7 @@ internal static class TableFinder
         ys[0] = rows[0].Top - 2;
         for (var i = 1; i < rows.Count; i++) ys[i] = (rows[i - 1].Bottom + rows[i].Top) / 2;
         ys[^1] = rows[^1].Bottom + 2;
+        for (var i = 1; i < ys.Length; i++) ys[i] = Math.Max(ys[i], ys[i - 1] + 1);
         var result = new List<(double, List<Cell>)>();
         for (var r = 0; r < rows.Count; r++)
         {

@@ -64,7 +64,8 @@ internal static partial class Repeating
         for (var i = 0; i < least; i++)
         {
             var start = numbers[0].Values[i] - numbers[0].Page;
-            if (start < -numbers[0].Page || numbers.Any(n => n.Values[i] - n.Page != start)) continue;
+            // Word cannot start below zero, so such numbers stay as they are.
+            if (start is < 0 or > 1_000_000 || numbers.Any(n => n.Values[i] - n.Page != start)) continue;
             foreach (var (_, text) in places)
             {
                 var seen = 0;

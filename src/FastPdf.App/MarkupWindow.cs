@@ -64,7 +64,7 @@ internal sealed class MarkupWindow : ToolWindow
                 else MarkupList.WriteExcel(stream, marks);
             }, ct);
             ct.ThrowIfCancellationRequested();
-            File.Move(draft, path, overwrite: true);
+            await PageTools.PutInPlaceAsync(draft, path);
         }
         catch
         {
