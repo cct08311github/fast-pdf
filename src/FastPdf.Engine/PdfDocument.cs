@@ -103,18 +103,18 @@ public sealed partial class PdfDocument
             throw new PdfOpenException(OpenError.TooLarge);
         }
 
-        // Fetch the start and the end of the file here, so that a slow server does not hold up the PDFium thread.
-        await Task.Run(() =>
-        {
-            Span<byte> one = stackalloc byte[1];
-            if (source.Length == 0) return;
-            source.Read(0, one);
-            source.Read(source.Length - 1, one);
-        }).ConfigureAwait(false);
-
-        var document = new PdfDocument(source, path, password);
         try
         {
+            // Fetch the start and the end of the file here, so that a slow server does not hold up the PDFium thread.
+            await Task.Run(() =>
+            {
+                Span<byte> one = stackalloc byte[1];
+                if (source.Length == 0) return;
+                source.Read(0, one);
+                source.Read(source.Length - 1, one);
+            }).ConfigureAwait(false);
+
+            var document = new PdfDocument(source, path, password);
             await PdfWorker.Shared.RunAsync(PdfPriority.Visible, document.Load).ConfigureAwait(false);
             return document;
         }

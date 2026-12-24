@@ -98,7 +98,12 @@ public sealed class FolderSearch
             if (known is not null && !known.Pages.Any(p => p.Contains(folded, StringComparison.Ordinal))) return new Opened(path, null, known, stamp, null);
             var source = new ChunkedFileSource(path);
             // Waiting here keeps a slow server from holding up the pages that the user is reading.
-            await source.Prefetch.ConfigureAwait(false);
+            try { await source.Prefetch.ConfigureAwait(false); }
+            catch
+            {
+                await source.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
             return new Opened(path, await PdfDocument.OpenAsync(source, path, null).ConfigureAwait(false), known, stamp, null);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or PdfOpenException)

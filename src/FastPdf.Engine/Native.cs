@@ -183,7 +183,7 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial int FPDFFont_GetGlyphWidth(nint font, uint character, float size, out float width);
     [LibraryImport(Lib)] public static partial int FPDFFont_GetWeight(nint font);
     [LibraryImport(Lib)] public static partial int FPDFFont_GetFlags(nint font);
-    [LibraryImport(Lib)] public static partial CULong FPDFFont_GetBaseFontName(nint font, byte* buffer, CULong bytes);
+    [LibraryImport(Lib)] public static partial nuint FPDFFont_GetBaseFontName(nint font, byte* buffer, nuint bytes);
     [LibraryImport(Lib)] public static partial nint FPDFPageObj_CreateTextObj(nint doc, nint font, float size);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf16)] public static partial int FPDFText_SetText(nint obj, string text);
     [LibraryImport(Lib)] public static partial nint FPDFTextObj_GetFont(nint obj);

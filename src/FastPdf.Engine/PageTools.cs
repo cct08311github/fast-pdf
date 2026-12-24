@@ -80,7 +80,7 @@ public sealed class PageTools(Qpdf qpdf)
     }
 
     public static bool SamePath(string a, string b) =>
-        string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
+        string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(a)), Path.TrimEndingDirectorySeparator(Path.GetFullPath(b)), StringComparison.OrdinalIgnoreCase);
 
     private async Task RunAsync(IEnumerable<string> arguments, string? password, string output, bool overwrite, int pages, bool encrypted, CancellationToken ct)
     {

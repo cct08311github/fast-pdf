@@ -171,7 +171,7 @@ public sealed partial class PdfDocument
     {
         const int limit = 256;
         var buffer = stackalloc byte[limit];
-        var length = Native.FPDFFont_GetBaseFontName(font, buffer, new CULong(limit)).Value;
+        var length = Native.FPDFFont_GetBaseFontName(font, buffer, limit);
         var name = length is > 1 and <= limit ? Encoding.UTF8.GetString(buffer, (int)length - 1) : "";
         return name.Length > 7 && name[6] == '+' ? name[7..] : name;
     }

@@ -35,14 +35,22 @@ public sealed class Qpdf(string path)
         try
         {
             // The password goes through the input stream, because other programs can see the command line.
-            if (password is not null) await process.StandardInput.WriteLineAsync(password.AsMemory(), ct).ConfigureAwait(false);
-            process.StandardInput.Close();
+            try
+            {
+                if (password is not null) await process.StandardInput.WriteLineAsync(password.AsMemory(), ct).ConfigureAwait(false);
+                process.StandardInput.Close();
+            }
+            catch (IOException)
+            {
+                // qpdf ended without reading the password. What it wrote says why.
+            }
             await process.WaitForExitAsync(ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
             process.Kill();
             await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+            await Task.WhenAll(output, errors).ConfigureAwait(false);
             throw;
         }
         var text = await output.ConfigureAwait(false);

@@ -112,8 +112,9 @@ public sealed class Inbox
             else if (known.Changed != file.Changed || known.Size != file.Size)
             {
                 // A file that is still being copied grows while it stays unread. That is one arrival.
-                _files[file.Name] = known with { Changed = file.Changed, Size = file.Size, IsThere = true, IsRead = false, Arrived = known.IsRead ? now : known.Arrived };
-                if (known.IsRead) fresh.Add(file.Name);
+                var isNews = known.IsRead || !known.IsThere;
+                _files[file.Name] = known with { Changed = file.Changed, Size = file.Size, IsThere = true, IsRead = false, Arrived = isNews ? now : known.Arrived };
+                if (isNews) fresh.Add(file.Name);
             }
             else if (!known.IsThere) _files[file.Name] = known with { IsThere = true };
             else continue;
