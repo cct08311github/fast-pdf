@@ -9,7 +9,7 @@ using FastPdf.Engine;
 namespace FastPdf.App;
 
 /// <summary>What a click or a drag on the page does while the user edits.</summary>
-internal enum EditTool { None, Content, Text, Cover }
+internal enum EditTool { None, Content, Text, Cover, Redact }
 
 /// <summary>Text that is still being typed, as it will look on the page. Hides is what it replaces.</summary>
 internal sealed record Draft(PlacedText Item, IReadOnlyList<PlacedRun> Runs, PageRect? Hides);
@@ -21,6 +21,8 @@ internal sealed partial class PdfView
 
     private static readonly IPen FaintPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(0x70, 0x2B, 0x6C, 0xB0)), 1);
     private static readonly IBrush FaintFill = new ImmutableSolidColorBrush(Color.FromArgb(0x22, 0x2B, 0x6C, 0xB0));
+    private static readonly IBrush MarkFill = new ImmutableSolidColorBrush(Color.FromArgb(0x78, 0x30, 0x10, 0x10));
+    private static readonly IPen MarkPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0xC6, 0x28, 0x28)), 1.5);
     private static readonly Cursor Typing = new(StandardCursorType.Ibeam), Moving = new(StandardCursorType.SizeAll),
         Falling = new(StandardCursorType.TopLeftCorner), Rising = new(StandardCursorType.TopRightCorner);
 
@@ -46,6 +48,9 @@ internal sealed partial class PdfView
     public event Action<int, PageRect, PageRect>? ItemDragged;
 
     public event Action<FormField>? FieldClicked;
+
+    /// <summary>What will be taken out. Drawn while the user marks.</summary>
+    public IReadOnlyList<RedactionArea> Marks { get; set; } = [];
 
     public EditTool EditTool
     {
@@ -184,7 +189,7 @@ internal sealed partial class PdfView
             var to = ToPage(at, from.Page);
             var size = _document.PageSizes[from.Page];
             if (_grip is { } grip) _frame = (grip.Page, Dragged(grip, to.X - from.Point.X, to.Y - from.Point.Y, size));
-            else if (_editTool is EditTool.Text or EditTool.Cover)
+            else if (_editTool is EditTool.Text or EditTool.Cover or EditTool.Redact)
             {
                 var (x, y) = (Math.Clamp(to.X, 0, size.Width), Math.Clamp(to.Y, 0, size.Height));
                 _band = (from.Page, new PageRect(Math.Min(x, from.Point.X), Math.Min(y, from.Point.Y), Math.Abs(x - from.Point.X), Math.Abs(y - from.Point.Y)));
@@ -193,7 +198,8 @@ internal sealed partial class PdfView
             return;
         }
         var (page, point) = ToPage(at);
-        (int, PageRect)? hover = _editTool != EditTool.Text && AreaAt(page, point) is { } area ? (page, area) : null;
+        var under = _editTool == EditTool.Redact ? _contents.GetValueOrDefault(page) is { } content ? LineAt(content, point)?.Bounds : null : AreaAt(page, point);
+        (int, PageRect)? hover = _editTool != EditTool.Text && under is { } area ? (page, area) : null;
         if (hover != _hover)
         {
             _hover = hover;
@@ -202,7 +208,7 @@ internal sealed partial class PdfView
         Cursor = _editTool switch
         {
             EditTool.Text => Typing,
-            EditTool.Cover => Cross,
+            EditTool.Cover or EditTool.Redact => Cross,
             _ => GripAt(at) switch
             {
                 { X: 0 } => Moving,
@@ -247,10 +253,13 @@ internal sealed partial class PdfView
         {
             for (var page = first; page <= last; page++)
             {
-                if (_editTool == EditTool.Text || !_contents.TryGetValue(page, out var content)) continue;
+                if (_editTool is EditTool.Text or EditTool.Redact || !_contents.TryGetValue(page, out var content)) continue;
                 foreach (var area in content.Lines.Select(l => l.Bounds).Concat(content.Images.Select(i => i.Bounds)).Concat(content.Placed.Select(p => p.Bounds)))
                     context.DrawRectangle(null, FaintPen, ToScreen(page, area).Inflate(1.5), 2, 2);
             }
+            if (_editTool == EditTool.Redact)
+                foreach (var mark in Marks)
+                    if (mark.Page >= first && mark.Page <= last) context.DrawRectangle(MarkFill, MarkPen, ToScreen(mark.Page, mark.Bounds));
             if (_hover is { } hover && hover.Page >= first && hover.Page <= last && _grip is null && _band is null)
                 context.DrawRectangle(FaintFill, ChosenPen, ToScreen(hover.Page, hover.Area).Inflate(1.5), 2, 2);
             if (_band is { } band) context.DrawRectangle(FaintFill, ChosenPen, ToScreen(band.Page, band.Area));

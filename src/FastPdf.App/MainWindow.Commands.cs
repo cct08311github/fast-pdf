@@ -19,8 +19,10 @@ internal sealed partial class MainWindow
         var document = _current?.Document;
         _save.IsEnabled = document?.IsModified == true;
         _print.IsEnabled = document?.CanPrint == true && OperatingSystem.IsWindows() && _printing is null;
-        _undo.IsEnabled = document?.CanUndo == true;
-        _redo.IsEnabled = document?.CanRedo == true;
+        var marking = _editTool == EditTool.Redact;
+        _undo.IsEnabled = marking ? _current?.MarkSteps.Count > 0 : document?.CanUndo == true;
+        _redo.IsEnabled = !marking && document?.CanRedo == true;
+        UpdateMarks();
         _search.IsEnabled = document is not null;
         foreach (var (kind, button) in _tools)
         {
@@ -114,13 +116,19 @@ internal sealed partial class MainWindow
         return Task.CompletedTask;
     }
 
-    public Task UndoAsync() => StepAsync(d => d.UndoAsync());
-    public Task RedoAsync() => StepAsync(d => d.RedoAsync());
+    public Task UndoAsync() => StepAsync(true, d => d.UndoAsync());
+    public Task RedoAsync() => StepAsync(false, d => d.RedoAsync());
 
-    private async Task StepAsync(Func<PdfDocument, Task<PageChange?>> step)
+    private async Task StepAsync(bool back, Func<PdfDocument, Task<PageChange?>> step)
     {
         await FinishEditorAsync();
         if (_current is not { Document: not null } tab) return;
+        if (_editTool == EditTool.Redact)
+        {
+            // While marking, a step is a mark. Redo has nothing to do then.
+            if (back) UndoMarks(tab);
+            return;
+        }
         await ChangeAsync(tab, async document =>
         {
             var change = await step(document);
@@ -268,6 +276,39 @@ internal sealed partial class MainWindow
             ShowOverwritePrompt = true, FileTypeChoices = [kind ?? PdfFiles],
         });
         return file?.TryGetLocalPath();
+    }
+
+    // Folders
+
+    private FolderSearchWindow? _folderSearch;
+
+    private Task SearchFolderAsync()
+    {
+        if (_folderSearch is { } open)
+        {
+            open.Activate();
+            return Task.CompletedTask;
+        }
+        var near = _current is { } tab && !Attachments.IsCopy(tab.Path) ? Path.GetDirectoryName(tab.Path) : null;
+        var window = _folderSearch = new FolderSearchWindow(near, _current?.Panel?.Search.Query ?? "");
+        window.Chosen += ShowFound;
+        window.Closed += (_, _) => _folderSearch = null;
+        window.Show(this);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Opens a file and goes to a place that was found in it.</summary>
+    public void ShowFound(string path, SearchHit? hit, string text)
+    {
+        Open(path);
+        if (hit is null || Find(path) is not { } tab) return;
+        void Go()
+        {
+            SetPanel(true, PanelSection.Search);
+            tab.Panel?.Search.Find(text, hit);
+        }
+        if (tab.View is not null) Go();
+        else tab.WhenOpen = Go;
     }
 
     // Pages

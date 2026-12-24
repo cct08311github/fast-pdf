@@ -1,0 +1,146 @@
+using System.Runtime.CompilerServices;
+
+namespace FastPdf.Engine;
+
+/// <summary>What a search found in one file, or why the file or folder could not be read.</summary>
+/// <param name="More">There are more hits than the ones listed.</param>
+/// <param name="PagesWithoutText">Pages that cannot be searched, because they are pictures or damaged.</param>
+public sealed record FileSearch(string Path, IReadOnlyList<SearchHit> Hits, bool More, int Pages, int PagesWithoutText, Exception? Problem = null);
+
+/// <summary>
+/// Searches all PDFs of a folder. The text is kept in memory, never on the disk, so that the next search in the same
+/// folder only opens the files that have the words in them.
+/// </summary>
+public sealed class FolderSearch
+{
+    public const int MaxHitsPerFile = 200;
+    private const int ReadAhead = 3;
+    private const long MaxRemembered = 100_000_000;
+
+    private sealed record Known(long Length, DateTime Written, string[] Pages);
+
+    private sealed record Opened(string Path, PdfDocument? Document, Known? Known, (long, DateTime) Stamp, Exception? Problem);
+
+    private readonly Dictionary<string, Known> _known = new(StringComparer.OrdinalIgnoreCase);
+    private long _remembered;
+
+    /// <summary>Lists the PDFs of a folder. Folders that cannot be read go to <paramref name="problems"/>.</summary>
+    public static List<string> ListFiles(string folder, bool deep, List<FileSearch> problems, CancellationToken ct)
+    {
+        var files = new List<string>();
+        var folders = new Stack<string>([Path.GetFullPath(folder)]);
+        while (folders.TryPop(out var next))
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                var options = new EnumerationOptions { IgnoreInaccessible = false, AttributesToSkip = 0 };
+                files.AddRange(Directory.EnumerateFiles(next, "*", options)
+                    .Where(f => Path.GetExtension(f).Equals(".pdf", StringComparison.OrdinalIgnoreCase)).Order(StringComparer.CurrentCultureIgnoreCase));
+                if (!deep) break;
+                // A link to a folder can lead back to where it is, and then there is no end.
+                foreach (var inside in new DirectoryInfo(next).EnumerateDirectories("*", options).OrderByDescending(d => d.Name, StringComparer.CurrentCultureIgnoreCase))
+                    if (!inside.Attributes.HasFlag(FileAttributes.ReparsePoint) || inside.LinkTarget is null) folders.Push(inside.FullName);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                problems.Add(new FileSearch(next, [], false, 0, 0, e));
+            }
+        }
+        return files;
+    }
+
+    /// <summary>Gives a result for every file, in the order of the list. Not for two searches at the same time.</summary>
+    public async IAsyncEnumerable<FileSearch> SearchAsync(string query, IReadOnlyList<string> files, [EnumeratorCancellation] CancellationToken ct = default)
+    {
+        var folded = FoldedText.FoldQuery(query);
+        if (folded.Length == 0) yield break;
+        // Files on a server take long to arrive, so the next ones are already on their way while one is searched.
+        var coming = new Queue<Task<Opened>>();
+        var next = 0;
+        try
+        {
+            while (true)
+            {
+                while (coming.Count < ReadAhead && next < files.Count)
+                {
+                    var path = files[next++];
+                    var known = _known.GetValueOrDefault(path);
+                    coming.Enqueue(Task.Run(() => OpenAsync(path, known, folded), CancellationToken.None));
+                }
+                if (coming.Count == 0) break;
+                ct.ThrowIfCancellationRequested();
+                var opened = await coming.Peek().WaitAsync(ct).ConfigureAwait(false);
+                var result = await SearchAsync(opened, query, folded, ct).ConfigureAwait(false);
+                _ = coming.Dequeue();
+                if (opened.Document is { } done) await done.CloseAsync().ConfigureAwait(false);
+                yield return result;
+            }
+        }
+        finally
+        {
+            foreach (var task in coming) _ = Task.Run(() => CloseAsync(task));
+        }
+
+        static async Task CloseAsync(Task<Opened> task)
+        {
+            if ((await task.ConfigureAwait(false)).Document is { } document) await document.CloseAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<Opened> OpenAsync(string path, Known? known, string folded)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            var stamp = (info.Length, info.LastWriteTimeUtc);
+            if (known is not null && (known.Length, known.Written) != stamp) known = null;
+            if (known is not null && !known.Pages.Any(p => p.Contains(folded, StringComparison.Ordinal))) return new Opened(path, null, known, stamp, null);
+            var source = new ChunkedFileSource(path);
+            // Waiting here keeps a slow server from holding up the pages that the user is reading.
+            await source.Prefetch.ConfigureAwait(false);
+            return new Opened(path, await PdfDocument.OpenAsync(source, path, null).ConfigureAwait(false), known, stamp, null);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or PdfOpenException)
+        {
+            return new Opened(path, null, null, default, e);
+        }
+    }
+
+    private async Task<FileSearch> SearchAsync(Opened file, string query, string folded, CancellationToken ct)
+    {
+        if (file.Problem is not null) return new FileSearch(file.Path, [], false, 0, 0, file.Problem);
+        if (file.Document is not { } document) return new FileSearch(file.Path, [], false, file.Known!.Pages.Length, file.Known.Pages.Count(p => p.Length == 0));
+        var hits = new List<SearchHit>();
+        var texts = file.Known?.Pages ?? new string[document.PageCount];
+        try
+        {
+            for (var page = 0; page < document.PageCount; page++)
+            {
+                if (file.Known is not null && !texts[page].Contains(folded, StringComparison.Ordinal)) continue;
+                var found = await document.SearchPageAsync(page, query, ct).ConfigureAwait(false);
+                texts[page] = found.Text;
+                hits.AddRange(found.Hits);
+                if (hits.Count > MaxHitsPerFile && file.Known is not null) break;
+            }
+        }
+        catch (Exception e) when (e is IOException or InvalidOperationException)
+        {
+            return new FileSearch(file.Path, hits, false, document.PageCount, 0, e);
+        }
+        if (file.Known is null) Remember(file, texts);
+        var more = hits.Count > MaxHitsPerFile;
+        return new FileSearch(file.Path, more ? hits[..MaxHitsPerFile] : hits, more, texts.Length, texts.Count(t => t.Length == 0));
+    }
+
+    private void Remember(Opened file, string[] texts)
+    {
+        if (_known.Remove(file.Path, out var old)) _remembered -= Size(old);
+        var known = new Known(file.Stamp.Item1, file.Stamp.Item2, texts);
+        if (_remembered + Size(known) > MaxRemembered) return;
+        _known[file.Path] = known;
+        _remembered += Size(known);
+
+        static long Size(Known k) => k.Pages.Sum(p => (long)p.Length) + k.Pages.Length;
+    }
+}

@@ -148,8 +148,12 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial int FPDFPageObj_SetMatrix(nint obj, in FsMatrix matrix);
     [LibraryImport(Lib)] public static partial int FPDFPageObj_GetBounds(nint obj, out float left, out float bottom, out float right, out float top);
     [LibraryImport(Lib)] public static partial int FPDFPageObj_GetFillColor(nint obj, out uint r, out uint g, out uint b, out uint a);
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)] public static partial void FPDFPageObj_SetBlendMode(nint obj, string mode);
+    [LibraryImport(Lib)] public static partial int FPDFPageObj_SetStrokeColor(nint obj, uint r, uint g, uint b, uint a);
+    [LibraryImport(Lib)] public static partial int FPDFPageObj_SetStrokeWidth(nint obj, float width);
     [LibraryImport(Lib)] public static partial int FPDFPageObj_SetFillColor(nint obj, uint r, uint g, uint b, uint a);
     [LibraryImport(Lib)] public static partial nint FPDFPageObj_CreateNewPath(float x, float y);
+    [LibraryImport(Lib)] public static partial int FPDFPath_MoveTo(nint path, float x, float y);
     [LibraryImport(Lib)] public static partial int FPDFPath_LineTo(nint path, float x, float y);
     [LibraryImport(Lib)] public static partial int FPDFPath_Close(nint path);
     [LibraryImport(Lib)] public static partial int FPDFPath_SetDrawMode(nint path, int fill, int stroke);
@@ -178,6 +182,8 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial int FPDFText_GetCharOrigin(nint text, int index, out double x, out double y);
 
     [LibraryImport(Lib)] public static partial nint FPDF_CreateNewDocument();
+    [LibraryImport(Lib)] public static partial int FPDF_ImportPagesByIndex(nint target, nint source, int* pages, CULong count, int at);
+    [LibraryImport(Lib)] public static partial int FPDFDoc_GetAttachmentCount(nint doc);
     [LibraryImport(Lib)] public static partial nint FPDFPage_New(nint doc, int index, double width, double height);
 
     [LibraryImport(Lib)] public static partial void FPDF_SetFormFieldHighlightColor(nint form, int type, CULong color);

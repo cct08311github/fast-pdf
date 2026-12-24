@@ -81,16 +81,17 @@ internal sealed partial class MainWindow : Window
         // Always with its text: the picture alone does not say what is in this menu.
         _pageTools = MenuButton(Look.Face(Look.PagesIcon, Look.Label("合併／拆分")), "合併／拆分", "合併、拆分、重排、刪除與擷取頁面",
             [("合併多個 PDF…", MergeAsync), ("拆分成多個檔案…", SplitAsync), ("重排、刪除或擷取頁面…", OrganizeAsync)]);
-        _edit = MenuButton(Look.Face(Look.EditIcon, Look.Label("編輯")), "編輯", "修改內文、加文字、遮蓋再重打、浮水印",
+        _edit = MenuButton(Look.Face(Look.EditIcon, Look.Label("編輯")), "編輯", "修改內文、加文字、遮蓋再重打、浮水印、清除機密資料",
             [
                 ("修改內文與圖片", () => StartEditingAsync(EditTool.Content)), ("加文字", () => StartEditingAsync(EditTool.Text)),
                 ("遮蓋再重打", () => StartEditingAsync(EditTool.Cover)), ("加浮水印…", AddWatermarkAsync),
+                ("清除機密資料…", StartRedactingAsync),
             ]);
         _word = BarButton("轉成 Word", Look.WordIcon, "把這份 PDF 轉成可以編輯的 Word 文件", ToWordAsync);
         var more = MenuButton(Look.Icon(Look.MoreIcon), "更多", "更多功能",
             [
                 ("另存新檔…（Ctrl+Shift+S）", async () => { if (_current is { Document: not null } tab) await SaveAsAsync(tab); }),
-                ("標註上的姓名…", ChangeAuthorAsync), ("設為預設 PDF 程式…", RegisterAsync), ("取消 PDF 關聯", UnregisterAsync), ("檔案總管與 Outlook 的預覽…", PreviewPaneAsync),
+                ("搜尋資料夾…（Ctrl+Shift+F）", SearchFolderAsync), ("標註上的姓名…", ChangeAuthorAsync), ("設為預設 PDF 程式…", RegisterAsync), ("取消 PDF 關聯", UnregisterAsync), ("檔案總管與 Outlook 的預覽…", PreviewPaneAsync),
                 ("捲動測試（10 秒）", ScrollTestAsync), ("時間紀錄", ShowLogAsync), ("關於 FastPdf", AboutAsync),
             ]);
 
@@ -283,12 +284,14 @@ internal sealed partial class MainWindow : Window
         open.Click += (_, _) => _ = RunSafely(PickFilesAsync);
         var merge = new Button { Content = "合併多個 PDF…", Padding = new Thickness(18, 8), HorizontalAlignment = HorizontalAlignment.Center };
         merge.Click += (_, _) => _ = RunSafely(MergeAsync);
+        var folder = new Button { Content = "搜尋資料夾…", Padding = new Thickness(18, 8), HorizontalAlignment = HorizontalAlignment.Center };
+        folder.Click += (_, _) => _ = RunSafely(SearchFolderAsync);
         return new StackPanel
         {
             Spacing = 14, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
             Children =
             {
-                open, merge,
+                open, merge, folder,
                 new TextBlock { Text = "也可以把檔案或郵件附件直接拖進這個視窗", Foreground = Look.QuietInk, HorizontalAlignment = HorizontalAlignment.Center },
             },
         };
@@ -369,6 +372,7 @@ internal sealed partial class MainWindow : Window
             (control, Key.S) when document is not null => () => _ = RunSafely(SaveCurrentAsync),
             (control | shift, Key.S) when document is not null => () => _ = RunSafely(() => SaveAsAsync(_current!)),
             (control, Key.P) when _print.IsEnabled => () => _ = RunSafely(PrintAsync),
+            (control | shift, Key.F) => () => _ = RunSafely(SearchFolderAsync),
             (control, Key.F) when document is not null => OpenSearch,
             (KeyModifiers.None, Key.F3) => () => _current?.Panel?.Search.Next(1),
             (shift, Key.F3) => () => _current?.Panel?.Search.Next(-1),

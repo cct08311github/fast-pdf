@@ -7,7 +7,11 @@ public sealed record TextRange(int Page, int Start, int Count, IReadOnlyList<Pag
 public sealed record SearchHit(int Page, IReadOnlyList<PageRect> Rects, string Snippet, int MatchStart, int MatchLength);
 
 /// <summary>What a search found on one page.</summary>
-public sealed record PageSearch(IReadOnlyList<SearchHit> Hits, bool HasText);
+public sealed record PageSearch(IReadOnlyList<SearchHit> Hits, bool HasText)
+{
+    /// <summary>The text of the page as it was searched.</summary>
+    internal string Text { get; init; } = "";
+}
 
 public sealed partial class PdfDocument
 {
@@ -68,7 +72,7 @@ public sealed partial class PdfDocument
             var folded = FoldedText.FoldQuery(query);
             if (_textCache.TryGetValue(pageIndex, out var known) &&
                 (folded.Length == 0 || !known.Text.Contains(folded, StringComparison.Ordinal)))
-                return new PageSearch([], known.Text.Length > 0);
+                return new PageSearch([], known.Text.Length > 0) { Text = known.Text };
             try
             {
                 return WithText(pageIndex, (page, text) => Search(page, text, pageIndex, folded));
@@ -87,23 +91,27 @@ public sealed partial class PdfDocument
         {
             at = content.Text.IndexOf(query, at, StringComparison.Ordinal);
             if (at < 0) break;
-            var start = content.Map[at];
-            var end = content.Map[at + query.Length - 1];
-            var rects = ReadRects(text, start, end - start + 1).Select(r => ToDisplay(page, pageIndex, r)).ToArray();
-            if (rects.Length > 0)
-            {
-                var from = SplitsPair(content.Text, Math.Max(0, at - 12)) ? at - 11 : Math.Max(0, at - 12);
-                var to = Math.Min(content.Text.Length, at + query.Length + 40);
-                if (SplitsPair(content.Text, to)) to--;
-                // Show the text as it is in the document, not as it was prepared for searching.
-                var before = from < at ? ReadChars(text, content.Map[from], start) : "";
-                var match = ReadChars(text, start, end + 1);
-                var after = ReadChars(text, end + 1, content.Map[to - 1] + 1);
-                hits.Add(new SearchHit(pageIndex, rects, before + match + after, before.Length, match.Length));
-            }
+            if (MakeHit(page, text, pageIndex, content, at, query.Length) is { } hit) hits.Add(hit);
             at += query.Length;
         }
-        return new PageSearch(hits, content.Text.Length > 0);
+        return new PageSearch(hits, content.Text.Length > 0) { Text = content.Text };
+    }
+
+    /// <summary>A place in the text prepared for searching. Null when nothing of it is on the page.</summary>
+    private SearchHit? MakeHit(nint page, nint text, int pageIndex, FoldedText content, int at, int length)
+    {
+        var start = content.Map[at];
+        var end = content.Map[at + length - 1];
+        var rects = ReadRects(text, start, end - start + 1).Select(r => ToDisplay(page, pageIndex, r)).ToArray();
+        if (rects.Length == 0) return null;
+        var from = SplitsPair(content.Text, Math.Max(0, at - 12)) ? at - 11 : Math.Max(0, at - 12);
+        var to = Math.Min(content.Text.Length, at + length + 40);
+        if (SplitsPair(content.Text, to)) to--;
+        // Show the text as it is in the document, not as it was prepared for searching.
+        var before = from < at ? ReadChars(text, content.Map[from], start) : "";
+        var match = ReadChars(text, start, end + 1);
+        var after = ReadChars(text, end + 1, content.Map[to - 1] + 1);
+        return new SearchHit(pageIndex, rects, before + match + after, before.Length, match.Length);
     }
 
     private static bool SplitsPair(string text, int at) => at > 0 && at < text.Length && char.IsSurrogatePair(text[at - 1], text[at]);

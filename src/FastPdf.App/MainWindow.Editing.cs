@@ -139,14 +139,17 @@ internal sealed partial class MainWindow
     private const string ContentHint = "點一下文字可以修改，點一下圖片可以移動、縮放或刪除", TextHint = "在要加文字的地方點一下，或拖出一個範圍",
         CoverHint = "拖曳框住要蓋掉的內容，或點一下整行，再輸入新的文字";
 
+    private StackPanel? _redactionTools;
+
     private Border EditBar()
     {
         var end = new Button { Classes = { "quiet" }, Content = "結束編輯（Esc）", Padding = new Thickness(12, 4) };
         end.Click += (_, _) => _ = RunSafely(async () => { await FinishEditorAsync(); SetEditTool(EditTool.None); });
+        _redactionTools = RedactionTools();
         return new Border
         {
             Background = Look.Marker, Padding = new Thickness(14, 4), IsVisible = false,
-            Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14, HorizontalAlignment = HorizontalAlignment.Center, Children = { _editHint, end } },
+            Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14, HorizontalAlignment = HorizontalAlignment.Center, Children = { _editHint, _redactionTools, end } },
         };
     }
 
@@ -179,7 +182,8 @@ internal sealed partial class MainWindow
         foreach (var tab in _tabs)
             if (tab.View is { } view) view.EditTool = tab == _current && tab.Document!.CanEditContent ? tool : EditTool.None;
         _editBar.IsVisible = tool != EditTool.None;
-        _editHint.Text = tool switch { EditTool.Content => ContentHint, EditTool.Text => TextHint, EditTool.Cover => CoverHint, _ => "" };
+        _editHint.Text = tool switch { EditTool.Content => ContentHint, EditTool.Text => TextHint, EditTool.Cover => CoverHint, EditTool.Redact => RedactHint, _ => "" };
+        _redactionTools!.IsVisible = tool == EditTool.Redact;
         CurrentView?.Focus();
         UpdateCommands();
     }
@@ -192,6 +196,11 @@ internal sealed partial class MainWindow
         if (tab is not { Document: { } document, View: { } view } || _current != tab) return;
         var tool = view.EditTool;
         if (ended && tool != EditTool.Content) return;
+        if (tool == EditTool.Redact)
+        {
+            await MarkAtAsync(tab, page, at);
+            return;
+        }
         if (tool == EditTool.Text)
         {
             var room = document.PageSizes[page].Width - at.X - 24;
@@ -327,6 +336,11 @@ internal sealed partial class MainWindow
     {
         await IdleAsync();
         if (tab.View is not { } view || _current != tab) return;
+        if (view.EditTool == EditTool.Redact)
+        {
+            Mark(tab, [new RedactionArea(page, area)]);
+            return;
+        }
         if (view.EditTool == EditTool.Cover)
         {
             await CoverAsync(tab, page, area);

@@ -21,6 +21,13 @@ internal sealed class DocTab(string path)
     /// <summary>Why the document could not be opened.</summary>
     public string? Problem { get; set; }
 
+    /// <summary>What the user marked to be taken out, and how many marks there were before each step.</summary>
+    public List<RedactionArea> Marks { get; } = [];
+    public Stack<int> MarkSteps { get; } = [];
+
+    /// <summary>What to do once the document is open.</summary>
+    public Action? WhenOpen { get; set; }
+
     public string Name => SafeText.FileName(Path);
     public bool IsModified => Document?.IsModified == true;
 
