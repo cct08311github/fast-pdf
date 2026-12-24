@@ -182,6 +182,14 @@ public static class PreviewHost
                 gone++;
                 continue;
             }
+            // The same, when the process ends after making the object and before its first use.
+            catch (InvalidCastException e)
+            {
+                if (!e.Message.Contains("0x800706BA")) throw;
+                Console.WriteLine("Number {0}: the process was gone before the first use", i);
+                gone++;
+                continue;
+            }
             var preview = (IPreviewHandler)instance;
             var area = new Area { Right = 600, Bottom = 800 };
             preview.SetWindow(pane.Handle, ref area);

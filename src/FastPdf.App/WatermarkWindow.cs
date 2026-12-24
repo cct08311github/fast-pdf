@@ -256,10 +256,7 @@ internal sealed class WatermarkWindow : ToolWindow
         private WriteableBitmap PictureOf(WatermarkImage image)
         {
             if (_pictures.TryGetValue(image, out var known)) return known;
-            var bitmap = new WriteableBitmap(new PixelSize(image.Width, image.Height), new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Unpremul);
-            using (var buffer = bitmap.Lock())
-                for (var y = 0; y < image.Height; y++) Marshal.Copy(image.Pixels, y * image.Width * 4, buffer.Address + y * buffer.RowBytes, image.Width * 4);
-            return _pictures[image] = bitmap;
+            return _pictures[image] = StampWindow.ToBitmap(image);
         }
     }
 }

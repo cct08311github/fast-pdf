@@ -6,6 +6,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using FastPdf.Engine;
+using FastPdf.Ocr;
 
 namespace FastPdf.App;
 
@@ -145,11 +146,12 @@ internal sealed partial class MainWindow
     {
         var end = new Button { Classes = { "quiet" }, Content = "結束編輯（Esc）", Padding = new Thickness(12, 4) };
         end.Click += (_, _) => _ = RunSafely(async () => { await FinishEditorAsync(); SetEditTool(EditTool.None); });
+        _again.Click += (_, _) => _ = RunSafely(async () => { await FinishEditorAsync(); SetEditTool(EditTool.Stamp); });
         _redactionTools = RedactionTools();
         return new Border
         {
             Background = Look.Marker, Padding = new Thickness(14, 4), IsVisible = false,
-            Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14, HorizontalAlignment = HorizontalAlignment.Center, Children = { _editHint, _redactionTools, end } },
+            Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14, HorizontalAlignment = HorizontalAlignment.Center, Children = { _editHint, _redactionTools, _again, end } },
         };
     }
 
@@ -157,6 +159,7 @@ internal sealed partial class MainWindow
     {
         await FinishEditorAsync();
         if (await EditableAsync() is null) return;
+        _stamp = null;
         SetTool(null);
         SetEditTool(tool);
     }
@@ -180,9 +183,15 @@ internal sealed partial class MainWindow
     {
         _editTool = tool;
         foreach (var tab in _tabs)
-            if (tab.View is { } view) view.EditTool = tab == _current && tab.Document!.CanEditContent ? tool : EditTool.None;
+        {
+            if (tab.View is not { } view) continue;
+            view.StampSize = _stamp is { } stamp ? new Size(stamp.Width, stamp.Height) : default;
+            view.EditTool = tab == _current && tab.Document!.CanEditContent ? tool : EditTool.None;
+        }
+        if (tool is not (EditTool.Stamp or EditTool.Content)) _stamp = null;
+        _again.IsVisible = _stamp is not null && tool == EditTool.Content;
         _editBar.IsVisible = tool != EditTool.None;
-        _editHint.Text = tool switch { EditTool.Content => ContentHint, EditTool.Text => TextHint, EditTool.Cover => CoverHint, EditTool.Redact => RedactHint, _ => "" };
+        _editHint.Text = tool switch { EditTool.Content => ContentHint, EditTool.Text => TextHint, EditTool.Cover => CoverHint, EditTool.Redact => RedactHint, EditTool.Stamp => StampHint, _ => "" };
         _redactionTools!.IsVisible = tool == EditTool.Redact;
         CurrentView?.Focus();
         UpdateCommands();
@@ -199,6 +208,11 @@ internal sealed partial class MainWindow
         if (tool == EditTool.Redact)
         {
             await MarkAtAsync(tab, page, at);
+            return;
+        }
+        if (tool == EditTool.Stamp)
+        {
+            await StampAtAsync(tab, page, at);
             return;
         }
         if (tool == EditTool.Text)
@@ -472,6 +486,30 @@ internal sealed partial class MainWindow
             menu.Items.Add(MenuEntry("輸入其他內容…", () => { OpenField(tab, field); return Task.CompletedTask; }));
         }
         menu.ShowAt(view, showAtPointer: true);
+    }
+
+    // Text in scans
+
+    private async Task ReadScansAsync()
+    {
+        await FinishEditorAsync();
+        await IdleAsync();
+        if (await EditableAsync() is not { Document: { } document, View: { } view } tab) return;
+        if (await new ReadScansWindow(document, view.CurrentPage).ShowDialog<ReadResult?>(this) is not { } result) return;
+        if (result.PagesRead > 0) Edited(tab, new PageChange(view.CurrentPage, true));
+        await Dialogs.ShowAsync(this, result.PagesRead > 0 ? "辨識完成" : "沒有找到文字", ReadScansWindow.Describe(result));
+    }
+
+    /// <summary>Reads pages without asking.</summary>
+    public async Task<ReadResult> ReadScansAsync(DocTab tab, IReadOnlyList<int> pages)
+    {
+        ReadResult? result = null;
+        await ChangeAsync(tab, async document =>
+        {
+            result = await DocumentReader.ReadAsync(document, pages);
+            return new PageChange(pages[0], true);
+        });
+        return result!;
     }
 
     // Watermarks

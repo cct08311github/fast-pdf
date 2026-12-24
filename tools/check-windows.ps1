@@ -13,7 +13,7 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
 function Invoke-SelfTest([string]$Folder) {
     $test = Start-Process $Program -PassThru -ArgumentList '--selftest', "`"$Folder`"", "`"$fixtures\A.pdf`"", "`"$fixtures\features.pdf`"", "`"$fixtures\big.pdf`""
-    for ($i = 0; $i -lt 240 -and -not (Test-Path "$Folder/ready.txt") -and -not $test.HasExited; $i++) { Start-Sleep -Milliseconds 500 }
+    for ($i = 0; $i -lt 360 -and -not (Test-Path "$Folder/ready.txt") -and -not $test.HasExited; $i++) { Start-Sleep -Milliseconds 500 }
     $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     $picture = [System.Drawing.Bitmap]::new($screen.Width, $screen.Height)
     [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
@@ -80,7 +80,7 @@ if (-not (Select-String 'start to first page.*300 pages' $log)) { throw 'The las
 # Small pictures in the log, for whoever cannot download the results: the window, and the printed page opened again.
 . "$PSScriptRoot/show-picture.ps1"
 Show-Picture 'WINDOW' ([System.Drawing.Image]::FromFile("$Results/screen.png"))
-foreach ($name in 'annotations', 'organize', 'edit-line', 'edit-cover', 'edited', 'edit-image', 'watermarks', 'watermark-text', 'form') { Show-Picture $name.ToUpper() ([System.Drawing.Image]::FromFile("$Results/picture-$name.png")) }
+foreach ($name in 'annotations', 'organize', 'edit-line', 'edit-cover', 'edited', 'edit-image', 'watermarks', 'watermark-text', 'form', 'stamps', 'stamp-text', 'stamp-placed', 'read-scans', 'read-search', 'batch') { Show-Picture $name.ToUpper() ([System.Drawing.Image]::FromFile("$Results/picture-$name.png")) }
 if (Test-Path "$Results/printed.pdf") {
     $viewer = Start-Process $Program -PassThru -ArgumentList "`"$Results\printed.pdf`""
     Start-Sleep -Seconds 3

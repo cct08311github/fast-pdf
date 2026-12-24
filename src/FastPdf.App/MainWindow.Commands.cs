@@ -419,6 +419,19 @@ internal sealed partial class MainWindow
         Process.Start(new ProcessStartInfo(file.Path) { UseShellExecute = true })?.Dispose();
     }
 
+    // Many files
+
+    private async Task BatchAsync()
+    {
+        await FinishEditorAsync();
+        await IdleAsync();
+        string[] start = _current is { Document: not null } tab && !Attachments.IsCopy(tab.Path) ? [tab.Path] : [];
+        var window = new BatchWindow(start, _state.Watermark);
+        await window.ShowDialog(this);
+        _state.Watermark = window.Watermark;
+        SaveState();
+    }
+
     // Printing
 
     private async Task PrintAsync()
@@ -562,7 +575,7 @@ internal sealed partial class MainWindow
     {
         var version = typeof(MainWindow).Assembly.GetName().Version;
         return Dialogs.ShowAsync(this, "關於 FastPdf",
-            $"FastPdf {version?.ToString(3)}\n\nPDF 顯示：PDFium（BSD 授權）\n頁面處理：qpdf（Apache 2.0 授權）\n介面：Avalonia（MIT 授權）\n\n程式不會連上網路，也不會把文件傳到任何地方。");
+            $"FastPdf {version?.ToString(3)}\n\nPDF 顯示：PDFium（BSD 授權）\n頁面處理：qpdf（Apache 2.0 授權）\n介面：Avalonia（MIT 授權）\n文字辨識：ONNX Runtime（MIT 授權）、PaddleOCR 模型（Apache 2.0 授權）\n\n程式不會連上網路，也不會把文件傳到任何地方。");
     }
 
     private async Task ScrollTestAsync()

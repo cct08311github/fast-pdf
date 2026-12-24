@@ -24,6 +24,7 @@ internal static class Look
     public static readonly IBrush Chrome = Rgb(0xDCE2E8);
     public static readonly IBrush Bar = Rgb(0xF8FAFB);
     public static readonly IBrush Desk = Rgb(0xC5CDD5);
+    public static readonly IBrush Problem = Rgb(0xB3261E);
     public static readonly IBrush PageEdge = Rgb(0xA9B3BD);
     public static readonly IBrush Hover = Rgb(0xE6EBEF);
     public static readonly IBrush Marker = Rgb(0xFFDC4A);
