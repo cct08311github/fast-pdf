@@ -6,6 +6,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using FastPdf.Engine;
+using SkiaSharp;
 
 namespace FastPdf.App;
 
@@ -55,6 +56,7 @@ internal static class SelfTest
                 await TryEditing(window, folder, Path.GetDirectoryName(features)!);
                 await TryStamps(window, folder, Path.GetDirectoryName(features)!);
                 if (FastPdf.Ocr.PageReader.IsInstalled || OperatingSystem.IsWindows()) lines.Add(await TryReading(window, folder, Path.GetDirectoryName(features)!));
+                TryTurnedPhotos();
                 await TryBatch(window, folder, Path.GetDirectoryName(features)!);
                 await TryRedaction(window, folder, features);
                 await TryCompare(window, folder, Path.GetDirectoryName(features)!);
@@ -166,6 +168,15 @@ internal static class SelfTest
             tool.Close();
         }
 
+        // A file that disappears after it was chosen, for example, must not end the program.
+        var broken = new BrokenWindow();
+        broken.Show(window);
+        await Picture(broken, folder, "broken");
+        broken.GetVisualDescendants().OfType<Button>().First(b => b.Classes.Contains("primary")).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(50);
+        Expect(broken.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.Contains("沒有完成") == true), "A problem in a tool window is not shown.");
+        broken.Close();
+
         Expect(MainWindow.Tools.IsInstalled, "qpdf is missing.");
         var merged = Path.Combine(folder, "合併.pdf");
         await MainWindow.Tools.MergeAsync([path, file], merged, overwrite: true);
@@ -177,6 +188,44 @@ internal static class SelfTest
         window.Open(merged);
         await WaitFirstPage(window, merged, []);
         Expect(window.CurrentDocument!.PageCount == 6 && parts.Count == 2, "The page tools gave the wrong pages.");
+    }
+
+    /// <summary>A photo is upright, whichever way the camera noted that it was held.</summary>
+    private static void TryTurnedPhotos()
+    {
+        using var stored = new SKBitmap(new SKImageInfo(80, 40, SKColorType.Bgra8888, SKAlphaType.Opaque));
+        using (var canvas = new SKCanvas(stored))
+        {
+            canvas.Clear(SKColors.White);
+            using var red = new SKPaint { Color = SKColors.Red };
+            using var blue = new SKPaint { Color = SKColors.Blue };
+            canvas.DrawRect(0, 0, 40, 20, red);
+            canvas.DrawRect(40, 0, 40, 20, blue);
+        }
+        using var data = stored.Encode(SKEncodedImageFormat.Jpeg, 95);
+        var jpeg = data.ToArray();
+        // Where the two upper corners as they are stored belong, for each note.
+        string[] expected = ["RB..", "BR..", "..BR", "..RB", "R.B.", ".R.B", ".B.R", "B.R."];
+        for (var note = 1; note <= expected.Length; note++)
+        {
+            byte[] exif = [0xFF, 0xE1, 0, 34, (byte)'E', (byte)'x', (byte)'i', (byte)'f', 0, 0, (byte)'M', (byte)'M', 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, (byte)note, 0, 0, 0, 0, 0, 0];
+            var image = Watermarks.ReadImage([.. jpeg[..2], .. exif, .. jpeg[2..]]);
+            char At(int x, int y)
+            {
+                var p = image.Pixels.AsSpan((y * image.Width + x) * 4, 3);
+                return p[2] > 180 && p[0] < 80 ? 'R' : p[0] > 180 && p[2] < 80 ? 'B' : '.';
+            }
+            var (left, right, top, bottom) = (image.Width / 4, image.Width * 3 / 4, image.Height / 4, image.Height * 3 / 4);
+            var found = string.Concat(At(left, top), At(right, top), At(left, bottom), At(right, bottom));
+            Expect(found == expected[note - 1] && image.Width > image.Height == note < 5, $"A photo with note {note} is turned wrongly: {found}.");
+        }
+    }
+
+    /// <summary>Fails in a way that no tool window expects.</summary>
+    private sealed class BrokenWindow : ToolWindow
+    {
+        public BrokenWindow() : base("", "go") => Build(new Panel());
+        protected override Task RunAsync(CancellationToken ct) => throw new PdfOpenException(OpenError.File);
     }
 
     /// <summary>Changes text and pictures, adds text, fills in a form and adds watermarks, the way a person would.</summary>
@@ -224,6 +273,13 @@ internal static class SelfTest
         Expect((await document.GetContentAsync(0)).Placed.Any(p => p.Cover is null && Math.Abs(p.Bounds.X - 200) < 0.1), "The added text did not move.");
         await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
         Expect(tab.View!.Draft is null, "The draft of the added text is still there.");
+        // A new card keeps what is in the one before it.
+        await window.EditAtAsync(tab, 0, new Point(120, 420));
+        Box(window.OpenCard).Text = "還沒按完成的文字";
+        await window.EditAtAsync(tab, 0, new Point(120, 480));
+        await window.FinishEditorAsync();
+        await Until(() => document.GetContentAsync(0).GetAwaiter().GetResult().Placed.Any(p => p.Text == "還沒按完成的文字"), "Words in an open card were lost.");
+        await window.UndoAsync();
         window.SetEditTool(EditTool.None);
         Expect(await window.SaveAsync(tab), "Saving the edited file failed.");
         await Picture(window, folder, "edited");
@@ -511,8 +567,58 @@ internal static class SelfTest
         await Until(() => watcher.Inbox.Unread == 2, "A file that was opened is still unread.");
         await Picture(list, folder, "inbox");
         await Picture(window, folder, "inbox-main");
-        list.Close();
+
+        // Someone puts a newer version there while the old one is open.
+        var old = window.CurrentDocument!;
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(1));
+        await window.OpenNewestAsync(path);
+        await Until(() => window.CurrentDocument is { } now && now != old, "The new version was not opened.");
+        Expect(window.CurrentTab!.Path == path && await window.CurrentDocument!.HasChangedOnDiskAsync() == false, "The tab shows another file.");
+
+        // Closing waits for a save that is under way.
+        var tab = window.CurrentTab!;
+        await tab.Document!.AddNoteAsync(0, (300, 250), "儲存途中關閉", AppState.Palette[1].Color, "selftest");
+        var save = window.SaveAsync(tab);
+        Expect(tab is { IsSaving: true, IsModified: true }, "Nothing tells that the file is being saved.");
+        await window.CloseTabAsync(tab);
+        Expect(save.IsCompletedSuccessfully && await save && !window.IsOpen(path), "The tab was closed before its file was saved.");
+
+        // What was changed during a save is not in the file yet, so closing has to ask.
+        var large = Path.Combine(folder, "large.pdf");
+        File.Copy(Path.Combine(fixtures, "big.pdf"), large, overwrite: true);
+        window.Open(large);
+        await WaitFirstPage(window, large, []);
+        tab = window.CurrentTab!;
+        await tab.Document!.AddNoteAsync(0, (300, 300), "第一個修改", AppState.Palette[1].Color, "selftest");
+        save = window.SaveAsync(tab);
+        while (!save.IsCompleted && !Directory.EnumerateFiles(folder, ".*.tmp").Any()) await Task.Delay(1);
+        await tab.Document!.AddNoteAsync(0, (300, 350), "儲存途中的修改", AppState.Palette[1].Color, "selftest");
+        var windows = window.OwnedWindows.Count;
+        var closing = window.CloseTabAsync(tab);
+        await Until(() => closing.IsCompleted || window.OwnedWindows.Count > windows, "Closing did not go on after the save.");
+        Expect(!closing.IsCompleted, "The tab was closed with a change that is in no file.");
+        window.OwnedWindows[^1].Close();
+        await closing;
+        Expect(window.IsOpen(large), "The tab was closed although nobody agreed.");
+        Expect(await window.SaveAsync(tab), "Saving after that failed.");
+        await window.CloseTabAsync(tab);
+
+        // The answer about a page can come when another tab is already on the screen.
+        window.Open(path);
+        await WaitFirstPage(window, path, []);
+        tab = window.CurrentTab!;
+        await window.StartEditingAsync(EditTool.Content);
+        var line = (await tab.Document!.GetContentAsync(0)).Lines[0].Bounds;
+        var opening = window.EditAtAsync(tab, 0, new Point(line.X + line.Width / 2, line.Y + line.Height / 2));
+        var another = Path.Combine(watched, "新文件-report.pdf");
+        window.Open(another);
+        await opening;
+        Expect(window.OpenCard is null, "A card of another tab is on the screen.");
+        await WaitFirstPage(window, another, []);
+        window.SetEditTool(EditTool.None);
         await window.CloseTabAsync(window.CurrentTab!);
+        await window.CloseTabAsync(tab);
+        list.Close();
     }
 
     private static async Task TryRedaction(MainWindow window, string folder, string file)

@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using FastPdf.Engine;
 using Microsoft.Win32;
 
 namespace FastPdf.App;
@@ -16,6 +17,7 @@ internal static partial class PreviewPane
     private static readonly string[] MachineFiles = ["FastPdfPreview.dll", "pdfium.dll"];
 
     private static string MachineFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "FastPdf Preview");
+    private static string VersionFolder => Path.Combine(MachineFolder, typeof(PreviewPane).Assembly.GetName().Version!.ToString(3));
 
     /// <summary>Whether Outlook as a 64-bit and as a 32-bit program finds the previewer.</summary>
     public static bool IsOnMachine() => Views.All(view =>
@@ -24,6 +26,14 @@ internal static partial class PreviewPane
         using var server = machine.OpenSubKey(Class + @"\InprocServer32");
         using var all = machine.OpenSubKey(AllHandlers);
         return all?.GetValue(Handler) is not null && server?.GetValue(null) is string library && File.Exists(library);
+    });
+
+    /// <summary>Whether the copy for the whole computer came from an older version of the program.</summary>
+    public static bool IsOldOnMachine() => Views.Any(view =>
+    {
+        using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view);
+        using var server = machine.OpenSubKey(Class + @"\InprocServer32");
+        return server?.GetValue(null) is string library && !(Version.TryParse(Path.GetFileName(Path.GetDirectoryName(library)), out var version) && version >= Version.Parse(Path.GetFileName(VersionFolder)));
     });
 
     /// <summary>
@@ -64,7 +74,7 @@ internal static partial class PreviewPane
         // Both are checked before anything changes.
         var files = MachineFiles.Select(name => (Name: name, Bytes: OriginalFiles.Read(name))).ToArray();
         // Each version has its own folder, because Windows may still be using the files of an older one.
-        var folder = Path.Combine(MachineFolder, typeof(PreviewPane).Assembly.GetName().Version!.ToString(3));
+        var folder = VersionFolder;
         Directory.CreateDirectory(folder);
         foreach (var (name, bytes) in files)
         {

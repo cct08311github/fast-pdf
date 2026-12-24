@@ -14,7 +14,7 @@ public sealed partial class PdfDocument
 {
     private const int CheckBoxField = 2, RadioField = 3, ChoiceField = 4, ListField = 5, TextField = 6;
     private const int FlagReadOnly = 1, FlagMultiline = 1 << 12, FlagPassword = 1 << 13, FlagEdit = 1 << 18, FlagManySelected = 1 << 21;
-    private const int MaxOptions = 2000;
+    private const int MaxOptions = 2000, MaxOptionsPerPage = 50_000;
 
     public Task<IReadOnlyList<FormField>> GetFieldsAsync(int pageIndex, CancellationToken ct = default) =>
         PdfWorker.Shared.RunAsync<IReadOnlyList<FormField>>(PdfPriority.Neighbor, () => _form == 0 ? [] : WithPage(pageIndex, page => ReadFields(page, pageIndex)), ct);
@@ -23,6 +23,8 @@ public sealed partial class PdfDocument
     {
         var fields = new List<FormField>();
         if (_form == 0) return fields;
+        // Many fields can share one long list, so a small file could fill the memory.
+        var room = MaxOptionsPerPage;
         var count = Math.Min(Native.FPDFPage_GetAnnotCount(page), MaxAnnotationsPerPage);
         for (var i = 0; i < count; i++)
         {
@@ -32,13 +34,15 @@ public sealed partial class PdfDocument
                 if (Native.FPDFAnnot_GetSubtype(annot) != Native.AnnotWidget) return;
                 if ((Native.FPDFAnnot_GetFlags(annot) & (Native.AnnotFlagHidden | Native.AnnotFlagNoView)) != 0) return;
                 if (Native.FPDFAnnot_GetRect(annot, out var rect) == 0 || !IsUsable(rect)) return;
-                if (ReadField(annot, pageIndex, index, ToDisplay(page, pageIndex, rect)) is { } field) fields.Add(field);
+                if (ReadField(annot, pageIndex, index, ToDisplay(page, pageIndex, rect), room) is not { } field) return;
+                room -= field.Options.Count;
+                fields.Add(field);
             });
         }
         return fields;
     }
 
-    private unsafe FormField? ReadField(nint annot, int pageIndex, int index, PageRect bounds)
+    private unsafe FormField? ReadField(nint annot, int pageIndex, int index, PageRect bounds, int room)
     {
         FieldKind kind;
         switch (Native.FPDFAnnot_GetFormFieldType(_form, annot))
@@ -57,7 +61,7 @@ public sealed partial class PdfDocument
         var selected = new List<int>();
         if (kind is FieldKind.Choice or FieldKind.List)
         {
-            var count = Math.Min(Native.FPDFAnnot_GetOptionCount(form, annot), MaxOptions);
+            var count = Math.Min(Native.FPDFAnnot_GetOptionCount(form, annot), Math.Min(MaxOptions, room));
             for (var i = 0; i < count; i++)
             {
                 var option = i;
@@ -65,11 +69,13 @@ public sealed partial class PdfDocument
                 if (Native.FPDFAnnot_IsOptionSelected(form, annot, i) != 0) selected.Add(i);
             }
         }
+        var value = ReadUtf16((buffer, bytes) => Native.FPDFAnnot_GetFormFieldValue(form, annot, buffer, bytes), MaxContents);
         return new FormField(pageIndex, index, kind, bounds,
             ReadUtf16((buffer, bytes) => Native.FPDFAnnot_GetFormFieldName(form, annot, buffer, bytes), 1000),
-            ReadUtf16((buffer, bytes) => Native.FPDFAnnot_GetFormFieldValue(form, annot, buffer, bytes), MaxContents),
+            value,
             kind is FieldKind.CheckBox or FieldKind.Radio && Native.FPDFAnnot_IsChecked(form, annot) != 0,
-            options, selected, (flags & FlagReadOnly) != 0, kind == FieldKind.Text && (flags & FlagMultiline) != 0,
+            // The end of a very long text is not read, so changing it would lose that.
+            options, selected, (flags & FlagReadOnly) != 0 || value.Length >= MaxContents, kind == FieldKind.Text && (flags & FlagMultiline) != 0,
             kind == FieldKind.Text && (flags & FlagPassword) != 0, kind == FieldKind.Choice && (flags & FlagEdit) != 0,
             kind == FieldKind.List && (flags & FlagManySelected) != 0);
     }
@@ -86,6 +92,8 @@ public sealed partial class PdfDocument
     public Task SetFieldOptionsAsync(FormField field, IReadOnlyList<int> options)
     {
         if (field.Kind is not (FieldKind.Choice or FieldKind.List)) throw new ArgumentException("Not a list.", nameof(field));
+        // Once something is chosen in a drop-down list, nothing can clear it again.
+        if (field is { Kind: FieldKind.Choice, CanType: false, Selected.Count: 0 } && options.Count > 0) return FillInNewVersionAsync(field, page => Choose(page, field, options));
         return FillAsync(field, page => Choose(page, field, options));
     }
 
@@ -104,17 +112,23 @@ public sealed partial class PdfDocument
             await FillAsync(field, page => Click(page, field.Index)).ConfigureAwait(false);
             return;
         }
-        // Once a round button is chosen, nothing can clear the group again, so undo needs the file as it was.
+        // Once a round button is chosen, nothing can clear the group again.
+        await FillInNewVersionAsync(field, page => Click(page, field.Index)).ConfigureAwait(false);
+    }
+
+    /// <summary>For what cannot be taken back in the form itself: undo goes back to the file as it was.</summary>
+    private Task FillInNewVersionAsync(FormField field, Action<nint> work)
+    {
         CheckFill(field);
-        await RewriteAsync(field.Page, true, (input, output) => Task.Run(() => File.Move(input, output)), _ =>
+        return RewriteAsync(field.Page, true, (input, output) => Task.Run(() => File.Move(input, output)), _ =>
         {
             WithPage(field.Page, page =>
             {
-                WithSamePages(page, field.Page, [field], () => Click(page, field.Index));
+                WithSamePages(page, field.Page, [field], () => work(page));
                 return true;
             });
             _filledPages.Add(field.Page);
-        }, CancellationToken.None).ConfigureAwait(false);
+        }, CancellationToken.None);
     }
 
     private void CheckFill(FormField field)

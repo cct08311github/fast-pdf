@@ -55,6 +55,24 @@ public sealed class InboxTests : IDisposable
     }
 
     [Fact]
+    public void Another_file_with_the_name_of_an_unread_one_that_went_away_is_news()
+    {
+        var inbox = Watched();
+        inbox.Update([File("a.pdf")], Start.AddHours(2));
+        inbox.Update([], Start.AddHours(3));
+        Assert.Equal(["a.pdf"], inbox.Update([File("a.pdf", 9, 300)], Start.AddHours(4)).New);
+        Assert.Equal(Start.AddHours(4), Assert.Single(inbox.Files).Arrived);
+    }
+
+    [Fact]
+    public void A_folder_that_ends_with_a_separator_is_the_same_folder()
+    {
+        var inbox = new Inbox(Store);
+        inbox.Watch(Folder + Path.DirectorySeparatorChar);
+        Assert.Equal("a.pdf", inbox.NameOf(Path.Combine(Folder, "a.pdf")));
+    }
+
+    [Fact]
     public void Changes_of_others_make_a_file_unread_but_own_ones_do_not()
     {
         var inbox = Watched(File("a.pdf"));

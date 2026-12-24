@@ -85,11 +85,44 @@ internal sealed partial class MainWindow
 
     public void Open(string path) => OpenFiles([path]);
 
+    /// <summary>Opens a file the way it is now. A tab that still shows an older one is opened again.</summary>
+    public async Task OpenNewestAsync(string path)
+    {
+        var old = Find(path);
+        Open(path);
+        if (old?.Document is not { } document || !await document.HasChangedOnDiskAsync() || !_tabs.Contains(old)) return;
+        if (old.IsModified || old.IsSaving)
+        {
+            await Dialogs.ShowAsync(this, "檔案已經更新", $"{old.Name}\n\n這份檔案在你開啟之後被更新過。頁籤裡還有沒儲存的修改，所以仍顯示舊的內容。\n\n要看新的內容，請先把修改另存成新檔案，再重新開啟這份檔案。");
+            return;
+        }
+        var index = _tabs.IndexOf(old);
+        await CloseTabAsync(old);
+        if (_tabs.Contains(old)) return;
+        Open(path);
+        if (Find(path) is { } tab) MoveTab(tab, index);
+        Notify("檔案已經更新，重新開啟了");
+    }
+
+    private void MoveTab(DocTab tab, int index)
+    {
+        _tabs.Remove(tab);
+        _strip.Children.Remove(tab.Header);
+        index = Math.Min(index, _tabs.Count);
+        _tabs.Insert(index, tab);
+        _strip.Children.Insert(index, tab.Header);
+        SaveState();
+    }
+
     public void OpenFromOtherInstance(string[] paths) => Dispatcher.UIThread.Post(() =>
     {
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
-        OpenFiles(paths);
+        _ = RunSafely(() =>
+        {
+            OpenFiles(paths);
+            return Task.CompletedTask;
+        });
     });
 
     private DocTab AddTab(string path)
@@ -106,6 +139,8 @@ internal sealed partial class MainWindow
     private void Show(DocTab? tab, Task<PdfDocument>? loading = null)
     {
         if (_current != tab || tab is null) _ = RunSafely(() => FinishEditorAsync());
+        // A stamp for chosen pages belongs to the document it was chosen for. With no document there is no edit tool.
+        if (_editTool != EditTool.None && (tab is null || _current != tab && _stamp is { Reach: StampReach.SamePlace })) SetEditTool(EditTool.None);
         _current = tab;
         foreach (var t in _tabs) t.Header.IsSelected = t == tab;
         _host.Child = tab is null ? null : (Control?)tab.View ?? Waiting(tab);
@@ -224,7 +259,7 @@ internal sealed partial class MainWindow
 
     public static string Explain(PdfOpenException e) => e.Error switch
     {
-        OpenError.File => Problems.Explain(e.InnerException ?? e),
+        OpenError.File => e.InnerException is { } inner ? Problems.Explain(inner) : "檔案讀不到。",
         OpenError.Format => "檔案不是 PDF，或內容已損壞。",
         OpenError.Password => "需要密碼才能開啟。",
         OpenError.Security => "這份 PDF 使用不支援的加密方式。",
@@ -307,7 +342,14 @@ internal sealed partial class MainWindow
         if (tab.Panel is null)
         {
             tab.Panel = new SidePanel(document, view);
-            tab.Panel.AnnotationPicked += a => { view.BringIntoView(a.Page, a.Bounds); EditAnnotation(tab, a); };
+            tab.Panel.AnnotationPicked += a => _ = RunSafely(async () =>
+            {
+                await FinishEditorAsync();
+                await IdleAsync();
+                if (_current != tab || _editing is not null) return;
+                view.BringIntoView(a.Page, a.Bounds);
+                EditAnnotation(tab, a);
+            });
             tab.Panel.Search.FolderWanted += () => _ = RunSafely(SearchFolderAsync);
             tab.Panel.Search.Closed += () => { tab.Panel.Search.Clear(); view.Focus(); };
             section ??= PanelSection.Pages;
@@ -335,10 +377,7 @@ internal sealed partial class MainWindow
 
     public async Task CloseTabAsync(DocTab tab)
     {
-        await FinishEditorAsync();
-        await IdleAsync();
-        if (!_tabs.Contains(tab)) return;
-        if (tab.IsModified && !await MayCloseAsync([tab])) return;
+        if (!await MayCloseAsync(() => _tabs.Where(t => t == tab))) return;
         var index = _tabs.IndexOf(tab);
         if (index < 0) return;
         Remember(tab);
@@ -349,8 +388,49 @@ internal sealed partial class MainWindow
         if (tab.Document is { } document) await document.CloseAsync();
     }
 
-    /// <summary>Asks what to do with unsaved changes. True when the tabs may close.</summary>
-    private async Task<bool> MayCloseAsync(IReadOnlyList<DocTab> unsaved)
+    private bool _isClosing;
+
+    /// <summary>
+    /// True when the tabs may close. The user can go on working while a file is written, so after that everything is
+    /// looked at again.
+    /// </summary>
+    private async Task<bool> MayCloseAsync(Func<IEnumerable<DocTab>> closing)
+    {
+        // Closing twice while a file is written would ask the same question twice.
+        if (_isClosing) return false;
+        _isClosing = true;
+        try { return await FinishAllAsync(closing); }
+        finally { _isClosing = false; }
+    }
+
+    private async Task<bool> FinishAllAsync(Func<IEnumerable<DocTab>> closing)
+    {
+        while (true)
+        {
+            await FinishEditorAsync();
+            await IdleAsync();
+            // A line that could not be changed is now in a new card, which the user has not seen yet.
+            if (_editing is not null) return false;
+            if (closing().Any(t => t.IsSaving))
+            {
+                Notify("儲存中，完成後就會關閉…");
+                foreach (var tab in closing().ToArray()) await SavedAsync(tab);
+                continue;
+            }
+            var unsaved = closing().Where(t => t.IsModified).ToArray();
+            if (unsaved.Length > 0)
+            {
+                if (await AskAboutAsync(unsaved) is not { } answer) continue;
+                if (!answer) return false;
+            }
+            var marked = closing().Where(t => t.HasUnusedMarks && t.Marks.Count > 0).Select(t => t.Name).ToArray();
+            return marked.Length == 0 || await Dialogs.ConfirmAsync(this, "標示還沒使用",
+                $"{string.Join("、", marked)} 有標示要清除的範圍，但還沒有產生新檔。關閉後標示會消失，原檔裡的機密資料也還在。", "仍要關閉", "返回");
+        }
+    }
+
+    /// <summary>Asks what to do with unsaved changes. Null when they were saved.</summary>
+    private async Task<bool?> AskAboutAsync(DocTab[] unsaved)
     {
         var names = string.Join("、", unsaved.Select(t => t.Name));
         var answer = await Dialogs.ChooseAsync(this, "修改還沒儲存", $"{names} 有還沒儲存的修改，要先儲存嗎？",
@@ -358,7 +438,7 @@ internal sealed partial class MainWindow
         if (answer != 2) return answer == 1;
         foreach (var tab in unsaved)
             if (!await SaveAsync(tab)) return false;
-        return true;
+        return null;
     }
 
     protected override void OnClosed(EventArgs e)
@@ -373,7 +453,7 @@ internal sealed partial class MainWindow
         SaveSettings();
         SaveState();
         if (_closeConfirmed || _options.SelfTestFolder is not null) return;
-        if (!_tabs.Any(t => t.IsModified) && _printing is null && _editing is null && _changing.CurrentCount > 0) return;
+        if (!_tabs.Any(t => t.IsModified || t.IsSaving || t.HasUnusedMarks) && _printing is null && _editing is null && _changing.CurrentCount > 0) return;
         e.Cancel = true;
         _ = RunSafely(async () =>
         {
@@ -382,10 +462,7 @@ internal sealed partial class MainWindow
                 await Dialogs.ShowAsync(this, "正在列印", "列印還沒完成，請等列印結束或先按「取消」。");
                 return;
             }
-            await FinishEditorAsync();
-            await IdleAsync();
-            var unsaved = _tabs.Where(t => t.IsModified).ToArray();
-            if (unsaved.Length > 0 && !await MayCloseAsync(unsaved)) return;
+            if (!await MayCloseAsync(() => _tabs)) return;
             _closeConfirmed = true;
             Close();
         });

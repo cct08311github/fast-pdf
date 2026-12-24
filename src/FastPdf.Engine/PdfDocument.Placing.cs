@@ -56,7 +56,13 @@ public sealed partial class PdfDocument
                 TakeAway(p, item.Id);
                 Generate(_version, p);
             }
-            Do(page);
+            try { Do(page); }
+            catch
+            {
+                // The page stays loaded, and the next change would write what is there already.
+                TakeAway(page, item.Id);
+                throw;
+            }
             Record(new Edit(item.Page, Do, Undo));
             ForgetText(item.Page, false);
             return true;
@@ -88,14 +94,20 @@ public sealed partial class PdfDocument
         static PageRect Grown(PlacedText t) => new(t.Bounds.X - t.Size, t.Bounds.Y - t.Size / 2, t.Bounds.Width + 2 * t.Size, t.Bounds.Height + t.Size);
     }
 
-    private static void Generate(FileVersion version, nint page)
+    private static void CheckPages(FileVersion version)
     {
         if (!EveryPageExists(version.Doc)) throw new InvalidOperationException("這份 PDF 有些頁面已經損壞，所以不能加上文字或修改內容。");
+    }
+
+    private static void Generate(FileVersion version, nint page)
+    {
+        CheckPages(version);
         if (Native.FPDFPage_GenerateContent(page) == 0) throw new InvalidOperationException("無法修改這一頁。");
     }
 
     private void Draw(nint page, PlacedText item, IReadOnlyList<PlacedRun> runs)
     {
+        CheckPages(_version);
         var display = DisplayMatrix(page, item.Page);
         var mark = (item.Id, item.Encode());
         if (item.Cover is { } cover)
@@ -123,14 +135,24 @@ public sealed partial class PdfDocument
     private void InsertText(nint page, FontRun run, Affine matrix, double size, (uint R, uint G, uint B, uint Alpha) color, (string Id, string Data)? mark)
     {
         var obj = NewText(_version, run, matrix, size, color);
-        if (mark is { } m) Mark(obj, m);
+        try { if (mark is { } m) Mark(obj, m); }
+        catch
+        {
+            Native.FPDFPageObj_Destroy(obj);
+            throw;
+        }
         Native.FPDFPage_InsertObject(page, obj);
     }
 
     private static nint NewText(FileVersion version, FontRun run, Affine matrix, double size, (uint R, uint G, uint B, uint Alpha) color)
     {
         var obj = Native.FPDFPageObj_CreateTextObj(version.Doc, FontIn(version, run.Font), (float)size);
-        if (obj == 0 || Native.FPDFText_SetText(obj, run.Text) == 0) throw new InvalidOperationException("無法加上文字。");
+        if (obj == 0) throw new InvalidOperationException("無法加上文字。");
+        if (Native.FPDFText_SetText(obj, run.Text) == 0)
+        {
+            Native.FPDFPageObj_Destroy(obj);
+            throw new InvalidOperationException("無法加上文字。");
+        }
         Native.FPDFPageObj_SetMatrix(obj, ToNative(matrix));
         Native.FPDFPageObj_SetFillColor(obj, color.R, color.G, color.B, color.Alpha);
         return obj;

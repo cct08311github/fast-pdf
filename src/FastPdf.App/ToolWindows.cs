@@ -31,7 +31,12 @@ internal abstract class ToolWindow : Window
             _go.IsEnabled = false;
             try { await RunAsync(stop.Token); }
             catch (OperationCanceledException) { Tell(Cancelled); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException) { Tell($"沒有完成。{Problems.Explain(e)}"); }
+            catch (Exception e)
+            {
+                // Nobody waits for a click, so anything that got past here would end the program.
+                Timing.Log($"error in {GetType().Name}: {e.GetType().Name}");
+                Tell($"沒有完成。{Problems.Explain(e)}");
+            }
             finally
             {
                 _running = null;
@@ -185,19 +190,21 @@ internal sealed class MergeWindow : ToolWindow
 
     protected override async Task RunAsync(CancellationToken ct)
     {
-        if (_entries.Count < 2)
+        // The list can still change while the files are joined.
+        var entries = _entries.ToArray();
+        if (entries.Length < 2)
         {
             Tell("請至少加入兩個檔案。");
             return;
         }
-        if (await AskOutputAsync("合併後的檔案", Path.GetFileNameWithoutExtension(_entries[0].Path) + "-合併", _entries[0].Path) is not { } output) return;
-        if (_entries.Any(e => PageTools.SamePath(e.Path, output)))
+        if (await AskOutputAsync("合併後的檔案", Path.GetFileNameWithoutExtension(entries[0].Path) + "-合併", entries[0].Path) is not { } output) return;
+        if (entries.Any(e => PageTools.SamePath(e.Path, output)))
         {
             Tell("新檔案不能蓋掉要合併的檔案，請換一個檔名。");
             return;
         }
         Tell("合併中…");
-        await _tools.MergeAsync([.. _entries.Select(e => e.Path)], output, overwrite: true, ct);
+        await _tools.MergeAsync([.. entries.Select(e => e.Path)], output, overwrite: true, ct);
         Finish(output);
     }
 }
@@ -249,7 +256,7 @@ internal sealed class SplitWindow : ToolWindow
             Tell($"範圍看不懂，或超出 1 到 {_document.PageCount} 頁。");
             return;
         }
-        var start = Attachments.IsCopy(_document.FilePath) ? null : await StorageProvider.TryGetFolderFromPathAsync(Path.GetDirectoryName(_document.FilePath)!);
+        var start = Attachments.IsCopy(_document.FilePath) ? null : await MainWindow.FolderOfAsync(this, _document.FilePath);
         var picked = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = $"{parts.Count} 個新檔案要放在哪裡", SuggestedStartLocation = start });
         if (picked.Count == 0 || picked[0].TryGetLocalPath() is not { } folder) return;
         Tell($"拆分中 0 / {parts.Count}");

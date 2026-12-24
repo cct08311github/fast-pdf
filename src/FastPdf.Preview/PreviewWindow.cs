@@ -83,7 +83,13 @@ internal sealed class PreviewWindow
             try
             {
                 Marshal.ThrowExceptionForHR(Win32.CoGetInterfaceAndReleaseStream(package, in streamId, out var own));
-                var document = await PdfDocument.OpenAsync(new StreamSource(own)).ConfigureAwait(false);
+                var source = new StreamSource(own);
+                if (_closing.IsCancellationRequested)
+                {
+                    await source.DisposeAsync().ConfigureAwait(false);
+                    return;
+                }
+                var document = await PdfDocument.OpenAsync(source).ConfigureAwait(false);
                 _document = document;
                 _sizesChanged = true;
                 Tell();
@@ -329,12 +335,19 @@ internal sealed class PreviewWindow
             var memory = Win32.CreateCompatibleDC(dc);
             var picture = Win32.CreateCompatibleBitmap(dc, _width, _height);
             var before = Win32.SelectObject(memory, picture);
-            Draw(memory);
-            const uint copy = 0x00CC0020;
-            Win32.BitBlt(dc, 0, 0, _width, _height, memory, 0, 0, copy);
-            Win32.SelectObject(memory, before);
-            Win32.DeleteObject(picture);
-            Win32.DeleteDC(memory);
+            try
+            {
+                if (memory == 0 || picture == 0) return;
+                Draw(memory);
+                const uint copy = 0x00CC0020;
+                Win32.BitBlt(dc, 0, 0, _width, _height, memory, 0, 0, copy);
+            }
+            finally
+            {
+                Win32.SelectObject(memory, before);
+                Win32.DeleteObject(picture);
+                Win32.DeleteDC(memory);
+            }
         }
         finally { Win32.EndPaint(Handle, in paint); }
     }

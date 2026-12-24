@@ -323,6 +323,7 @@ internal sealed class PageGrid : Control
     {
         InvalidateMeasure();
         Choose(chosen);
+        _anchor = _chosen.Count > 0 ? _chosen.Min() : 0;
         Update();
     }
 }

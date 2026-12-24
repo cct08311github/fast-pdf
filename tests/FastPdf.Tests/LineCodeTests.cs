@@ -1,0 +1,157 @@
+using System.Buffers.Binary;
+using System.Text;
+using FastPdf.Engine;
+using Xunit;
+
+namespace FastPdf.Tests;
+
+/// <summary>Changing lines whose character codes are not one for one with their characters.</summary>
+public sealed class LineCodeTests : IDisposable
+{
+    private readonly string _dir = Directory.CreateTempSubdirectory("fastpdf").FullName;
+
+    public LineCodeTests()
+    {
+        var path = Environment.GetEnvironmentVariable("FASTPDF_TEST_QPDF");
+        Assert.SkipWhen(path is null, "FASTPDF_TEST_QPDF is not set.");
+        Qpdf.Shared = new Qpdf(path!);
+    }
+
+    public void Dispose() => Directory.Delete(_dir, true);
+
+    private static byte[] Text(string text) => Encoding.Latin1.GetBytes(text);
+
+    /// <summary>One page. Font F has one byte for a character, and font W has two. In both, code 1 is "fi" in one.</summary>
+    private async Task<PdfDocument> Open(string content)
+    {
+        const string wide = "1 beginbfchar <0001> <00660069> endbfchar 1 beginbfrange <0020> <007E> <0020> endbfrange";
+        const string narrow = "3 beginbfchar <01> <00660069> <02> <FFFD> <03> <FFFD> endbfchar 1 beginbfrange <20> <7E> <0020> endbfrange";
+        static string Map(string codes, string range) =>
+            $"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /A def /CMapType 2 def 1 begincodespacerange {range} endcodespacerange {codes} endcmap end end";
+        var path = Path.Combine(_dir, "line.pdf");
+        await File.WriteAllBytesAsync(path, MadeFile.Pdf(new SortedDictionary<int, byte[]>
+        {
+            [1] = Text("<< /Type /Catalog /Pages 2 0 R >>"),
+            [2] = Text("<< /Type /Pages /Count 1 /Kids [3 0 R] >>"),
+            [3] = Text("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 200] /Resources << /Font << /F 5 0 R /W 6 0 R /B 11 0 R >> >> /Contents 4 0 R >>"),
+            [4] = MadeFile.Stream("", Text(content)),
+            [5] = Text("<< /Type /Font /Subtype /TrueType /BaseFont /Arial /Encoding /WinAnsiEncoding /ToUnicode 9 0 R /FontDescriptor 10 0 R " +
+                       $"/FirstChar 1 /LastChar 126 /Widths [{string.Join(' ', Enumerable.Repeat(600, 126))}] >>"),
+            [6] = Text("<< /Type /Font /Subtype /Type0 /BaseFont /Arial /Encoding /Identity-H /DescendantFonts [7 0 R] /ToUnicode 8 0 R >>"),
+            [7] = Text("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Arial /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 600 /FontDescriptor 10 0 R >>"),
+            [8] = MadeFile.Stream("", Text(Map(wide, "<0000> <FFFF>"))),
+            [9] = MadeFile.Stream("", Text(Map(narrow, "<00> <FF>"))),
+            [10] = Text("<< /Type /FontDescriptor /FontName /Arial /Flags 32 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 >>"),
+            // An older Chinese font: one byte for a Latin letter, two for a Chinese one.
+            [11] = Text("<< /Type /Font /Subtype /Type0 /BaseFont /MingLiU /Encoding /ETen-B5-H /DescendantFonts [12 0 R] >>"),
+            [12] = Text("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /MingLiU /CIDSystemInfo << /Registry (Adobe) /Ordering (CNS1) /Supplement 0 >> /DW 1000 /FontDescriptor 10 0 R >>"),
+        }));
+        return await PdfDocument.OpenAsync(path);
+    }
+
+    private static string Wide(string text) => $"<{string.Concat(text.Select(c => ((int)c).ToString("X4")))}>";
+
+    private static async Task<TextLine> Line(PdfDocument doc, string part) => Assert.Single((await doc.GetContentAsync(0)).Lines, l => l.Text.Contains(part));
+
+    private readonly List<string> _asked = [];
+
+    private IReadOnlyList<FontRun> Choose(string text, string like, bool bold, bool serif)
+    {
+        _asked.Add(text);
+        return [new FontRun(text, EditingTests.Font, Measure(text))];
+    }
+
+    /// <summary>What follows only keeps its place when the real widths are known. They are in the tables cmap and hmtx.</summary>
+    private static double Measure(string text)
+    {
+        var font = EditingTests.Font.Bytes;
+        int Short(int at) => BinaryPrimitives.ReadUInt16BigEndian(font.AsSpan(at));
+        int Long(int at) => BinaryPrimitives.ReadInt32BigEndian(font.AsSpan(at));
+        int Table(string tag) => Enumerable.Range(0, Short(4)).Select(i => 12 + 16 * i).Where(r => Encoding.ASCII.GetString(font, r, 4) == tag).Select(r => Long(r + 8)).Single();
+        var (map, metrics) = (Table("cmap"), Table("hmtx"));
+        var (perEm, wide) = (Short(Table("head") + 18), Short(Table("hhea") + 34));
+        var format4 = Enumerable.Range(0, Short(map + 2)).Select(i => map + Long(map + 4 + 8 * i + 4)).First(t => Short(t) == 4);
+        var segments = Short(format4 + 6) / 2;
+        return text.Sum(c =>
+        {
+            var segment = Enumerable.Range(0, segments).First(i => Short(format4 + 14 + 2 * i) >= c);
+            var starts = format4 + 16 + 2 * segments + 2 * segment;
+            var offset = starts + 4 * segments;
+            var glyph = Short(offset) == 0 ? c + Short(starts + 2 * segments) & 0xFFFF : Short(offset + Short(offset) + 2 * (c - Short(starts)));
+            // PDFium writes whole thousandths.
+            return Math.Floor(Short(metrics + 4 * Math.Min(glyph, wide - 1)) * 1000.0 / perEm) / 1000;
+        });
+    }
+
+    [Fact]
+    public async Task A_ligature_alone_does_not_make_a_font_look_like_one_byte_codes()
+    {
+        var doc = await Open($"BT /W 20 Tf 40 150 Td {Wide("abcde")} Tj ET BT /W 20 Tf 40 100 Td <0001> Tj ET");
+        await doc.ChangeLineAsync(await Line(doc, "abcde"), "abcdeif", Choose);
+        Assert.Equal("abcdeif", (await Line(doc, "abcde")).Text.Trim());
+        Assert.Equal(["if"], _asked.Distinct());
+        await doc.CloseAsync();
+    }
+
+    [Fact]
+    public async Task Text_that_is_typed_again_starts_where_it_started_and_so_does_what_follows()
+    {
+        var doc = await Open("BT /F 20 Tf 40 150 Td [(o\\001ce 100) -6000] TJ (behind) Tj 0 -50 Td [-4000 (o\\001ce 200) -6000] TJ (after) Tj ET");
+        foreach (var (find, last) in new[] { ("100", "behind"), ("200", "after") })
+        {
+            var (line, next) = (await Line(doc, find), await Line(doc, last));
+            var wanted = line.Text.Replace("00", "50");
+            await doc.ChangeLineAsync(line, wanted, Choose);
+            var (changed, still) = (await Line(doc, "50"), await Line(doc, last));
+            Assert.Equal(wanted.Trim(), changed.Text.Trim());
+            Assert.Equal(line.Bounds.X, changed.Bounds.X, 1.5);
+            Assert.Equal(next.Bounds.X, still.Bounds.X, 0.2);
+            await doc.UndoAsync();
+        }
+        await doc.CloseAsync();
+    }
+
+    [Fact]
+    public async Task Room_at_the_end_of_a_line_stays()
+    {
+        var doc = await Open($"BT /W 20 Tf 40 150 Td [{Wide("total 100")} -6000] TJ {Wide("after")} Tj ET");
+        var next = await Line(doc, "after");
+        await doc.ChangeLineAsync(await Line(doc, "total"), "total 1000", Choose);
+        Assert.Equal("total 1000", (await Line(doc, "total")).Text.Trim());
+        Assert.Equal(next.Bounds.X, (await Line(doc, "after")).Bounds.X, 0.2);
+        await doc.CloseAsync();
+    }
+
+    [Fact]
+    public async Task A_font_with_codes_of_two_sizes_keeps_its_letters()
+    {
+        var doc = await Open("BT /B 20 Tf 40 150 Td (total 100) Tj ET BT /B 20 Tf 40 100 Td <A4A4A4E5A4A4A4E5A4A4> Tj ET");
+        await doc.ChangeLineAsync(await Line(doc, "中"), "中文中文", Choose);
+        Assert.Equal("中文中文", (await Line(doc, "中")).Text.Trim());
+        Assert.Empty(_asked);
+        await doc.CloseAsync();
+    }
+
+    [Fact]
+    public async Task Room_next_to_an_empty_text_counts_too()
+    {
+        var doc = await Open($"BT /W 20 Tf 40 150 Td [<> -6000 {Wide("total 100")} <>] TJ {Wide(" after")} Tj ET BT /W 20 Tf 40 100 Td [{Wide("abc")} -6000 <>] TJ {Wide("xyz")} Tj ET");
+        var (line, other) = (await Line(doc, "total"), await Line(doc, "abc"));
+        await doc.ChangeLineAsync(line, line.Text.Trim().Replace("100", "200"), Choose);
+        Assert.Equal(line.Bounds.X, (await Line(doc, "200")).Bounds.X, 0.5);
+        await doc.ChangeLineAsync(await Line(doc, "abc"), other.Text.Trim().Replace("abc", "xbc"), Choose);
+        Assert.Equal(other.Bounds.Width, (await Line(doc, "xbc")).Bounds.Width, 2.0);
+        await doc.CloseAsync();
+    }
+
+    [Fact]
+    public async Task A_line_with_characters_nobody_can_name_is_not_typed_again()
+    {
+        var doc = await Open("BT /F 20 Tf 40 150 Td (o\\001ce \\002\\003 x) Tj ET");
+        var line = await Line(doc, "ce");
+        var at = line.Text.IndexOf('\uFFFD');
+        Assert.Equal(2, line.Text.Count(c => c == '\uFFFD'));
+        await Assert.ThrowsAsync<ContentChangeException>(() => doc.ChangeLineAsync(line, line.Text.Remove(at, 1), Choose));
+        await doc.CloseAsync();
+    }
+}

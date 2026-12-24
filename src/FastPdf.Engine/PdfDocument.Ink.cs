@@ -37,11 +37,21 @@ public sealed partial class PdfDocument
         return ok;
     }
 
+    /// <summary>Null when this is not a drawing from <see cref="InkDrawing"/>.</summary>
+    private static string? Recolored(string drawing, PdfColor color)
+    {
+        const string end = " RG ";
+        var at = drawing.IndexOf(end, StringComparison.Ordinal);
+        return drawing.StartsWith("q ", StringComparison.Ordinal) && drawing.EndsWith('Q') && at is > 0 and < 40 ? StartOfInk(color) + drawing[(at + end.Length)..] : null;
+    }
+
+    private static string StartOfInk(PdfColor color) => string.Create(CultureInfo.InvariantCulture, $"q {color.R / 255.0:0.###} {color.G / 255.0:0.###} {color.B / 255.0:0.###} RG ");
+
     /// <summary>Other readers draw exactly this. A line with one point is a dot.</summary>
     private static string InkDrawing(FsPointF[][] lines, float width, PdfColor color)
     {
         var text = new StringBuilder();
-        text.Append(CultureInfo.InvariantCulture, $"q {color.R / 255.0:0.###} {color.G / 255.0:0.###} {color.B / 255.0:0.###} RG {width:0.###} w 1 J 1 j\n");
+        text.Append(StartOfInk(color)).Append(CultureInfo.InvariantCulture, $"{width:0.###} w 1 J 1 j\n");
         foreach (var line in lines)
         {
             text.Append(CultureInfo.InvariantCulture, $"{line[0].X:0.##} {line[0].Y:0.##} m\n");

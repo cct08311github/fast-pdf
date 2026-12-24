@@ -17,13 +17,14 @@ internal sealed record GrayPicture(byte[] Pixels, int Width, int Height)
     /// <summary>0 for the same page, 1 for pages that have nothing in common: how much of what is printed on them differs.</summary>
     public static double Distance(GrayPicture a, GrayPicture b, CancellationToken ct)
     {
-        var (changed, sx, sy) = Changes(a, b, ct);
+        var (changed, sx, sy, startX, startY) = Changes(a, b, ct);
         var (different, printed) = (0, 0);
         for (var row = 0; row < changed.GetLength(0); row++)
             for (var column = 0; column < changed.GetLength(1); column++)
             {
                 if (changed[row, column]) different++;
-                if (changed[row, column] || a.HasInk(column * CellSize, row * CellSize) || b.HasInk(column * CellSize + sx, row * CellSize + sy)) printed++;
+                var (x, y) = (startX + column * CellSize, startY + row * CellSize);
+                if (changed[row, column] || a.HasInk(x, y) || b.HasInk(x + sx, y + sy)) printed++;
             }
         return printed == 0 ? 0 : (double)different / printed;
     }
@@ -42,11 +43,11 @@ internal sealed record GrayPicture(byte[] Pixels, int Width, int Height)
     /// </summary>
     public static List<(PageRect Old, PageRect New)> Compare(GrayPicture a, GrayPicture b, CancellationToken ct)
     {
-        var (changed, sx, sy) = Changes(a, b, ct);
+        var (changed, sx, sy, startX, startY) = Changes(a, b, ct);
         var regions = Join(Regions(changed));
         // So many are no help: something else is printed there.
         if (regions.Count > MostRegions) regions = [(regions.Min(r => r.Left), regions.Min(r => r.Top), regions.Max(r => r.Right), regions.Max(r => r.Bottom))];
-        return [.. regions.Select(r => (r.Left - 1, r.Top - 1, r.Right + 1, r.Bottom + 1)).Select(r => (Part(a, r, 0, 0), Part(b, r, sx, sy)))];
+        return [.. regions.Select(r => (r.Left - 1, r.Top - 1, r.Right + 1, r.Bottom + 1)).Select(r => (Part(a, r, startX, startY), Part(b, r, startX + sx, startY + sy)))];
 
         static PageRect Part(GrayPicture p, (int Left, int Top, int Right, int Bottom) r, int dx, int dy)
         {
@@ -56,19 +57,21 @@ internal sealed record GrayPicture(byte[] Pixels, int Width, int Height)
         }
     }
 
-    /// <summary>Which cells differ, and how far the second picture is moved. Both must be clean.</summary>
-    private static (bool[,] Changed, int X, int Y) Changes(GrayPicture a, GrayPicture b, CancellationToken ct)
+    /// <summary>Which cells differ, how far the second picture is moved, and where the first cell is. Both must be clean.</summary>
+    private static (bool[,] Changed, int X, int Y, int StartX, int StartY) Changes(GrayPicture a, GrayPicture b, CancellationToken ct)
     {
         var (sx, sy) = Shift(a.Smaller(), b.Smaller(), 0, 0, FarthestCoarse, ct);
         (sx, sy) = Shift(a, b, sx * Coarse, sy * Coarse, Coarse, ct);
 
-        int columns = (Math.Max(a.Width, b.Width - sx) + CellSize - 1) / CellSize, rows = (Math.Max(a.Height, b.Height - sy) + CellSize - 1) / CellSize;
+        // The second picture can also reach past the left and upper edges of the first one.
+        int startX = -(Math.Max(0, sx) + CellSize - 1) / CellSize * CellSize, startY = -(Math.Max(0, sy) + CellSize - 1) / CellSize * CellSize;
+        int columns = (Math.Max(a.Width, b.Width - sx) - startX + CellSize - 1) / CellSize, rows = (Math.Max(a.Height, b.Height - sy) - startY + CellSize - 1) / CellSize;
         var changed = new bool[rows, columns];
         Parallel.For(0, rows, new ParallelOptions { CancellationToken = ct }, row =>
         {
-            for (var column = 0; column < columns; column++) changed[row, column] = Differs(a, b, column * CellSize, row * CellSize, sx, sy);
+            for (var column = 0; column < columns; column++) changed[row, column] = Differs(a, b, startX + column * CellSize, startY + row * CellSize, sx, sy);
         });
-        return (changed, sx, sy);
+        return (changed, sx, sy, startX, startY);
     }
 
     private int At(int x, int y) => (uint)x < (uint)Width && (uint)y < (uint)Height ? Pixels[y * Width + x] : 255;

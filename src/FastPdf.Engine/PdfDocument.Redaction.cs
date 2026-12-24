@@ -13,6 +13,9 @@ public sealed record RedactionResult(int Areas, IReadOnlyList<int> Pages, IReadO
 /// <summary>Words that were marked in one place and also stand in others.</summary>
 public sealed record RepeatedText(string Text, IReadOnlyList<SearchHit> Hits);
 
+/// <param name="Skipped">How many marked lines were not looked for.</param>
+public sealed record RepeatedTexts(IReadOnlyList<RepeatedText> Found, int Skipped);
+
 /// <summary>What a page holds that may be personal data. Not checked means that a person has to look at the page.</summary>
 public sealed record PersonalDataPage(IReadOnlyList<PersonalDataHit> Hits, bool IsChecked);
 
@@ -43,15 +46,21 @@ public sealed partial class PdfDocument
         }
     }, ct);
 
-    /// <summary>Finds the words of the marked areas in places that are not marked.</summary>
-    public async Task<IReadOnlyList<RepeatedText>> FindUnmarkedAsync(IReadOnlyList<RedactionArea> areas, IProgress<int>? progress = null, CancellationToken ct = default)
+    /// <summary>Finds the words of the marked areas in places that are not marked. Very many or very long ones are left out and counted.</summary>
+    public async Task<RepeatedTexts> FindUnmarkedAsync(IReadOnlyList<RedactionArea> areas, IProgress<int>? progress = null, CancellationToken ct = default)
     {
         const int longest = 200, mostTexts = 300;
         var texts = new Dictionary<string, string>();
+        var skipped = new HashSet<string>();
         foreach (var group in areas.GroupBy(a => a.Page))
             foreach (var text in await PdfWorker.Shared.RunAsync(PdfPriority.Search, () => TextsUnder(group.Key, group), ct).ConfigureAwait(false))
-                if (FoldedText.FoldQuery(text) is { Length: <= longest } folded && IsTelling(folded) && texts.Count < mostTexts) texts.TryAdd(folded, text.Trim());
-        if (texts.Count == 0) return [];
+            {
+                var folded = FoldedText.FoldQuery(text);
+                if (!IsTelling(folded) || texts.ContainsKey(folded)) continue;
+                if (folded.Length <= longest && texts.Count < mostTexts) texts.Add(folded, text.Trim());
+                else skipped.Add(folded);
+            }
+        if (texts.Count == 0) return new RepeatedTexts([], skipped.Count);
         var found = texts.ToDictionary(t => t.Key, _ => new List<SearchHit>());
         var marked = areas.ToLookup(a => a.Page, a => a.Bounds);
         for (var page = 0; page < PageCount; page++)
@@ -61,7 +70,7 @@ public sealed partial class PdfDocument
                     if (!hit.Rects.All(r => marked[page].Any(a => CoversMiddle(a, r)))) found[folded].Add(hit);
             progress?.Report(page + 1);
         }
-        return [.. found.Where(f => f.Value.Count > 0).Select(f => new RepeatedText(texts[f.Key], f.Value))];
+        return new RepeatedTexts([.. found.Where(f => f.Value.Count > 0).Select(f => new RepeatedText(texts[f.Key], f.Value))], skipped.Count);
 
         // One short number or one character is in too many places to say anything.
         static bool IsTelling(string text) => text.Length >= 4 || text.Length >= 2 && text.All(c => c >= 0x2E80);
@@ -99,7 +108,7 @@ public sealed partial class PdfDocument
         Func<byte[], int, int, byte[]?>? jpeg = null, IProgress<int>? progress = null, CancellationToken ct = default)
     {
         if (areas.Count == 0 && !allPictures) throw new ArgumentException("No areas.", nameof(areas));
-        if (areas.Any(a => a.Page < 0 || a.Page >= PageCount)) throw new ArgumentOutOfRangeException(nameof(areas));
+        if (areas.Any(a => a.Page < 0 || a.Page >= PageCount || !(a.Bounds is { Width: > 0, Height: > 0 }))) throw new ArgumentOutOfRangeException(nameof(areas));
         if (!CanEditContent) throw new InvalidOperationException("這份 PDF 的權限設定不允許修改內容。");
         path = Path.GetFullPath(path);
         if (FilePath.Length > 0 && PageTools.SamePath(path, FilePath)) throw new PageToolException(PageToolError.ReplacesSource, "The new file cannot replace its source.");
@@ -110,7 +119,9 @@ public sealed partial class PdfDocument
         var pictures = Enumerable.Range(0, PageCount).Where(p => allPictures || marked.Contains(p)).ToHashSet();
         var others = new SortedSet<int>();
         var original = TemporaryPath();
-        var draft = Path.Combine(Path.GetDirectoryName(path)!, $".{Guid.NewGuid():N}.tmp");
+        // Others may read the folder of the new file, so nothing goes there before it is checked.
+        var draft = TemporaryPath();
+        var ready = Path.Combine(Path.GetDirectoryName(path)!, $".{Guid.NewGuid():N}.tmp");
         PdfDocument? source = null;
         try
         {
@@ -121,8 +132,8 @@ public sealed partial class PdfDocument
             await PdfWorker.Shared.RunAsync(PdfPriority.Print, source.RemoveNotes, ct).ConfigureAwait(false);
             while (true)
             {
-                await BuildAsync(qpdf, source, original, draft, pictures, marked, jpeg, progress, ct).ConfigureAwait(false);
-                var different = await CheckRedactedAsync(source, draft, pictures, marked, ct).ConfigureAwait(false);
+                var different = await BuildAsync(qpdf, source, original, draft, pictures, marked, jpeg, progress, ct).ConfigureAwait(false);
+                if (different.Count == 0) different = await CheckRedactedAsync(qpdf, source, draft, pictures, marked, ct).ConfigureAwait(false);
                 if (different.Count == 0) break;
                 // A second round can only add pages, so this ends.
                 foreach (var page in different)
@@ -132,19 +143,26 @@ public sealed partial class PdfDocument
                 }
                 File.Delete(draft);
             }
+            source.ThrowIfIncomplete();
             ct.ThrowIfCancellationRequested();
-            await PutInPlaceAsync(draft, path, overwrite: true).ConfigureAwait(false);
+            await Task.Run(() => File.Copy(draft, ready), ct).ConfigureAwait(false);
+            await PutInPlaceAsync(ready, path, overwrite: true).ConfigureAwait(false);
             return new RedactionResult(areas.Count, [.. marked.Select(g => g.Key).Order()], [.. others]);
         }
         finally
         {
-            if (source is not null) await source.CloseAsync().ConfigureAwait(false);
-            TryDelete(original);
-            TryDelete(draft);
+            try { if (source is not null) await source.CloseAsync().ConfigureAwait(false); }
+            finally
+            {
+                TryDelete(original);
+                TryDelete(draft);
+                TryDelete(ready);
+            }
         }
     }
 
-    private async Task BuildAsync(Qpdf qpdf, PdfDocument source, string original, string output, HashSet<int> pictures,
+    /// <summary>Returns the pages for which nobody can tell what they hide. There is no new file then.</summary>
+    private async Task<IReadOnlyList<int>> BuildAsync(Qpdf qpdf, PdfDocument source, string original, string output, HashSet<int> pictures,
         ILookup<int, PageRect> marked, Func<byte[], int, int, byte[]?>? jpeg, IProgress<int>? progress, CancellationToken ct)
     {
         var name = TemporaryPath();
@@ -167,9 +185,13 @@ public sealed partial class PdfDocument
             {
                 // Its own copy, because the notes and fields of these pages become part of the page.
                 var work = await OpenAsync(original, _password, prefetch: false).ConfigureAwait(false);
-                try { await PdfWorker.Shared.RunAsync(PdfPriority.Print, () => work.WritePlain(rest, kept), ct).ConfigureAwait(false); }
+                IReadOnlyList<int> layered;
+                try { layered = await PdfWorker.Shared.RunAsync(PdfPriority.Print, () => work.WritePlain(rest, kept), ct).ConfigureAwait(false); }
                 finally { await work.CloseAsync().ConfigureAwait(false); }
-                if (!await HiddenData.RemoveAsync(qpdf, kept, cleaned, ct).ConfigureAwait(false)) File.Move(kept, cleaned);
+                if (layered.Count > 0) return layered;
+                var found = await HiddenData.RemoveAsync(qpdf, kept, cleaned, ct).ConfigureAwait(false);
+                if (found.UnclearPages.Count > 0) return [.. found.UnclearPages.Select(p => rest[p])];
+                if (!found.Changed) File.Move(kept, cleaned);
             }
             // The pages in their old order, in a file that starts empty.
             var lines = new List<string> { "--empty", "--object-streams=generate", "--pages" };
@@ -188,6 +210,7 @@ public sealed partial class PdfDocument
             lines.Add("--");
             await File.WriteAllLinesAsync(options, lines, new System.Text.UTF8Encoding(false), ct).ConfigureAwait(false);
             await qpdf.RunAsync([$"@{options}", output], null, ct).ConfigureAwait(false);
+            return [];
         }
         finally
         {
@@ -268,11 +291,21 @@ public sealed partial class PdfDocument
         if (drawn) Generate(_version, page);
     }
 
-    /// <summary>Writes the pages into an empty document. Notes, fields and links stop being objects of their own.</summary>
-    private unsafe void WritePlain(int[] pages, string path)
+    /// <summary>
+    /// Writes the pages into an empty document. Notes, fields and links stop being objects of their own. Returns the pages
+    /// with marks on layers, and writes nothing then: a mark on a hidden layer would show in the new file.
+    /// </summary>
+    private unsafe IReadOnlyList<int> WritePlain(int[] pages, string path)
     {
         const int asShown = 0;
         RemoveNotes();
+        var layered = pages.Where(index => WithPage(index, page =>
+        {
+            var found = false;
+            for (var i = Native.FPDFPage_GetAnnotCount(page) - 1; i >= 0 && !found; i--) WithAnnot(page, i, annot => found = Native.FPDFAnnot_HasKey(annot, "OC") != 0);
+            return found;
+        })).ToArray();
+        if (layered.Length > 0) return layered;
         foreach (var index in pages)
             WithPage(index, page =>
             {
@@ -289,7 +322,9 @@ public sealed partial class PdfDocument
             fixed (int* list = pages)
                 if (Native.FPDF_ImportPagesByIndex(target.Doc, _doc, list, new CULong((nuint)pages.Length), 0) == 0 || Native.FPDF_GetPageCount(target.Doc) != pages.Length)
                     throw new InvalidOperationException("有些頁面已經損壞，無法複製到新檔。");
+            ThrowIfIncomplete();
             WriteTo(target.Doc, path, smallerFonts: false);
+            return [];
         }
         finally
         {
@@ -328,8 +363,9 @@ public sealed partial class PdfDocument
     /// Opens the new file and looks at every page. Returns the copied pages that look different, for example because a
     /// hidden layer became visible. Anything else that is wrong ends the work.
     /// </summary>
-    private async Task<List<int>> CheckRedactedAsync(PdfDocument source, string path, HashSet<int> pictures, ILookup<int, PageRect> marked, CancellationToken ct)
+    private async Task<List<int>> CheckRedactedAsync(Qpdf qpdf, PdfDocument source, string path, HashSet<int> pictures, ILookup<int, PageRect> marked, CancellationToken ct)
     {
+        if (!await HiddenData.IsCleanAsync(qpdf, path, $"{TemporaryPath()}.check", ct).ConfigureAwait(false)) throw new IOException("檢查時發現新檔裡還有不該留下的資料，已放棄。");
         PdfDocument check;
         try { check = await OpenAsync(path, null, prefetch: false).ConfigureAwait(false); }
         catch (PdfOpenException e) { throw new IOException("檢查時發現新檔打不開，已放棄。", e); }
@@ -344,8 +380,16 @@ public sealed partial class PdfDocument
             {
                 await PdfWorker.Shared.RunAsync(PdfPriority.Print, () => check.CheckPlain(page, pictures.Contains(page)), ct).ConfigureAwait(false);
                 var (now, width, height) = await check.PaintAsync(page, CompareDpi, ct).ConfigureAwait(false);
+                var narrow = new List<PageRect>();
                 foreach (var area in marked[page])
-                    if (!IsBlack(now, width, height, check.PageSizes[page], area)) throw new IOException($"檢查時發現第 {page + 1} 頁的標示範圍沒有完全塗黑，已放棄。");
+                    if (IsBlack(now, width, height, check.PageSizes[page], area) is not { } black) narrow.Add(area);
+                    else if (!black) throw NotBlack(page);
+                if (narrow.Count > 0)
+                {
+                    // No whole pixel lies in these, so look at the picture in its own size.
+                    var (large, largeWidth, largeHeight) = await check.PaintAsync(page, PictureDpi, ct).ConfigureAwait(false);
+                    if (!narrow.All(a => IsDarkInTheMiddle(large, largeWidth, largeHeight, check.PageSizes[page], a))) throw NotBlack(page);
+                }
                 if (pictures.Contains(page)) continue;
                 var (before, oldWidth, oldHeight) = await source.PaintAsync(page, CompareDpi, ct).ConfigureAwait(false);
                 if ((width, height) != (oldWidth, oldHeight) || LooksDifferent(before, now, width, height)) different.Add(page);
@@ -356,6 +400,8 @@ public sealed partial class PdfDocument
         {
             await check.CloseAsync().ConfigureAwait(false);
         }
+
+        static IOException NotBlack(int page) => new($"檢查時發現第 {page + 1} 頁的標示範圍沒有完全塗黑，已放棄。");
     }
 
     private void CheckPlain(int pageIndex, bool picture) => WithPage(pageIndex, page =>
@@ -374,15 +420,28 @@ public sealed partial class PdfDocument
         return ok ? true : throw new IOException($"檢查時發現第 {pageIndex + 1} 頁還有不該留下的資料，已放棄。");
     });
 
-    private static bool IsBlack(byte[] pixels, int width, int height, PageSize page, PageRect area)
+    /// <summary>Null when the area is so narrow that no whole pixel lies in it.</summary>
+    private static bool? IsBlack(byte[] pixels, int width, int height, PageSize page, PageRect area)
     {
         const byte nearlyBlack = 48;
         var (left, top, right, bottom) = PixelsOf(area, page, width, height, false);
+        if (right <= left || bottom <= top) return null;
         for (var y = top; y < bottom; y++)
             for (var x = left; x < right; x++)
                 for (var c = 0; c < 3; c++)
                     if (pixels[(y * width + x) * 4 + c] > nearlyBlack) return false;
         return true;
+    }
+
+    private static bool IsDarkInTheMiddle(byte[] pixels, int width, int height, PageSize page, PageRect area)
+    {
+        const byte dark = 128;
+        var (left, right, top, bottom) = (Math.Max(0, area.X), Math.Min(page.Width, area.X + area.Width), Math.Max(0, area.Y), Math.Min(page.Height, area.Y + area.Height));
+        // Nothing of an area beside the page can be in the file.
+        if (right <= left || bottom <= top) return true;
+        var (x, y) = (Math.Clamp((int)((left + right) / 2 * width / page.Width), 0, width - 1), Math.Clamp((int)((top + bottom) / 2 * height / page.Height), 0, height - 1));
+        var at = (y * width + x) * 4;
+        return pixels[at] < dark && pixels[at + 1] < dark && pixels[at + 2] < dark;
     }
 
     /// <summary>

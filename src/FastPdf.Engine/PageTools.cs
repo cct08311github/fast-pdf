@@ -1,6 +1,6 @@
 namespace FastPdf.Engine;
 
-public enum PageToolError { FileExists, ReplacesSource, Encrypted, NotAllowed, NotStarted, Failed }
+public enum PageToolError { FileExists, ReplacesSource, Encrypted, NotAllowed, NotStarted, Failed, TooMuch }
 
 /// <summary>The page tool stopped. With <see cref="PageToolError.Failed"/> the message comes from qpdf.</summary>
 public sealed class PageToolException(PageToolError error, string message) : IOException(message)
@@ -15,6 +15,9 @@ public sealed class PageToolException(PageToolError error, string message) : IOE
 public sealed class PageTools(Qpdf qpdf)
 {
     public PageTools(string path) : this(new Qpdf(path)) { }
+
+    /// <summary>Gives a finished file its name. An old file with that name keeps its permissions.</summary>
+    public static Task PutInPlaceAsync(string draft, string path) => PdfDocument.PutInPlaceAsync(draft, path, overwrite: true);
 
     public bool IsInstalled => qpdf.IsInstalled;
 
@@ -73,14 +76,14 @@ public sealed class PageTools(Qpdf qpdf)
         catch
         {
             // Half a set of parts would look like a complete one.
-            foreach (var path in outputs.Take(done)) File.Delete(path);
+            foreach (var path in outputs.Take(done)) PdfDocument.TryDelete(path);
             throw;
         }
         return outputs;
     }
 
     public static bool SamePath(string a, string b) =>
-        string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
+        string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(a)), Path.TrimEndingDirectorySeparator(Path.GetFullPath(b)), StringComparison.OrdinalIgnoreCase);
 
     private async Task RunAsync(IEnumerable<string> arguments, string? password, string output, bool overwrite, int pages, bool encrypted, CancellationToken ct)
     {
@@ -91,12 +94,11 @@ public sealed class PageTools(Qpdf qpdf)
         {
             await qpdf.RunAsync([.. arguments, temp], password, ct).ConfigureAwait(false);
             await CheckAsync(temp, password, pages, encrypted).ConfigureAwait(false);
-            if (overwrite && File.Exists(output)) File.Replace(temp, output, null, ignoreMetadataErrors: true);
-            else File.Move(temp, output, overwrite: false);
+            await PdfDocument.PutInPlaceAsync(temp, output, overwrite).ConfigureAwait(false);
         }
         finally
         {
-            File.Delete(temp);
+            PdfDocument.TryDelete(temp);
         }
     }
 

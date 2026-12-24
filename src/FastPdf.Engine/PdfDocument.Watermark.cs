@@ -25,6 +25,7 @@ public sealed partial class PdfDocument
             .Select(g => (Size: g.Key, Pages: g.Select(p => p + 1).Order().ToArray(), Marks: layout(g.Key))).ToArray();
         await RewriteAsync(pages[0], true, async (input, output) =>
         {
+            await CheckUnitsAsync(input, ct).ConfigureAwait(false);
             var marks = $"{output}.marks";
             var options = $"{output}.args";
             try
@@ -45,6 +46,31 @@ public sealed partial class PdfDocument
             }
         }, null, ct).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// A page of a very large drawing can count in units of several points. PDFium does not know them and qpdf does, so
+    /// things would end up in the wrong place.
+    /// </summary>
+    /// <param name="file">Written by PDFium, which never packs the entries of a page.</param>
+    private static async Task CheckUnitsAsync(string file, CancellationToken ct)
+    {
+        const int overlap = 40;
+        await using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 1, useAsync: true);
+        var buffer = new byte[1 << 20];
+        for (var kept = 0; await stream.ReadAsync(buffer.AsMemory(kept), ct).ConfigureAwait(false) is > 0 and var count;)
+        {
+            var data = System.Text.Encoding.Latin1.GetString(buffer, 0, kept + count);
+            foreach (System.Text.RegularExpressions.Match match in OwnUnit().Matches(data))
+                if (!double.TryParse(match.Groups[1].ValueSpan, System.Globalization.CultureInfo.InvariantCulture, out var unit) || unit != 1)
+                    throw new ContentChangeException("這份文件有頁面使用特殊的長度單位（常見於大型圖面），還不能加上這項內容。");
+            count += kept;
+            kept = Math.Min(overlap, count);
+            buffer.AsSpan(count - kept, kept).CopyTo(buffer);
+        }
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"/UserUnit\s*([0-9.+-]+)(?=[^0-9.])")]
+    private static partial System.Text.RegularExpressions.Regex OwnUnit();
 
     /// <summary>A small file with one page for every page size.</summary>
     private static unsafe void WriteMarks(string path, (PageSize Size, IReadOnlyList<WatermarkMark> Marks)[] pages)

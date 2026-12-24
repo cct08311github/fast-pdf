@@ -48,7 +48,7 @@ internal sealed partial class MainWindow
         }
         if (Inbox is null) return Task.CompletedTask;
         var window = _inboxWindow = new InboxWindow(Inbox);
-        window.Chosen += Open;
+        window.Chosen += path => _ = RunSafely(() => OpenNewestAsync(path));
         window.Closed += (_, _) => _inboxWindow = null;
         window.Show(this);
         _ = Inbox.LookAsync();

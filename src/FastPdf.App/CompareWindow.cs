@@ -174,7 +174,7 @@ internal sealed class CompareWindow : Window
         if (paths.Count >= 2)
         {
             // The one that was changed first is the old version, as long as nobody says otherwise.
-            var two = paths.Take(2).OrderBy(p => File.Exists(p) ? File.GetLastWriteTimeUtc(p) : DateTime.MaxValue).ToArray();
+            var two = await Task.Run(() => paths.Take(2).OrderBy(p => File.Exists(p) ? File.GetLastWriteTimeUtc(p) : DateTime.MaxValue).ToArray());
             await LoadAsync(_old, two[0]);
             await LoadAsync(_new, two[1]);
             return;
@@ -339,9 +339,11 @@ internal sealed class CompareWindow : Window
         try { result = await work; }
         catch (OperationCanceledException) { problem = "已停止比對。"; }
         catch (Exception e) when (e is IOException or InvalidOperationException) { problem = $"沒有完成比對。{Problems.Explain(e)}"; }
-        _running = null;
+        finally { _running = null; }
         if (_closed) return;
         Update();
+        // One of the files was changed for another one just as the comparison ended.
+        if (stop.IsCancellationRequested) result = null;
         if (result is not null) Show(result);
         if (problem is not null) _status.Text = problem;
     }

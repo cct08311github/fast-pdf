@@ -57,6 +57,7 @@ public sealed partial class PdfDocument
         var sorted = pages.OrderBy(p => p.Page).ToArray();
         await RewriteAsync(sorted[0].Page, true, async (input, output) =>
         {
+            await CheckUnitsAsync(input, ct).ConfigureAwait(false);
             var layer = $"{output}.text";
             var options = $"{output}.args";
             try
@@ -95,7 +96,9 @@ internal static class TextLayer
         StreamObject(EmptyFont.Data, $"/Length1 {EmptyFont.Data.Length} ");
         // Every code shows the same empty glyph, number 1. Some programs ignore characters that use number 0.
         StreamObject([.. Enumerable.Range(0, 0x20000).Select(i => (byte)(i & 1))], "");
-        StreamObject(Encoding.ASCII.GetBytes("""
+        // A range may only differ in its last byte, and a list may have at most a hundred. Some programs insist on that.
+        var ranges = string.Join('\n', Enumerable.Range(0, 256).Select(i => $"<{i:X2}00> <{i:X2}FF> <{i:X2}00>").Chunk(100).Select(c => $"{c.Length} beginbfrange\n{string.Join('\n', c)}\nendbfrange"));
+        StreamObject(Encoding.ASCII.GetBytes($"""
             /CIDInit /ProcSet findresource begin
             12 dict begin
             begincmap
@@ -105,9 +108,7 @@ internal static class TextLayer
             1 begincodespacerange
             <0000> <FFFF>
             endcodespacerange
-            1 beginbfrange
-            <0000> <FFFF> <0000>
-            endbfrange
+            {ranges}
             endcmap
             CMapName currentdict /CMap defineresource pop
             end
@@ -156,7 +157,7 @@ internal static class TextLayer
             text.Append($"/F0 {N(size)} Tf\n");
             foreach (var c in line.Characters)
             {
-                if (c.End <= c.Start || c.Text.Length == 0) continue;
+                if (c.End <= c.Start || c.Text.Length == 0 || size <= 0) continue;
                 var x = line.X + c.Start * cos - down * sin;
                 var y = page.Height - (line.Y + c.Start * sin + down * cos);
                 // Each character is made as wide as it is in the picture, so that a selection covers just that.

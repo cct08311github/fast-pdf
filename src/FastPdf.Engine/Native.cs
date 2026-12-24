@@ -113,10 +113,17 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial int FPDFPage_GetAnnotIndex(nint page, nint annot);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)] public static partial nint FPDFAnnot_GetLinkedAnnot(nint annot, string key);
     [LibraryImport(Lib)] public static partial int FPDFAnnot_GetFlags(nint annot);
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)] public static partial int FPDFAnnot_HasKey(nint annot, string key);
     [LibraryImport(Lib)] public static partial int FPDFAnnot_GetRect(nint annot, out FsRectF rect);
     [LibraryImport(Lib)] public static partial int FPDFAnnot_GetColor(nint annot, int type, out uint r, out uint g, out uint b, out uint a);
     [LibraryImport(Lib)] public static partial nuint FPDFAnnot_CountAttachmentPoints(nint annot);
     [LibraryImport(Lib)] public static partial int FPDFAnnot_GetAttachmentPoints(nint annot, nuint index, out FsQuad quad);
+    /// <summary>In quarter turns, clockwise.</summary>
+    [LibraryImport(Lib)] public static partial int FPDFPage_GetRotation(nint page);
+
+    /// <summary>In radians, clockwise, or -1.</summary>
+    [LibraryImport(Lib)] public static partial float FPDFText_GetCharAngle(nint text, int index);
+
     [LibraryImport(Lib)] public static partial int FPDFAnnot_SetAP(nint annot, int mode, char* value);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     public static partial CULong FPDFAnnot_GetStringValue(nint annot, string key, char* buffer, CULong bytes);
@@ -177,7 +184,7 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial int FPDFFont_GetGlyphWidth(nint font, uint character, float size, out float width);
     [LibraryImport(Lib)] public static partial int FPDFFont_GetWeight(nint font);
     [LibraryImport(Lib)] public static partial int FPDFFont_GetFlags(nint font);
-    [LibraryImport(Lib)] public static partial CULong FPDFFont_GetBaseFontName(nint font, byte* buffer, CULong bytes);
+    [LibraryImport(Lib)] public static partial nuint FPDFFont_GetBaseFontName(nint font, byte* buffer, nuint bytes);
     [LibraryImport(Lib)] public static partial nint FPDFPageObj_CreateTextObj(nint doc, nint font, float size);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf16)] public static partial int FPDFText_SetText(nint obj, string text);
     [LibraryImport(Lib)] public static partial nint FPDFTextObj_GetFont(nint obj);

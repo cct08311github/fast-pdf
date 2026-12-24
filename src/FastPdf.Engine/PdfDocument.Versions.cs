@@ -18,7 +18,7 @@ public sealed partial class PdfDocument
     private const int MaxVersions = 20;
 
     /// <summary>One file as PDFium has it open.</summary>
-    private sealed unsafe class FileVersion(IByteSource source)
+    private sealed unsafe class FileVersion(IByteSource source, PdfDocument? owner = null)
     {
         private const int FormInfoBytes = 1024;
         private GCHandle _handle;
@@ -32,9 +32,12 @@ public sealed partial class PdfDocument
         /// <summary>Fonts that were added to this version, by their key.</summary>
         public Dictionary<string, nint> Fonts { get; } = [];
 
+        /// <summary>Annotations that are hidden until a save really takes them out.</summary>
+        public HashSet<(int Page, int Index)> Deleted { get; } = [];
+
         public void Open(string? password)
         {
-            _handle = GCHandle.Alloc(Source);
+            _handle = GCHandle.Alloc(this);
             _access = (FileAccessStruct*)NativeMemory.AllocZeroed((nuint)sizeof(FileAccessStruct));
             _access->FileLen = new CULong((nuint)Source.Length);
             _access->GetBlock = &ReadBlock;
@@ -80,14 +83,25 @@ public sealed partial class PdfDocument
             if (_handle.IsAllocated) _handle.Free();
         }
 
+        private void CountFailedRead()
+        {
+            if (owner is not null) owner._failedReads++;
+        }
+
         // An exception must never cross into PDFium, so it becomes the failure value.
         [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
         private static int ReadBlock(void* param, CULong position, byte* buffer, CULong size)
         {
-            var source = (IByteSource)GCHandle.FromIntPtr((nint)param).Target!;
+            var version = (FileVersion)GCHandle.FromIntPtr((nint)param).Target!;
             if (size.Value > int.MaxValue) return 0;
-            try { return source.Read((long)position.Value, new Span<byte>(buffer, (int)size.Value)) ? 1 : 0; }
-            catch (Exception) { return 0; }
+            try
+            {
+                if (version.Source.Read((long)position.Value, new Span<byte>(buffer, (int)size.Value))) return 1;
+            }
+            catch (Exception) { }
+            // PDFium carries on as if the part were not in the file. A damaged file also asks for parts past its end.
+            if ((ulong)position.Value + size.Value <= (ulong)version.Source.Length) version.CountFailedRead();
+            return 0;
         }
     }
 
@@ -107,6 +121,7 @@ public sealed partial class PdfDocument
         var input = TemporaryPath();
         var output = TemporaryPath();
         FileVersion? next = null;
+        var isUsed = false;
         try
         {
             var stamp = await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () =>
@@ -116,7 +131,7 @@ public sealed partial class PdfDocument
                 return _changes;
             }, ct).ConfigureAwait(false);
             await rewrite(input, output).ConfigureAwait(false);
-            next = new FileVersion(await Task.Run(() => new TemporaryFileSource(output), ct).ConfigureAwait(false));
+            next = new FileVersion(await Task.Run(() => new TemporaryFileSource(output), ct).ConfigureAwait(false), this);
             await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () =>
             {
                 ThrowIfClosed();
@@ -126,6 +141,8 @@ public sealed partial class PdfDocument
                 if (Native.FPDF_GetPageCount(next.Doc) != PageCount || Native.FPDF_GetSecurityHandlerRevision(next.Doc) >= 0 != IsEncrypted)
                     throw new ContentChangeException("修改後的檔案和原檔不一致，已放棄這次修改。");
                 var before = _version;
+                // They were written along, still hidden.
+                next.Deleted.UnionWith(before.Deleted);
                 _version = next;
                 try { finish?.Invoke(before); }
                 catch
@@ -134,10 +151,10 @@ public sealed partial class PdfDocument
                     throw;
                 }
                 _versions.Add(next);
+                isUsed = true;
                 Record(new Edit(page, null, null, before, next, allPages));
                 ForgetText(page, allPages);
             }).ConfigureAwait(false);
-            next = null;
         }
         catch (PdfOpenException e)
         {
@@ -145,14 +162,20 @@ public sealed partial class PdfDocument
         }
         finally
         {
-            if (next is not null)
+            try
             {
-                await PdfWorker.Shared.RunAsync(PdfPriority.Visible, next.Free).ConfigureAwait(false);
-                await next.Source.DisposeAsync().ConfigureAwait(false);
+                if (next is not null && !isUsed)
+                {
+                    await PdfWorker.Shared.RunAsync(PdfPriority.Visible, next.Free).ConfigureAwait(false);
+                    await next.Source.DisposeAsync().ConfigureAwait(false);
+                }
+                TryDelete(input);
+                if (!isUsed) TryDelete(output);
             }
-            TryDelete(input);
-            if (next is not null || !_versions.Any(v => v.Source is TemporaryFileSource t && t.Path == output)) TryDelete(output);
-            _rewriting.Release();
+            finally
+            {
+                _rewriting.Release();
+            }
         }
     }
 
@@ -185,6 +208,7 @@ public sealed partial class PdfDocument
             _edits.RemoveRange(0, drop);
             _editsDone -= drop;
             _editsSaved = _editsSaved < drop ? -1 : _editsSaved - drop;
+            _editsWritten = _editsWritten < drop ? -1 : _editsWritten - drop;
         }
         var used = _edits.SelectMany(e => new[] { e.Before, e.After }).Append(_version).ToHashSet();
         foreach (var version in _versions.Where(v => !used.Contains(v)).ToArray())

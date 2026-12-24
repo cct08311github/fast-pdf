@@ -33,7 +33,7 @@ internal sealed class PictureFile : IDisposable
         var (data, filter) = (Pack(pixels, width, height, gray), $"/FlateDecode /DecodeParms << /Predictor 15 /Colors {(gray ? 1 : 3)} /BitsPerComponent 8 /Columns {width} >>");
         // Text stays sharp without loss. Photos and scans would become very large that way.
         const int large = 1_200_000;
-        if (data.Length > large && jpeg?.Invoke(pixels, width, height) is { } small && small.Length < data.Length / 2) (data, filter, gray) = (small, "/DCTDecode", false);
+        if (data.Length > large && jpeg?.Invoke(pixels, width, height) is { } made && PhotoData.CleanJpeg(made) is { } small && small.Length < data.Length / 2) (data, filter, gray) = (small, "/DCTDecode", false);
 
         var image = Begin();
         Write($"<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /{(gray ? "DeviceGray" : "DeviceRGB")} /BitsPerComponent 8 /Filter {filter} /Length {data.Length} >>\nstream\n");

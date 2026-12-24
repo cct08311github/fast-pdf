@@ -19,7 +19,7 @@ internal sealed partial class MainWindow
         var document = _current?.Document;
         _save.IsEnabled = document?.IsModified == true;
         _print.IsEnabled = document?.CanPrint == true && OperatingSystem.IsWindows() && _printing is null;
-        var marking = _editTool == EditTool.Redact;
+        var marking = CurrentView?.EditTool == EditTool.Redact;
         _undo.IsEnabled = marking ? _current?.MarkSteps.Count > 0 : document?.CanUndo == true;
         _redo.IsEnabled = !marking && document?.CanRedo == true;
         UpdateMarks();
@@ -75,7 +75,7 @@ internal sealed partial class MainWindow
             return;
         }
         var card = new AnnotationEditor(annotation, annotation.Color ?? _state.Colors[AnnotationKind.Highlight]);
-        Open(new Editing(tab, card, async () =>
+        if (!Open(new Editing(tab, card, async () =>
         {
             var result = card.Result();
             var (textChanged, color) = (annotation.Own && result.Text != annotation.Contents, annotation.Own ? result.Color : null);
@@ -85,7 +85,7 @@ internal sealed partial class MainWindow
                 if (color is { } changed) await d.SetColorAsync(annotation, changed);
                 if (textChanged) await d.SetContentsAsync(annotation, result.Text);
             });
-        }, () => ChangeAsync(tab, annotation.Page, d => d.DeleteAsync(annotation))), view.ToScreen(annotation.Page, annotation.Bounds));
+        }, () => ChangeAsync(tab, annotation.Page, d => d.DeleteAsync(annotation))), view.ToScreen(annotation.Page, annotation.Bounds))) return;
         view.Choose(annotation);
     }
 
@@ -123,7 +123,7 @@ internal sealed partial class MainWindow
     {
         await FinishEditorAsync();
         if (_current is not { Document: not null } tab) return;
-        if (_editTool == EditTool.Redact)
+        if (tab.View?.EditTool == EditTool.Redact)
         {
             // While marking, a step is a mark. Redo has nothing to do then.
             if (back) UndoMarks(tab);
@@ -206,12 +206,32 @@ internal sealed partial class MainWindow
 
     private async Task SaveCurrentAsync()
     {
+        var tab = _current;
         await FinishEditorAsync();
-        if (_current is { Document.IsModified: true } tab) await SaveAsync(tab);
+        await IdleAsync();
+        if (tab is { Document.IsModified: true } && _tabs.Contains(tab)) await SaveAsync(tab);
     }
 
     /// <summary>True when the changes are in a file.</summary>
     public async Task<bool> SaveAsync(DocTab tab)
+    {
+        await SavedAsync(tab);
+        return !tab.IsModified || await (tab.Saving = StoreAsync(tab));
+    }
+
+    private async Task<bool> SaveAsAsync(DocTab tab)
+    {
+        await SavedAsync(tab);
+        return await (tab.Saving = StoreAsAsync(tab));
+    }
+
+    /// <summary>Waits until no save of this tab is under way. Whoever started it reports what went wrong.</summary>
+    private static async Task SavedAsync(DocTab tab)
+    {
+        while (tab.IsSaving) await tab.Saving!.ContinueWith(_ => { }, TaskScheduler.Default);
+    }
+
+    private async Task<bool> StoreAsync(DocTab tab)
     {
         var document = tab.Document!;
         string? problem = null;
@@ -219,9 +239,9 @@ internal sealed partial class MainWindow
         if (document.IsSigned)
         {
             if (!await Dialogs.ConfirmAsync(this, "這份文件有數位簽章", "修改內容或加上標註會讓簽章失效，所以只能另存成新檔案，原檔不受影響。", "另存新檔", "取消")) return false;
-            return await SaveAsAsync(tab);
+            return await StoreAsAsync(tab);
         }
-        if (Attachments.IsCopy(tab.Path)) return await SaveAsAsync(tab);
+        if (Attachments.IsCopy(tab.Path) || document.IsIncomplete) return await StoreAsAsync(tab);
         try
         {
             Notify("儲存中…");
@@ -229,6 +249,13 @@ internal sealed partial class MainWindow
             Saved(tab, "已儲存");
             return true;
         }
+        catch (BackupKeptException e) when (e.IsSaved)
+        {
+            Saved(tab, "已儲存");
+            await Dialogs.ShowAsync(this, "已儲存，請再確認", $"{tab.Name}\n\n{e.Message}");
+            return true;
+        }
+        catch (BackupKeptException e) { problem = $"{e.Message}\n\n修改還在這裡，可以另存成新檔案。"; }
         catch (FileChangedException)
         {
             problem = "檔案在開啟之後被改過或移走了。為了不蓋掉別人的修改，請另存成新檔案。";
@@ -238,21 +265,52 @@ internal sealed partial class MainWindow
             Timing.Log($"save failed: {e.GetType().Name} {e.HResult:X8}");
             problem = $"無法寫回原檔，原檔沒有變動，修改也還在這裡。\n{Problems.Explain(e)}";
         }
-        return await Dialogs.ConfirmAsync(this, "沒有儲存", $"{tab.Name}\n\n{problem}", "另存新檔", "返回") && await SaveAsAsync(tab);
+        return await Dialogs.ConfirmAsync(this, "沒有儲存", $"{tab.Name}\n\n{problem}", "另存新檔", "返回") && await StoreAsAsync(tab);
     }
 
-    private async Task<bool> SaveAsAsync(DocTab tab)
+    private async Task<bool> StoreAsAsync(DocTab tab)
     {
         await FinishEditorAsync();
         await IdleAsync();
-        if (await AskNewFileAsync(this, "另存新檔", Path.GetFileNameWithoutExtension(tab.Path) + "-修改", tab.Path) is not { } path) return false;
-        if (_tabs.Any(t => t != tab && PageTools.SamePath(t.Path, path)))
+        var incomplete = tab.Document!.IsIncomplete;
+        Task<bool> TakeIncompleteAsync() => Dialogs.ConfirmAsync(this, "內容可能不完整",
+            $"{tab.Name}\n\n讀取這份檔案時連線中斷過，有些頁面或圖片可能沒讀到，所以不會存回原檔，原檔沒有變動。\n\n如果要保留剛才的修改，可以另存成新檔案，再和原檔核對。沒有要保留的修改時，請關閉頁籤後重新開啟。", "另存新檔", "返回");
+        if (incomplete && !await TakeIncompleteAsync()) return false;
+        string path;
+        while (true)
         {
-            await Dialogs.ShowAsync(this, "請換一個檔名", "這個檔案正在另一個頁籤開啟。");
-            return false;
+            if (await AskNewFileAsync(this, "另存新檔", Path.GetFileNameWithoutExtension(tab.Path) + "-修改", tab.Path) is not { } chosen) return false;
+            path = chosen;
+            if (_tabs.Any(t => t != tab && PageTools.SamePath(t.Path, path)))
+            {
+                await Dialogs.ShowAsync(this, "請換一個檔名", "這個檔案正在另一個頁籤開啟。");
+                continue;
+            }
+            // This is also the way out when the original must stay: it is signed, or somebody else changed it.
+            if (PageTools.SamePath(tab.Path, path) && await Task.Run(() => File.Exists(path)))
+            {
+                await Dialogs.ShowAsync(this, "請換一個檔名", "這是原來的檔案。另存新檔不會蓋掉原檔，請用另一個檔名。");
+                continue;
+            }
+            try
+            {
+                Notify("儲存中…");
+                await tab.Document!.SaveAsAsync(path, overwrite: true, evenIncomplete: incomplete);
+                break;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Timing.Log($"save failed: {e.GetType().Name} {e.HResult:X8}");
+                // Only this attempt may have found out that the connection is gone. Another place would not help then.
+                if (!incomplete && tab.Document!.IsIncomplete)
+                {
+                    if (!await TakeIncompleteAsync()) return false;
+                    incomplete = true;
+                    continue;
+                }
+                if (!await Dialogs.ConfirmAsync(this, "沒有儲存", $"{tab.Name}\n\n新檔沒有寫成，修改還在這裡。\n{Problems.Explain(e)}", "換個位置", "返回")) return false;
+            }
         }
-        Notify("儲存中…");
-        await tab.Document!.SaveAsAsync(path, overwrite: true);
         tab.Path = path;
         Saved(tab, "已另存新檔");
         SaveState();
@@ -267,10 +325,18 @@ internal sealed partial class MainWindow
         _ = Inbox?.SeenAsync(tab.Path);
     }
 
+    /// <summary>The folder of a file, to start a file dialog in. Null when its server does not answer soon.</summary>
+    public static async Task<IStorageFolder?> FolderOfAsync(Window owner, string path)
+    {
+        var folder = Path.GetDirectoryName(path)!;
+        var there = Task.Run(() => Directory.Exists(folder));
+        return await Task.WhenAny(there, Task.Delay(2000)) == there && await there ? await owner.StorageProvider.TryGetFolderFromPathAsync(folder) : null;
+    }
+
     /// <summary>Asks for a file name. Windows asks before an existing file is replaced.</summary>
     public static async Task<string?> AskNewFileAsync(Window owner, string title, string name, string? near, FilePickerFileType? kind = null)
     {
-        var folder = near is null || Attachments.IsCopy(near) ? null : await owner.StorageProvider.TryGetFolderFromPathAsync(Path.GetDirectoryName(near)!);
+        var folder = near is null || Attachments.IsCopy(near) ? null : await FolderOfAsync(owner, near);
         var file = await owner.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             Title = title, SuggestedFileName = name, SuggestedStartLocation = folder, DefaultExtension = (kind ?? PdfFiles).Patterns![0][2..],
@@ -320,10 +386,11 @@ internal sealed partial class MainWindow
     private async Task MergeAsync()
     {
         await FinishEditorAsync();
+        await IdleAsync();
         var unsaved = _tabs.Where(t => t.IsModified).ToArray();
         if (unsaved.Length > 0 && !await MayUsePagesAsync(unsaved)) return;
         var start = _current?.Document is not null ? new[] { _current.Path } : [];
-        if (await new MergeWindow(Tools, start).ShowDialog<string?>(this) is { } output) Open(output);
+        if (await new MergeWindow(Tools, start).ShowDialog<string?>(this) is { } output) await OpenNewestAsync(output);
     }
 
     private async Task SplitAsync()
@@ -335,12 +402,13 @@ internal sealed partial class MainWindow
     private async Task OrganizeAsync()
     {
         if (await PagesReadyAsync() is not { } document) return;
-        if (await new OrganizeWindow(Tools, document).ShowDialog<string?>(this) is { } output) Open(output);
+        if (await new OrganizeWindow(Tools, document).ShowDialog<string?>(this) is { } output) await OpenNewestAsync(output);
     }
 
     private async Task<PdfDocument?> PagesReadyAsync()
     {
         await FinishEditorAsync();
+        await IdleAsync();
         if (_current is not { Document: { } document } tab)
         {
             Notify("請先開啟一份 PDF");
@@ -530,6 +598,16 @@ internal sealed partial class MainWindow
         if (PreviewPane.IsRegistered(library))
         {
             var note = PreviewPane.IsUsed() ? "目前由 FastPdf 顯示 PDF 預覽。" : NotUsed;
+            if (PreviewPane.IsOnMachine() && PreviewPane.IsOldOnMachine())
+            {
+                switch (await Dialogs.ChooseAsync(this, title, $"{note}\n\n這台電腦共用的預覽元件還是舊版，沒有新版的修正。要更新嗎？Windows 會要求系統管理員同意。",
+                    ("以後再說", 0, false), ("取消預覽功能", 1, false), ("更新", 2, true)))
+                {
+                    case 1: await RemovePreviewAsync(); break;
+                    case 2: await AddPreviewAsync(library); break;
+                }
+                return;
+            }
             if (PreviewPane.IsOnMachine())
             {
                 if (await Dialogs.ConfirmAsync(this, title, $"{note}\n\n要取消嗎？取消後會改回原本的預覽程式。", "取消預覽功能", "保留")) await RemovePreviewAsync();
@@ -552,8 +630,18 @@ internal sealed partial class MainWindow
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private async Task AddPreviewAsync(string library)
     {
+        if (PreviewPane.IsOnServer(library))
+        {
+            await Dialogs.ShowAsync(this, "請先複製到這台電腦", "FastPdf 現在放在網路位置，其他人可能換掉裡面的檔案，所以不能從這裡啟用預覽。\n\n請把整個資料夾複製到這台電腦，再從那裡開啟 FastPdf 啟用。");
+            return;
+        }
         PreviewPane.Register(library);
-        var outlook = PreviewPane.IsOnMachine() || await PreviewPane.RunAsAdministratorAsync(PreviewPane.InstallCommand) && PreviewPane.IsOnMachine();
+        var outlook = PreviewPane.IsOnMachine() && !PreviewPane.IsOldOnMachine() || await PreviewPane.RunAsAdministratorAsync(PreviewPane.InstallCommand) && PreviewPane.IsOnMachine();
+        if (!outlook && PreviewPane.IsOnMachine())
+        {
+            await Dialogs.ShowAsync(this, "預覽元件還沒更新", $"系統管理員的步驟沒有完成，所以 Outlook 仍然使用舊版的元件。可以在這裡再試一次，或請公司的資訊人員以系統管理員身分執行：\n\n\"{Environment.ProcessPath}\" {PreviewPane.InstallCommand}");
+            return;
+        }
         await Dialogs.ShowAsync(this, outlook ? "預覽功能已啟用" : "檔案總管可以預覽，Outlook 還不行",
             (PreviewPane.IsUsed() ? "" : NotUsed + "\n\n") + "檔案總管：按 Alt+P 開啟預覽窗格，再點 PDF。\n" +
             (outlook ? "Outlook：請先完全關閉再重新開啟，然後點一下附件。"

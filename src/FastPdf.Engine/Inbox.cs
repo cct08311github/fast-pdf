@@ -14,7 +14,8 @@ public sealed record InboxFile(string Name, DateTime Changed, long Size, DateTim
 /// </summary>
 public sealed class Inbox
 {
-    private const int MaxFiles = 20_000, MaxGone = 2_000;
+    public const int MaxFiles = 20_000;
+    private const int MaxGone = 2_000;
 
     private readonly string _store;
     private readonly Dictionary<string, InboxFile> _files = new(StringComparer.OrdinalIgnoreCase);
@@ -85,13 +86,20 @@ public sealed class Inbox
         Save();
     }
 
-    /// <summary>Lists the PDFs of a folder, without its subfolders. Can take long when a server does not answer.</summary>
+    /// <summary>Lists the PDFs of a folder, without its subfolders, or the ones that changed last when there are very many. Can take long when a server does not answer.</summary>
     public static IReadOnlyList<FoundFile> Look(string folder)
     {
         var options = new EnumerationOptions { IgnoreInaccessible = false, AttributesToSkip = FileAttributes.Hidden | FileAttributes.System };
-        return [.. new DirectoryInfo(folder).EnumerateFiles("*", options)
-            .Where(f => f.Extension.Equals(".pdf", StringComparison.OrdinalIgnoreCase) && !f.Name.AsSpan().ContainsAny('\t', '\n', '\r'))
-            .Take(MaxFiles).Select(f => new FoundFile(f.Name, f.LastWriteTimeUtc, f.Length))];
+        var latest = new PriorityQueue<FoundFile, DateTime>();
+        foreach (var file in new DirectoryInfo(folder).EnumerateFiles("*", options))
+        {
+            if (!file.Extension.Equals(".pdf", StringComparison.OrdinalIgnoreCase) || file.Name.AsSpan().ContainsAny('\t', '\n', '\r')) continue;
+            var found = new FoundFile(file.Name, file.LastWriteTimeUtc, file.Length);
+            // Never keeps more than it returns, however many there are.
+            if (latest.Count < MaxFiles) latest.Enqueue(found, found.Changed);
+            else latest.EnqueueDequeue(found, found.Changed);
+        }
+        return [.. latest.UnorderedItems.Select(i => i.Element).OrderByDescending(f => f.Changed)];
     }
 
     /// <summary>Takes in what is in the folder now. Gives the files that became unread, and says whether anything changed.</summary>
@@ -112,8 +120,9 @@ public sealed class Inbox
             else if (known.Changed != file.Changed || known.Size != file.Size)
             {
                 // A file that is still being copied grows while it stays unread. That is one arrival.
-                _files[file.Name] = known with { Changed = file.Changed, Size = file.Size, IsThere = true, IsRead = false, Arrived = known.IsRead ? now : known.Arrived };
-                if (known.IsRead) fresh.Add(file.Name);
+                var isNews = known.IsRead || !known.IsThere;
+                _files[file.Name] = known with { Changed = file.Changed, Size = file.Size, IsThere = true, IsRead = false, Arrived = isNews ? now : known.Arrived };
+                if (isNews) fresh.Add(file.Name);
             }
             else if (!known.IsThere) _files[file.Name] = known with { IsThere = true };
             else continue;

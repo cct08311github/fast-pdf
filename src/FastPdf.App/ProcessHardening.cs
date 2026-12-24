@@ -16,6 +16,8 @@ internal static unsafe partial class ProcessHardening
 
         // Libraries come only from the program's own folder and from System32.
         if (SetDefaultDllDirectories(applicationFolder | system32) == 0) refused.Add("dll folders");
+        // Not from the folder the program was started in either, whichever way a library is loaded.
+        if (SetDllDirectory("") == 0) refused.Add("current folder");
         // No old-style plug-ins from other programs inside this process.
         if (!Set(extensionPoints, 0x1)) refused.Add("extension points");
         // No libraries from network folders or from low-trust files, and System32 wins when names match.
@@ -28,6 +30,7 @@ internal static unsafe partial class ProcessHardening
     private static bool Set(int policy, uint flags) => SetProcessMitigationPolicy(policy, &flags, sizeof(uint)) != 0;
 
     [LibraryImport("kernel32")] private static partial int SetDefaultDllDirectories(uint flags);
+    [LibraryImport("kernel32", EntryPoint = "SetDllDirectoryW", StringMarshalling = StringMarshalling.Utf16)] private static partial int SetDllDirectory(string folder);
     [LibraryImport("kernel32")] private static partial int SetProcessMitigationPolicy(int policy, void* value, nuint size);
     [LibraryImport("kernel32")] private static partial int WerSetFlags(uint flags);
 }

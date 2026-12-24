@@ -14,7 +14,11 @@ internal sealed record PageInstructions(string File, string Key, string Details,
         var (key, contents) = ReadPage(await qpdf.RunAsync(["--json=2", "--json-key=pages", file], password, ct).ConfigureAwait(false), page);
         var wanted = contents.Append(key).Distinct().Select(r => $"--json-object={r.Replace(" R", "").Replace(' ', ',')}");
         var details = await qpdf.RunAsync(["--json=2", "--json-key=qpdf", "--json-stream-data=inline", "--decode-level=generalized", .. wanted, file], password, ct).ConfigureAwait(false);
-        var (data, ends) = ReadStreams(details, contents);
+        // In a damaged file anything can be where the instructions should be.
+        List<int> ends;
+        byte[] data;
+        try { (data, ends) = ReadStreams(details, contents); }
+        catch (Exception e) when (e is FormatException or InvalidOperationException and not ContentChangeException) { throw new InvalidDataException("The instructions cannot be read.", e); }
         return new PageInstructions(file, key, details, data, ends);
     }
 

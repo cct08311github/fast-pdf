@@ -117,11 +117,8 @@ internal sealed class FolderSearchWindow : Window
         }
         using var stop = _running = new CancellationTokenSource();
         _go.Content = "停止";
-        _rows.Clear();
-        _root = Path.GetFullPath(folder);
-        _query = text;
         var before = _last;
-        var run = _last = RunAsync(before, text, _deep.IsChecked == true, stop.Token);
+        var run = _last = RunAsync(before, Path.GetFullPath(folder), text, _deep.IsChecked == true, stop.Token);
         try { await run; }
         finally
         {
@@ -133,9 +130,12 @@ internal sealed class FolderSearchWindow : Window
         }
     }
 
-    private async Task RunAsync(Task before, string text, bool deep, CancellationToken ct)
+    private async Task RunAsync(Task before, string root, string text, bool deep, CancellationToken ct)
     {
+        // The search before still lists what it could not read.
         await before;
+        _rows.Clear();
+        (_root, _query) = (root, text);
         var problems = new List<FileSearch>();
         var (done, total, hits, found, partly) = (0, 0, 0, 0, 0);
         string Summary() => $"{hits} 處，在 {found} 個檔案裡";

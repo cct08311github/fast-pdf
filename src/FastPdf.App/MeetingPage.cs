@@ -34,12 +34,13 @@ internal sealed class MeetingPage : Control
     private readonly PdfDocument _document;
     private readonly int _turns;
     private readonly Dictionary<int, Drawn> _drawn = [];
-    private readonly Dictionary<int, CancellationTokenSource> _pending = [];
+    private readonly Dictionary<int, (RenderArea Area, CancellationTokenSource Cancel)> _pending = [];
     private readonly HashSet<int> _failed = [];
     private readonly SortedDictionary<int, List<Stroke>> _strokes = [];
     private Drawn? _sharp;
     private int _sharpPage;
     private bool _sharpening;
+    private CancellationTokenSource? _sharpStop;
     private Stroke? _now;
     private Point? _pointer;
     private double _down;
@@ -78,6 +79,7 @@ internal sealed class MeetingPage : Control
         EndStroke();
         Tool = tool;
         Cursor = tool == MeetingTool.Pen ? Cross : None;
+        if (tool != MeetingTool.Lens) _sharpStop?.Cancel();
         Sharpen();
         Update();
     }
@@ -141,6 +143,7 @@ internal sealed class MeetingPage : Control
     {
         EndStroke();
         _down = Math.Clamp(_down + way, 0, MostDown);
+        _sharpStop?.Cancel();
         Sharpen();
         InvalidateVisual();
     }
@@ -157,6 +160,7 @@ internal sealed class MeetingPage : Control
         _down = Math.Clamp(_down, 0, MostDown);
         _sharp?.Bitmap.Dispose();
         _sharp = null;
+        _sharpStop?.Cancel();
         Request();
         Sharpen();
         Update();
@@ -231,9 +235,9 @@ internal sealed class MeetingPage : Control
                 _drawn.Remove(page);
             }
         foreach (var (page, stop) in _pending.ToArray())
-            if (Math.Abs(page - Page) > 1)
+            if (Math.Abs(page - Page) > 1 || stop.Area != AreaOf(page))
             {
-                stop.Cancel();
+                stop.Cancel.Cancel();
                 _pending.Remove(page);
             }
         foreach (var page in new[] { Page, Page + 1, Page - 1 })
@@ -244,9 +248,10 @@ internal sealed class MeetingPage : Control
     private async Task DrawAsync(int page)
     {
         var area = AreaOf(page);
-        var stop = _pending[page] = new CancellationTokenSource();
+        var stop = new CancellationTokenSource();
+        _pending[page] = (area, stop);
         var bitmap = await PaintAsync(page, area, page == Page ? PdfPriority.Visible : PdfPriority.Neighbor, stop.Token);
-        if (_pending.GetValueOrDefault(page) != stop || !_attached)
+        if (_pending.GetValueOrDefault(page).Cancel != stop || !_attached)
         {
             bitmap?.Dispose();
             return;
@@ -294,12 +299,15 @@ internal sealed class MeetingPage : Control
                 var (left, top) = ((int)Math.Clamp(x - half, 0, Math.Max(0, width - 1)), (int)Math.Clamp(y - half, 0, Math.Max(0, height - 1)));
                 var (right, bottom) = ((int)Math.Clamp(x + half, left + 1, Math.Max(left + 1, width)), (int)Math.Clamp(y + half, top + 1, Math.Max(top + 1, height)));
                 var area = new RenderArea(width, height, left, top, right - left, bottom - top, _turns);
-                if (await PaintAsync(page, area, PdfPriority.Visible, CancellationToken.None) is not { } bitmap) return;
-                if (!_attached || page != Page)
+                var stop = _sharpStop = new CancellationTokenSource();
+                var bitmap = await PaintAsync(page, area, PdfPriority.Visible, stop.Token);
+                // The page, its place, the size or the tool is not the same any more.
+                if (stop.IsCancellationRequested || !_attached || page != Page || Tool != MeetingTool.Lens)
                 {
-                    bitmap.Dispose();
+                    bitmap?.Dispose();
                     continue;
                 }
+                if (bitmap is null) return;
                 _sharp?.Bitmap.Dispose();
                 (_sharp, _sharpPage) = (new Drawn(bitmap, area), page);
                 InvalidateVisual();
@@ -470,7 +478,8 @@ internal sealed class MeetingPage : Control
     {
         base.OnDetachedFromVisualTree(e);
         _attached = false;
-        foreach (var stop in _pending.Values) stop.Cancel();
+        foreach (var (_, stop) in _pending.Values) stop.Cancel();
+        _sharpStop?.Cancel();
         _pending.Clear();
         foreach (var drawn in _drawn.Values) drawn.Bitmap.Dispose();
         _drawn.Clear();

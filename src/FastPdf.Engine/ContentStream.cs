@@ -25,7 +25,7 @@ internal sealed class ContentStream
 
     private readonly record struct Token(Kind Kind, int Start, int End, byte[]? Bytes = null, double Number = 0);
 
-    private const int MaxNesting = 512;
+    private const int MaxNesting = 512, MaxSettings = 500;
 
     private readonly byte[] _data;
     private readonly List<(int Start, int End, byte[] New)> _changes = [];
@@ -43,9 +43,16 @@ internal sealed class ContentStream
     /// <summary>Marked parts whose properties hold a second copy of the text.</summary>
     private readonly List<(int Start, int End)> _actualTexts = [];
 
-    public ContentStream(byte[] data)
+    /// <summary>What the instructions take from the resources of the page: the kind, and the name without its slash.</summary>
+    public HashSet<(string Kind, string Name)> Uses { get; } = [];
+
+    private readonly bool _namesOnly;
+
+    /// <param name="namesOnly">Only <see cref="Uses"/> matters, so numbers may be wrong.</param>
+    public ContentStream(byte[] data, bool namesOnly = false)
     {
         _data = data;
+        _namesOnly = namesOnly;
         Read();
     }
 
@@ -68,6 +75,13 @@ internal sealed class ContentStream
             var start = operands.Count > 0 ? operands[0].Start : token.Start;
             double Number(int fromEnd) => operands.Count >= fromEnd ? operands[^fromEnd].Number : 0;
             string Raw() => Encoding.Latin1.GetString(_data, start, token.End - start);
+            NoteUse(name, operands);
+            if (_namesOnly)
+            {
+                if (name == "BI") SkipInlineImage();
+                operands.Clear();
+                continue;
+            }
             switch (name)
             {
                 case "q":
@@ -83,7 +97,11 @@ internal sealed class ContentStream
                 case "Tc": state = state with { CharSpace = Number(1) }; break;
                 case "Tw": state = state with { WordSpace = Number(1) }; break;
                 case "Tf": state = state with { Font = operands.Count >= 2 ? Raw() : "" }; break;
-                case "gs": state = state with { Settings = [.. state.Settings.Where(s => s != Raw()), Raw()] }; break;
+                case "gs":
+                    var setting = Raw();
+                    state = state with { Settings = [.. state.Settings.Where(s => s != setting), setting] };
+                    if (state.Settings.Count > MaxSettings) throw new InvalidDataException("Too many settings.");
+                    break;
                 case "g" or "rg" or "k": state = state with { Fill = Raw() }; break;
                 case "cs": state = state with { Fill = Raw() }; break;
                 case "sc" or "scn": state = state with { Fill = state.Fill is { } space && space.EndsWith("cs", StringComparison.Ordinal) ? $"{space} {Raw()}" : state.Fill?.Contains(" cs ") == true ? $"{state.Fill[..(state.Fill.IndexOf(" cs ", StringComparison.Ordinal) + 3)]} {Raw()}" : Raw() }; break;
@@ -113,6 +131,26 @@ internal sealed class ContentStream
             operands.Clear();
         }
     }
+
+    /// <summary>Stands among the uses for a part that belongs to a layer.</summary>
+    public static readonly (string Kind, string Name) LayerUse = ("/OC", "");
+
+    private void NoteUse(string operation, List<Token> operands)
+    {
+        if (operation == "BDC" && operands.SkipLast(1).Any(o => o.Kind == Kind.Name && NameOf(o) == "OC")) Uses.Add(LayerUse);
+        var (kind, fromEnd) = operation switch
+        {
+            "Do" => ("/XObject", 1), "Tf" => ("/Font", 2), "gs" => ("/ExtGState", 1), "sh" => ("/Shading", 1), "scn" or "SCN" => ("/Pattern", 1),
+            "cs" or "CS" => ("/ColorSpace", 1), "BDC" or "DP" => ("/Properties", 1), _ => ("", 0),
+        };
+        if (fromEnd > 0 && operands.Count >= fromEnd && operands[^fromEnd] is { Kind: Kind.Name } name) Uses.Add((kind, NameOf(name)));
+    }
+
+    /// <summary>The bytes of a name, one character for each. A # and two digits stand for one byte.</summary>
+    private string NameOf(Token token) => DecodeName(Encoding.Latin1.GetString(_data, token.Start, token.End - token.Start).TrimStart('/'));
+
+    public static string DecodeName(string name) => !name.Contains('#') ? name : System.Text.RegularExpressions.Regex.Replace(name, "#([0-9A-Fa-f]{2})",
+        m => ((char)byte.Parse(m.Groups[1].ValueSpan, NumberStyles.HexNumber, CultureInfo.InvariantCulture)).ToString());
 
     public bool HasExtraRestore { get; private set; }
 
@@ -251,10 +289,10 @@ internal sealed class ContentStream
         while (_at < _data.Length && !IsSpace(_data[_at]) && !IsDelimiter(_data[_at])) _at++;
     }
 
-    private static double ReadNumber(ReadOnlySpan<byte> word) =>
+    private double ReadNumber(ReadOnlySpan<byte> word) =>
         double.TryParse(word, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) && double.IsFinite(value)
             ? value
-            : throw new InvalidDataException("A number cannot be read.");
+            : _namesOnly ? 0 : throw new InvalidDataException("A number cannot be read.");
 
     private byte[] ReadString()
     {
@@ -321,11 +359,13 @@ internal sealed class ContentStream
         {
             var token = Next();
             if (token.Kind == Kind.End) throw new InvalidDataException("An image has no end.");
+            // An abbreviation such as /G is noted too, which does no harm.
+            if (token.Kind == Kind.Name) Uses.Add(("/ColorSpace", NameOf(token)));
             if (token.Kind == Kind.Operator && _data.AsSpan(token.Start, token.End - token.Start).SequenceEqual("ID"u8)) break;
         }
         for (var i = _at + 1; i + 1 < _data.Length; i++)
         {
-            if (_data[i] != 'E' || _data[i + 1] != 'I' || !IsSpace(_data[i - 1]) || i + 2 < _data.Length && !IsSpace(_data[i + 2])) continue;
+            if (_data[i] != 'E' || _data[i + 1] != 'I' || !IsSpace(_data[i - 1]) || i + 2 < _data.Length && !IsSpace(_data[i + 2]) && !IsDelimiter(_data[i + 2])) continue;
             var after = _data.AsSpan(i + 2, Math.Min(16, _data.Length - i - 2));
             if (after.IndexOfAnyExceptInRange((byte)9, (byte)126) >= 0) continue;
             return _at = i + 2;

@@ -77,7 +77,7 @@ internal sealed class WordWindow : ToolWindow
             WordExportResult result;
             await using (var stream = new FileStream(draft, FileMode.CreateNew, FileAccess.ReadWrite)) result = await WordExport.SaveAsync(document, pages, stream, progress, ct);
             ct.ThrowIfCancellationRequested();
-            File.Move(draft, path, overwrite: true);
+            await PageTools.PutInPlaceAsync(draft, path);
             return result;
         }
         catch

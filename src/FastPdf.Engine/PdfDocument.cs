@@ -70,7 +70,7 @@ public sealed partial class PdfDocument
 
     private PdfDocument(IByteSource source, string path, string? password)
     {
-        _version = new FileVersion(source);
+        _version = new FileVersion(source, this);
         _versions.Add(_version);
         FilePath = path;
         _password = password;
@@ -83,7 +83,7 @@ public sealed partial class PdfDocument
         try
         {
             // Opening a file on a slow server can block, so it never runs on the caller's thread.
-            source = await Task.Run(() => new ChunkedFileSource(path, prefetch)).ConfigureAwait(false);
+            source = await Task.Run(() => new ChunkedFileSource(path, prefetch, persist: true)).ConfigureAwait(false);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -103,18 +103,18 @@ public sealed partial class PdfDocument
             throw new PdfOpenException(OpenError.TooLarge);
         }
 
-        // Fetch the start and the end of the file here, so that a slow server does not hold up the PDFium thread.
-        await Task.Run(() =>
-        {
-            Span<byte> one = stackalloc byte[1];
-            if (source.Length == 0) return;
-            source.Read(0, one);
-            source.Read(source.Length - 1, one);
-        }).ConfigureAwait(false);
-
-        var document = new PdfDocument(source, path, password);
         try
         {
+            // Fetch the start and the end of the file here, so that a slow server does not hold up the PDFium thread.
+            await Task.Run(() =>
+            {
+                Span<byte> one = stackalloc byte[1];
+                if (source.Length == 0) return;
+                source.Read(0, one);
+                source.Read(source.Length - 1, one);
+            }).ConfigureAwait(false);
+
+            var document = new PdfDocument(source, path, password);
             await PdfWorker.Shared.RunAsync(PdfPriority.Visible, document.Load).ConfigureAwait(false);
             return document;
         }
@@ -133,6 +133,11 @@ public sealed partial class PdfDocument
         {
             Free();
             throw new PdfOpenException(OpenError.Format);
+        }
+        if (_failedReads > 0)
+        {
+            Free();
+            throw new PdfOpenException(OpenError.File, _source.LastError);
         }
         _version.OpenForm();
 

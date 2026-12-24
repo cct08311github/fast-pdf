@@ -194,11 +194,23 @@ internal sealed class BatchWindow : ToolWindow
             Tell(problem);
             return;
         }
-        var start = await StorageProvider.TryGetFolderFromPathAsync(Path.GetDirectoryName(_rows[0].Path)!);
+        var start = await MainWindow.FolderOfAsync(this, _rows[0].Path);
         var picked = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "新檔案要放在哪裡", SuggestedStartLocation = start });
         if (picked.Count == 0 || picked[0].TryGetLocalPath() is not { } folder) return;
         await RunAsync(work, folder, ct);
-        if (await Dialogs.ConfirmAsync(this, "批次處理完成", Summary(), "開啟資料夾", "關閉")) Process.Start(new ProcessStartInfo(folder) { UseShellExecute = true })?.Dispose();
+        if (await Dialogs.ConfirmAsync(this, "批次處理完成", Summary(), "開啟資料夾", "關閉")) ShowFolder(folder);
+    }
+
+    /// <summary>Only ever shows a folder. Without the last separator, Windows could start a program of the same name.</summary>
+    private void ShowFolder(string folder)
+    {
+        if (!Directory.Exists(folder))
+        {
+            Tell("找不到這個資料夾，可能已經移走或改名。");
+            return;
+        }
+        // Programs do not know this verb, only folders do.
+        Process.Start(new ProcessStartInfo(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)) + Path.DirectorySeparatorChar) { UseShellExecute = true, Verb = "explore" })?.Dispose();
     }
 
     public async Task RunAsync(BatchWork work, string folder, CancellationToken ct)

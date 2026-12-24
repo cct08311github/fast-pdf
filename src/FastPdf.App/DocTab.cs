@@ -21,9 +21,16 @@ internal sealed class DocTab(string path)
     /// <summary>Why the document could not be opened.</summary>
     public string? Problem { get; set; }
 
+    /// <summary>A save that has not ended yet. It includes what the user is asked when it fails.</summary>
+    public Task<bool>? Saving { get; set; }
+    public bool IsSaving => Saving is { IsCompleted: false };
+
     /// <summary>What the user marked to be taken out, and how many marks there were before each step.</summary>
     public List<RedactionArea> Marks { get; } = [];
     public Stack<int> MarkSteps { get; } = [];
+
+    /// <summary>There are marks that no new file was made with yet.</summary>
+    public bool HasUnusedMarks { get; set; }
 
     /// <summary>What to do once the document is open.</summary>
     public Action? WhenOpen { get; set; }

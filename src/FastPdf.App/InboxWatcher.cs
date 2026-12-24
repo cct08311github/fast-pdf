@@ -10,6 +10,12 @@ internal sealed class InboxWatcher
     private Task? _looking;
     private int _changes;
 
+    /// <summary>Which call of <see cref="Watch"/> is in force.</summary>
+    private int _watch;
+
+    /// <summary>The last call of <see cref="SeenAsync"/> for each file that is still on its way.</summary>
+    private readonly Dictionary<string, Task<FoundFile>> _seeing = [];
+
     public Inbox Inbox { get; }
     public Exception? Problem { get; private set; }
     public bool HasLooked { get; private set; }
@@ -32,8 +38,10 @@ internal sealed class InboxWatcher
         Inbox.Watch(folder);
         (HasLooked, Problem) = (false, null);
         _changes++;
+        _watch++;
         // A look into the folder from before may still wait for its server.
         _looking = null;
+        _seeing.Clear();
         _timer.Start();
         Changed?.Invoke();
         _ = LookAsync();
@@ -49,11 +57,15 @@ internal sealed class InboxWatcher
     {
         if (Inbox.NameOf(path) is not { } name) return;
         _changes++;
-        var file = await Task.Run(() =>
+        var reading = _seeing[path] = Task.Run(() =>
         {
             try { return new FileInfo(path) is { Exists: true } info ? new FoundFile(name, info.LastWriteTimeUtc, info.Length) : default; }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return default; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException or ArgumentException or NotSupportedException) { return default; }
         });
+        var file = await reading;
+        // A later call knows better.
+        if (_seeing.GetValueOrDefault(path) != reading) return;
+        _seeing.Remove(path);
         _changes++;
         if (file.Name is not null && Inbox.NameOf(path) == name) Change(i => i.Seen(file, DateTime.UtcNow));
     }
@@ -66,16 +78,23 @@ internal sealed class InboxWatcher
         if (Inbox.Folder is not { } folder) return;
         IReadOnlyList<FoundFile>? found;
         Exception? problem;
-        int changes;
+        int changes, watch = _watch;
         do
         {
             (changes, found, problem) = (_changes, null, null);
             try { found = await Task.Run(() => Inbox.Look(folder)); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { problem = e; }
-            if (Inbox.Folder != folder) return;
+            if (_watch != watch) return;
+            while (_seeing.Count > 0 && problem is null)
+            {
+                await Task.WhenAll(_seeing.Values);
+                // Lets the calls that waited for these go on first.
+                await Task.Yield();
+                if (_watch != watch) return;
+            }
             // What was seen can be older than a file that the user saved in the meantime.
-        } while (changes != _changes);
-        var different = !HasLooked || Problem?.GetType() != problem?.GetType();
+        } while (changes != _changes && problem is null);
+        var different = !HasLooked || Problem?.GetType() != problem?.GetType() || Problem?.HResult != problem?.HResult;
         (HasLooked, Problem) = (true, problem);
         IReadOnlyList<string> fresh = [];
         if (found is not null)

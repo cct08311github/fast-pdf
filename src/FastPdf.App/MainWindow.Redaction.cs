@@ -63,9 +63,14 @@ internal sealed partial class MainWindow
     private void Mark(DocTab tab, IEnumerable<RedactionArea> areas)
     {
         var before = tab.Marks.Count;
+        var known = new HashSet<RedactionArea>(tab.Marks);
         foreach (var area in areas)
-            if (!tab.Marks.Contains(area)) tab.Marks.Add(area);
-        if (tab.Marks.Count > before) tab.MarkSteps.Push(before);
+            if (known.Add(area)) tab.Marks.Add(area);
+        if (tab.Marks.Count > before)
+        {
+            tab.MarkSteps.Push(before);
+            tab.HasUnusedMarks = true;
+        }
         MarksChanged(tab);
     }
 
@@ -112,6 +117,8 @@ internal sealed partial class MainWindow
         if (await window.ShowDialog<IReadOnlyList<SearchHit>?>(this) is { Count: > 0 } chosen) Mark(tab, chosen.SelectMany(h => h.Rects.Select(r => Over(h.Page, r))));
     }
 
+    private const int MostSame = 50_000;
+
     private async Task MarkSameTextAsync()
     {
         if (_current is not { Document: { } document } tab) return;
@@ -119,8 +126,19 @@ internal sealed partial class MainWindow
         if (string.IsNullOrWhiteSpace(text)) return;
         Notify("尋找中…");
         var hits = new List<SearchHit>();
-        for (var page = 0; page < document.PageCount; page++) hits.AddRange((await document.SearchPageAsync(page, text)).Hits);
+        var full = 0;
+        for (var page = 0; page < document.PageCount && hits.Count < MostSame; page++)
+        {
+            var found = (await document.SearchPageAsync(page, text)).Hits;
+            if (found.Count >= PdfDocument.MaxHitsPerPage) full++;
+            hits.AddRange(found);
+        }
         Mark(tab, hits.SelectMany(h => h.Rects.Select(r => Over(h.Page, r))));
+        if (full > 0 || hits.Count >= MostSame)
+        {
+            await Dialogs.ShowAsync(this, "沒有全部標示", $"這段文字出現太多次，只標示了前面 {hits.Count} 處，後面還有沒標示的地方。請改用比較長的文字，或直接框選整個範圍。");
+            return;
+        }
         Notify(hits.Count == 0 ? "找不到這段文字。掃描頁或圖片裡的字要自己框選" : $"已標示 {hits.Count} 處，在 {hits.Select(h => h.Page).Distinct().Count()} 頁裡");
     }
 
@@ -131,10 +149,11 @@ internal sealed partial class MainWindow
         var window = new CleanFileWindow(document, tab.Marks);
         window.MoreMarks += areas => Mark(tab, areas);
         if (await window.ShowDialog<CleanFile?>(this) is not { } file) return;
+        tab.HasUnusedMarks = false;
         if (await Dialogs.ConfirmAsync(this, "新檔已經產生", file.Summary, "開啟新檔", "關閉"))
         {
             SetEditTool(EditTool.None);
-            Open(file.Path);
+            await OpenNewestAsync(file.Path);
         }
     }
 

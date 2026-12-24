@@ -107,11 +107,15 @@ internal static partial class Printing
         var dpi = document.CanPrintHighQuality ? MaxDpi : LowQualityDpi;
         var pixelWidth = Math.Max(1, (int)Math.Round(width * Math.Min(1.0, (double)dpi / dpiX)));
         var pixelHeight = Math.Max(1, (int)Math.Round(height * Math.Min(1.0, (double)dpi / dpiY)));
+        // A page can be many metres wide.
+        const int largestStrip = 1 << 28;
+        if (pixelWidth > largestStrip / 4) throw new InvalidOperationException("這一頁太寬，無法用實際大小列印。請改選「放大或縮小到符合紙張」。");
         var stride = pixelWidth * 4;
-        var pixels = GC.AllocateUninitializedArray<byte>(stride * Math.Min(StripRows, pixelHeight), pinned: true);
-        for (var y = 0; y < pixelHeight; y += StripRows)
+        var strip = Math.Clamp(largestStrip / stride, 1, Math.Min(StripRows, pixelHeight));
+        var pixels = GC.AllocateUninitializedArray<byte>(stride * strip, pinned: true);
+        for (var y = 0; y < pixelHeight; y += strip)
         {
-            var rows = Math.Min(StripRows, pixelHeight - y);
+            var rows = Math.Min(strip, pixelHeight - y);
             await document.RenderAsync(page, new RenderArea(pixelWidth, pixelHeight, 0, y, pixelWidth, rows),
                 Marshal.UnsafeAddrOfPinnedArrayElement(pixels, 0), stride, PdfPriority.Print, forPrinter: true, job.Annotations, ct).ConfigureAwait(false);
             // Edges come from the same formula for neighbouring strips, so there is never a gap between them.
