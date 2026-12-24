@@ -1,6 +1,3 @@
-using System.Diagnostics;
-using System.Text;
-
 namespace FastPdf.Engine;
 
 public enum PageToolError { FileExists, ReplacesSource, Encrypted, NotAllowed, NotStarted, Failed }
@@ -15,11 +12,11 @@ public sealed class PageToolException(PageToolError error, string message) : IOE
 /// Merging, splitting and reordering, done by the separate program qpdf. The result is always a new file: it is
 /// written under a temporary name, opened again to check it, and only then gets its real name.
 /// </summary>
-public sealed class PageTools(string qpdf)
+public sealed class PageTools(Qpdf qpdf)
 {
-    private const int Finished = 0, FinishedWithWarnings = 3;
+    public PageTools(string path) : this(new Qpdf(path)) { }
 
-    public bool IsInstalled => File.Exists(qpdf);
+    public bool IsInstalled => qpdf.IsInstalled;
 
     /// <summary>Joins whole files. Bookmarks come from the first one.</summary>
     public async Task MergeAsync(IReadOnlyList<string> files, string output, bool overwrite, CancellationToken ct = default)
@@ -92,36 +89,7 @@ public sealed class PageTools(string qpdf)
         var temp = Path.Combine(Path.GetDirectoryName(output)!, $".{Guid.NewGuid():N}.tmp");
         try
         {
-            var start = new ProcessStartInfo(qpdf)
-            {
-                UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardError = true, RedirectStandardOutput = true,
-                StandardErrorEncoding = Encoding.UTF8, StandardInputEncoding = new UTF8Encoding(false), WorkingDirectory = Path.GetDirectoryName(qpdf)!,
-            };
-            // Every value is its own argument, and every path is a full one, so a file name can never act as an option.
-            if (password is not null) start.ArgumentList.Add("--password-file=-");
-            foreach (var argument in arguments) start.ArgumentList.Add(argument);
-            start.ArgumentList.Add(temp);
-
-            using var process = Start(start);
-            var errors = process.StandardError.ReadToEndAsync(CancellationToken.None);
-            var ignored = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
-            try
-            {
-                // The password goes through the input stream, because other programs can see the command line.
-                if (password is not null) await process.StandardInput.WriteLineAsync(password.AsMemory(), ct).ConfigureAwait(false);
-                process.StandardInput.Close();
-                await process.WaitForExitAsync(ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                process.Kill();
-                await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
-                throw;
-            }
-            await ignored.ConfigureAwait(false);
-            if (process.ExitCode is not (Finished or FinishedWithWarnings))
-                throw new PageToolException(PageToolError.Failed, Shorten(await errors.ConfigureAwait(false), process.ExitCode));
-
+            await qpdf.RunAsync([.. arguments, temp], password, ct).ConfigureAwait(false);
             await CheckAsync(temp, password, pages, encrypted).ConfigureAwait(false);
             if (overwrite && File.Exists(output)) File.Replace(temp, output, null, ignoreMetadataErrors: true);
             else File.Move(temp, output, overwrite: false);
@@ -130,19 +98,6 @@ public sealed class PageTools(string qpdf)
         {
             File.Delete(temp);
         }
-    }
-
-    /// <summary>Windows refuses to start a program that is missing or blocked, or whose command line is too long.</summary>
-    private static Process Start(ProcessStartInfo start)
-    {
-        try { return Process.Start(start) ?? throw new PageToolException(PageToolError.NotStarted, start.FileName); }
-        catch (System.ComponentModel.Win32Exception e) { throw new PageToolException(PageToolError.NotStarted, $"{start.FileName}: {e.NativeErrorCode}"); }
-    }
-
-    private static string Shorten(string errors, int code)
-    {
-        var first = errors.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).LastOrDefault() ?? "";
-        return $"qpdf {code}: {(first.Length > 300 ? first[..300] : first)}";
     }
 
     private static async Task CheckAsync(string path, string? password, int pages, bool encrypted)

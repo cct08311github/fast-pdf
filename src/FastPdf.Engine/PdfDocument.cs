@@ -27,19 +27,19 @@ public sealed partial class PdfDocument
 {
     private const int CoordinateScale = 16;
     private const int SizesReadAtOpen = 20;
-    private const int FormInfoBytes = 1024;
+    private const int AcroForm = 1;
+    private const uint FieldTint = 0x4F8FE0;
 
     /// <summary>A file can claim any page size. This limit keeps every later pixel calculation inside an int.</summary>
     private const float MaxPagePoints = 200_000;
 
-    private readonly IByteSource _source;
     private readonly string? _password;
-    private GCHandle _sourceHandle;
-    private unsafe FileAccessStruct* _access;
-    private unsafe void* _formInfo;
-    private nint _doc;
-    private nint _form;
+    private FileVersion _version;
     private bool _closed;
+
+    private IByteSource _source => _version.Source;
+    private nint _doc => _version.Doc;
+    private nint _form => _version.Form;
 
     /// <summary>Changes when the document is saved under another name.</summary>
     public string FilePath { get; private set; }
@@ -59,13 +59,19 @@ public sealed partial class PdfDocument
     public bool CanAnnotate { get; private set; }
     public bool CanCopyText { get; private set; }
     public bool CanChangePages { get; private set; }
+    public bool CanEditContent { get; private set; }
+    public bool CanFillForm { get; private set; }
+
+    /// <summary>Shows where the fields of a form are. Never applies to printing.</summary>
+    public bool TintFields { get; set; }
 
     /// <summary>The form uses XFA, which PDFium cannot show.</summary>
     public bool IsXfaForm { get; private set; }
 
     private PdfDocument(IByteSource source, string path, string? password)
     {
-        _source = source;
+        _version = new FileVersion(source);
+        _versions.Add(_version);
         FilePath = path;
         _password = password;
         if (source is ChunkedFileSource file) _stamp = new FileStamp(file.Length, file.LastWriteUtc);
@@ -119,35 +125,16 @@ public sealed partial class PdfDocument
         }
     }
 
-    private unsafe void Load()
+    private void Load()
     {
-        _sourceHandle = GCHandle.Alloc(_source);
-        _access = (FileAccessStruct*)NativeMemory.AllocZeroed((nuint)sizeof(FileAccessStruct));
-        _access->FileLen = new CULong((nuint)_source.Length);
-        _access->GetBlock = &ReadBlock;
-        _access->Param = (void*)GCHandle.ToIntPtr(_sourceHandle);
-
-        _doc = Native.FPDF_LoadCustomDocument(_access, _password);
-        if (_doc == 0)
-        {
-            var code = Native.FPDF_GetLastError().Value;
-            Free();
-            throw new PdfOpenException(_source.LastError is not null ? OpenError.File : code switch
-            {
-                2 => OpenError.File,
-                3 => OpenError.Format,
-                4 => OpenError.Password,
-                5 => OpenError.Security,
-                _ => OpenError.Other,
-            }, _source.LastError);
-        }
-
+        _version.Open(_password);
         PageCount = Native.FPDF_GetPageCount(_doc);
         if (PageCount <= 0)
         {
             Free();
             throw new PdfOpenException(OpenError.Format);
         }
+        _version.OpenForm();
 
         PageSizes = new PageSize[PageCount];
         ReadPageSizes(0, Math.Min(PageCount, SizesReadAtOpen));
@@ -164,14 +151,9 @@ public sealed partial class PdfDocument
         CanAnnotate = (permissions & (1 << 5)) != 0;
         CanCopyText = (permissions & (1 << 4)) != 0;
         CanChangePages = (permissions & (1 << 10 | 1 << 3)) != 0;
+        CanEditContent = (permissions & (1 << 3)) != 0;
+        CanFillForm = formType == AcroForm && (permissions & (1 << 8 | 1 << 5)) != 0;
 
-        if (HasForm)
-        {
-            // Version 1 with no callbacks: form fields are drawn, and nothing is ever sent to them.
-            _formInfo = NativeMemory.AllocZeroed(FormInfoBytes);
-            *(int*)_formInfo = 1;
-            _form = Native.FPDFDOC_InitFormFillEnvironment(_doc, _formInfo);
-        }
     }
 
     /// <summary>Reads the remaining page sizes in small steps. Returns true when any differ from the first page.</summary>
@@ -244,7 +226,12 @@ public sealed partial class PdfDocument
                 }
                 if (status != Native.StatusDone) throw new InvalidOperationException($"PDFium could not render page {pageIndex + 1}.");
                 if (_form != 0)
+                {
+                    // The tint shows where to type. It is never printed.
+                    Native.FPDF_SetFormFieldHighlightColor(_form, 0, new CULong(FieldTint));
+                    Native.FPDF_SetFormFieldHighlightAlpha(_form, TintFields && CanFillForm && !forPrinter ? (byte)70 : (byte)0);
                     Native.FPDF_FFLDraw(_form, bitmap, page, -area.X, -area.Y, area.PageWidth, area.PageHeight, area.Turns & 3, flags);
+                }
             }
             finally
             {
@@ -261,20 +248,13 @@ public sealed partial class PdfDocument
         {
             if (!_closed) Free();
         }).ConfigureAwait(false);
-        await _source.DisposeAsync().ConfigureAwait(false);
+        foreach (var version in _versions) await version.Source.DisposeAsync().ConfigureAwait(false);
     }
 
-    private unsafe void Free()
+    private void Free()
     {
         _closed = true;
-        if (_form != 0) Native.FPDFDOC_ExitFormFillEnvironment(_form);
-        if (_doc != 0) Native.FPDF_CloseDocument(_doc);
-        _form = _doc = 0;
-        NativeMemory.Free(_formInfo);
-        NativeMemory.Free(_access);
-        _formInfo = null;
-        _access = null;
-        if (_sourceHandle.IsAllocated) _sourceHandle.Free();
+        foreach (var version in _versions) version.Free();
     }
 
     private void ThrowIfClosed()
@@ -323,15 +303,6 @@ public sealed partial class PdfDocument
     }
 
     // An exception must never cross into PDFium, so each callback turns errors into its failure value.
-
-    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static unsafe int ReadBlock(void* param, CULong position, byte* buffer, CULong size)
-    {
-        var source = (IByteSource)GCHandle.FromIntPtr((nint)param).Target!;
-        if (size.Value > int.MaxValue) return 0;
-        try { return source.Read((long)position.Value, new Span<byte>(buffer, (int)size.Value)) ? 1 : 0; }
-        catch (Exception) { return 0; }
-    }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static unsafe int WriteBlock(FileWriteStruct* self, void* data, CULong size)

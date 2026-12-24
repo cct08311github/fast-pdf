@@ -1,0 +1,106 @@
+using System.Text.Json;
+
+namespace FastPdf.Engine;
+
+/// <summary>The instructions of a page. Replacing them, with the help of qpdf, changes nothing else in the file.</summary>
+/// <param name="Data">All streams of the page, one after the other.</param>
+/// <param name="Ends">Where each stream ends.</param>
+internal sealed record PageInstructions(string File, string Key, string Details, byte[] Data, IReadOnlyList<int> Ends)
+{
+    private const long MaxContentBytes = 200L << 20;
+
+    public static async Task<PageInstructions> ReadAsync(Qpdf qpdf, string file, string? password, int page, CancellationToken ct)
+    {
+        var (key, contents) = ReadPage(await qpdf.RunAsync(["--json=2", "--json-key=pages", file], password, ct).ConfigureAwait(false), page);
+        var wanted = contents.Append(key).Distinct().Select(r => $"--json-object={r.Replace(" R", "").Replace(' ', ',')}");
+        var details = await qpdf.RunAsync(["--json=2", "--json-key=qpdf", "--json-stream-data=inline", "--decode-level=generalized", .. wanted, file], password, ct).ConfigureAwait(false);
+        var (data, ends) = ReadStreams(details, contents);
+        return new PageInstructions(file, key, details, data, ends);
+    }
+
+    public async Task WriteAsync(Qpdf qpdf, string output, string? password, IReadOnlyList<byte[]> streams, CancellationToken ct)
+    {
+        var update = $"{output}.json";
+        try
+        {
+            await System.IO.File.WriteAllBytesAsync(update, MakeUpdate(streams), ct).ConfigureAwait(false);
+            await qpdf.RunAsync([File, $"--update-from-json={update}", output], password, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            System.IO.File.Delete(update);
+        }
+    }
+
+    private static (string Page, string[] Contents) ReadPage(string json, int page)
+    {
+        using var document = JsonDocument.Parse(json);
+        var entry = document.RootElement.GetProperty("pages")[page];
+        return (entry.GetProperty("object").GetString()!, [.. entry.GetProperty("contents").EnumerateArray().Select(c => c.GetString()!)]);
+    }
+
+    private static (byte[] Data, List<int> Ends) ReadStreams(string details, string[] contents)
+    {
+        using var document = JsonDocument.Parse(details);
+        var objects = document.RootElement.GetProperty("qpdf")[1];
+        using var data = new MemoryStream();
+        var ends = new List<int>();
+        foreach (var key in contents)
+        {
+            var stream = objects.GetProperty($"obj:{key}").GetProperty("stream");
+            // What is left of the filters is what qpdf could not decode.
+            if (stream.GetProperty("dict").TryGetProperty("/Filter", out _)) throw new ContentChangeException("這一頁的內容使用不支援的壓縮方式。");
+            data.Write(stream.GetProperty("data").GetBytesFromBase64());
+            data.WriteByte((byte)'\n');
+            if (data.Length > MaxContentBytes) throw new ContentChangeException("這一頁的內容太大。");
+            ends.Add((int)data.Length);
+        }
+        return (data.ToArray(), ends);
+    }
+
+    private byte[] MakeUpdate(IReadOnlyList<byte[]> streams)
+    {
+        using var document = JsonDocument.Parse(Details);
+        var parts = document.RootElement.GetProperty("qpdf");
+        var (header, objects) = (parts[0], parts[1]);
+        // New objects, because other pages may use the same instructions.
+        var number = header.GetProperty("maxobjectid").GetInt32();
+        using var output = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(output))
+        {
+            writer.WriteStartObject();
+            writer.WriteStartArray("qpdf");
+            writer.WriteStartObject();
+            writer.WriteNumber("jsonversion", 2);
+            writer.WriteString("pdfversion", header.GetProperty("pdfversion").GetString());
+            writer.WriteBoolean("pushedinheritedpageresources", false);
+            writer.WriteBoolean("calledgetallpages", false);
+            writer.WriteNumber("maxobjectid", number + streams.Count);
+            writer.WriteEndObject();
+            writer.WriteStartObject();
+            writer.WriteStartObject($"obj:{Key}");
+            writer.WriteStartObject("value");
+            foreach (var item in objects.GetProperty($"obj:{Key}").GetProperty("value").EnumerateObject())
+                if (item.Name != "/Contents") item.WriteTo(writer);
+            writer.WriteStartArray("/Contents");
+            for (var i = 1; i <= streams.Count; i++) writer.WriteStringValue($"{number + i} 0 R");
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+            for (var i = 0; i < streams.Count; i++)
+            {
+                writer.WriteStartObject($"obj:{number + i + 1} 0 R");
+                writer.WriteStartObject("stream");
+                writer.WriteBase64String("data", streams[i]);
+                writer.WriteStartObject("dict");
+                writer.WriteEndObject();
+                writer.WriteEndObject();
+                writer.WriteEndObject();
+            }
+            writer.WriteEndObject();
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+        }
+        return output.ToArray();
+    }
+}

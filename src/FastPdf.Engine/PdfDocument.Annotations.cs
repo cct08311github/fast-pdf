@@ -25,7 +25,8 @@ public sealed partial class PdfDocument
     public const int MaxContents = 20_000;
     private const float NoteSize = 20;
 
-    private sealed record Edit(int Page, Action<nint> Do, Action<nint> Undo);
+    /// <summary>One step. It either works on a page, or goes from one version of the file to another.</summary>
+    private sealed record Edit(int Page, Action<nint>? Do, Action<nint>? Undo, FileVersion? Before = null, FileVersion? After = null, bool AllPages = false);
 
     private readonly List<Edit> _edits = [];
     private readonly HashSet<(int Page, int Index)> _deleted = [];
@@ -350,28 +351,29 @@ public sealed partial class PdfDocument
         _edits.RemoveRange(_editsDone, _edits.Count - _editsDone);
         _edits.Add(edit);
         _editsDone++;
-        _editedPages.Add(edit.Page);
+        _changes++;
+        if (!edit.AllPages) _editedPages.Add(edit.Page);
+        TrimVersions();
     }
 
-    /// <summary>Returns the page that changed, or null when there is nothing to undo.</summary>
-    public Task<int?> UndoAsync() => PdfWorker.Shared.RunAsync<int?>(PdfPriority.Visible, () =>
-    {
-        if (!CanUndo) return null;
-        var edit = _edits[_editsDone - 1];
-        WithPage(edit.Page, page => { edit.Undo(page); return true; });
-        _editsDone--;
-        return edit.Page;
-    });
+    /// <summary>Returns what changed, or null when there is nothing to undo.</summary>
+    public Task<PageChange?> UndoAsync() => StepAsync(() => CanUndo ? _edits[_editsDone - 1] : null, e => e.Undo, e => e.Before, -1);
 
-    /// <summary>Returns the page that changed, or null when there is nothing to redo.</summary>
-    public Task<int?> RedoAsync() => PdfWorker.Shared.RunAsync<int?>(PdfPriority.Visible, () =>
-    {
-        if (!CanRedo) return null;
-        var edit = _edits[_editsDone];
-        WithPage(edit.Page, page => { edit.Do(page); return true; });
-        _editsDone++;
-        return edit.Page;
-    });
+    /// <summary>Returns what changed, or null when there is nothing to redo.</summary>
+    public Task<PageChange?> RedoAsync() => StepAsync(() => CanRedo ? _edits[_editsDone] : null, e => e.Do, e => e.After, 1);
+
+    private Task<PageChange?> StepAsync(Func<Edit?> next, Func<Edit, Action<nint>?> work, Func<Edit, FileVersion?> version, int step) =>
+        PdfWorker.Shared.RunAsync<PageChange?>(PdfPriority.Visible, () =>
+        {
+            ThrowIfClosed();
+            if (next() is not { } edit) return null;
+            if (version(edit) is { } other) _version = other;
+            else WithPage(edit.Page, page => { work(edit)!(page); return true; });
+            _editsDone += step;
+            _changes++;
+            ForgetText(edit.Page, edit.AllPages);
+            return new PageChange(edit.Page, edit.AllPages);
+        });
 
     /// <summary>PDFium only writes an annotation's appearance when it first draws it; other readers need that appearance.</summary>
     private static unsafe void DrawOnce(nint page)

@@ -162,7 +162,7 @@ public sealed class FeatureTests : IDisposable
         await doc.DeleteAsync(note);
         Assert.Equal(before + 3, (await doc.GetItemsAsync(page)).Annotations.Count);
 
-        Assert.Equal(page, await doc.UndoAsync());
+        Assert.Equal(new PageChange(page, false), await doc.UndoAsync());
         await doc.UndoAsync();
         var restored = (await doc.GetItemsAsync(page)).Annotations.Single(a => a.Kind == AnnotationKind.Note && a.Own);
         Assert.Equal(("便利貼\n第二行", (PdfColor?)Green), (restored.Contents, restored.Color));
