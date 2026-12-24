@@ -31,9 +31,11 @@ internal sealed partial class MainWindow
 
     // The card
 
-    private void Open(Editing editing, Rect anchor, bool exactly = false)
+    /// <summary>False when the user went to another tab in the meantime. A card that is still open is finished first.</summary>
+    private bool Open(Editing editing, Rect anchor, bool exactly = false)
     {
-        CloseCard();
+        if (_current != editing.Tab) return false;
+        if (_editing is not null) _ = RunSafely(FinishEditorAsync);
         _editing = editing;
         var card = editing.Card;
         if (card is Card { } own)
@@ -46,6 +48,7 @@ internal sealed partial class MainWindow
         // Styles only apply to controls that are in the window, so it goes in before it is measured.
         _body.Children.Add(card);
         Place(card, anchor, exactly);
+        return true;
     }
 
     /// <summary>Puts a card under what it is about, or above it when there is no room.</summary>
@@ -225,6 +228,7 @@ internal sealed partial class MainWindow
             return;
         }
         var content = await document.GetContentAsync(page);
+        if (_current != tab) return;
         if (tool == EditTool.Cover)
         {
             if (PdfView.LineAt(content, at) is { } covered) await CoverAsync(tab, page, Around(covered.Bounds));
@@ -250,25 +254,29 @@ internal sealed partial class MainWindow
         var card = new LineCard(original, line.Bounds.Width * view.PointsToScreen);
         // The spaces at both ends are not shown, but they stay.
         Task Change(string text) => ChangeAsync(tab, line.Page, d => d.ChangeLineAsync(line, text.Length == 0 ? "" : line.Text.Replace(original, text, StringComparison.Ordinal), Fonts.Choose));
-        Open(new Editing(tab, card, async () =>
+        if (!Open(new Editing(tab, card, async () =>
         {
             var text = card.Text.Trim();
             if (text == original) return;
             try { await Change(text); }
             catch (ContentChangeException e)
             {
-                if (await Dialogs.ConfirmAsync(this, "這一行不能直接修改", $"{e.Message}\n\n要改用「遮蓋再重打」嗎？會蓋住這一行，再放上你輸入的文字。", "遮蓋再重打", "取消"))
+                if (await Dialogs.ConfirmAsync(this, "這一行不能直接修改", $"{e.Message}\n\n要改用「遮蓋再重打」嗎？會蓋住這一行，再放上你輸入的文字。", "遮蓋再重打", "取消") && _tabs.Contains(tab))
+                {
+                    // Going to another tab may have been what finished this card.
+                    if (_current != tab) Show(tab);
                     await CoverAsync(tab, line.Page, Around(line.Bounds), text);
+                }
             }
-        }, () => Change("")), view.ToScreen(line.Page, line.Bounds));
+        }, () => Change("")), view.ToScreen(line.Page, line.Bounds))) return;
         view.ShowSpot(line.Page, line.Bounds);
     }
 
     private void OpenImage(DocTab tab, PageImage image)
     {
         var view = tab.View!;
-        Open(new Editing(tab, new ImageCard(), () => Task.CompletedTask, () => ChangeAsync(tab, image.Page, d => d.RemoveImageAsync(image))),
-            view.ToScreen(image.Page, image.Bounds));
+        if (!Open(new Editing(tab, new ImageCard(), () => Task.CompletedTask, () => ChangeAsync(tab, image.Page, d => d.RemoveImageAsync(image))),
+            view.ToScreen(image.Page, image.Bounds))) return;
         view.ShowFrame(image.Page, image.Bounds, keepsShape: true);
         view.Focus();
     }
@@ -331,7 +339,7 @@ internal sealed partial class MainWindow
             catch (InvalidOperationException e) { Notify(e.Message); }
         }
         card.Edited += Preview;
-        Open(new Editing(tab, card, async () =>
+        if (!Open(new Editing(tab, card, async () =>
         {
             var (now, runs) = Arrange(card.Apply(item), cover);
             _state.Text = now.Cover is null ? (now.Size, now.Color, now.Bold) : _state.Text;
@@ -341,7 +349,7 @@ internal sealed partial class MainWindow
             }
             else if (runs.Count == 0 && now.Cover is null) await ChangeAsync(tab, now.Page, d => d.ChangePlacedAsync(old, null, []));
             else if (now != old) await ChangeAsync(tab, now.Page, d => d.ChangePlacedAsync(old, now, runs));
-        }, old is null ? null : () => ChangeAsync(tab, old.Page, d => d.ChangePlacedAsync(old, null, []))), view.ToScreen(item.Page, item.Bounds));
+        }, old is null ? null : () => ChangeAsync(tab, old.Page, d => d.ChangePlacedAsync(old, null, []))), view.ToScreen(item.Page, item.Bounds))) return;
         if (old is not null) view.ShowFrame(old.Page, old.Bounds);
         Preview();
     }
@@ -421,7 +429,7 @@ internal sealed partial class MainWindow
     {
         await IdleAsync();
         if (tab is not { Document: { } document, View: { } view } || _current != tab) return;
-        if ((await document.GetFieldsAsync(field.Page)).FirstOrDefault(f => f.Index == field.Index) is not { } now) return;
+        if ((await document.GetFieldsAsync(field.Page)).FirstOrDefault(f => f.Index == field.Index) is not { } now || _current != tab) return;
         switch (now.Kind)
         {
             case FieldKind.CheckBox or FieldKind.Radio:

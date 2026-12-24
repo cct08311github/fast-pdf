@@ -335,7 +335,14 @@ internal sealed partial class MainWindow
         if (tab.Panel is null)
         {
             tab.Panel = new SidePanel(document, view);
-            tab.Panel.AnnotationPicked += a => { view.BringIntoView(a.Page, a.Bounds); EditAnnotation(tab, a); };
+            tab.Panel.AnnotationPicked += a => _ = RunSafely(async () =>
+            {
+                await FinishEditorAsync();
+                await IdleAsync();
+                if (_current != tab || _editing is not null) return;
+                view.BringIntoView(a.Page, a.Bounds);
+                EditAnnotation(tab, a);
+            });
             tab.Panel.Search.FolderWanted += () => _ = RunSafely(SearchFolderAsync);
             tab.Panel.Search.Closed += () => { tab.Panel.Search.Clear(); view.Focus(); };
             section ??= PanelSection.Pages;
@@ -363,11 +370,7 @@ internal sealed partial class MainWindow
 
     public async Task CloseTabAsync(DocTab tab)
     {
-        await FinishEditorAsync();
-        await IdleAsync();
-        await SavedAsync(tab);
-        if (!_tabs.Contains(tab)) return;
-        if (tab.IsModified && !await MayCloseAsync([tab])) return;
+        if (!await MayCloseAsync(() => _tabs.Where(t => t == tab))) return;
         var index = _tabs.IndexOf(tab);
         if (index < 0) return;
         Remember(tab);
@@ -378,8 +381,32 @@ internal sealed partial class MainWindow
         if (tab.Document is { } document) await document.CloseAsync();
     }
 
-    /// <summary>Asks what to do with unsaved changes. True when the tabs may close.</summary>
-    private async Task<bool> MayCloseAsync(IReadOnlyList<DocTab> unsaved)
+    /// <summary>
+    /// True when the tabs may close. The user can go on working while a file is written, so after that everything is
+    /// looked at again.
+    /// </summary>
+    private async Task<bool> MayCloseAsync(Func<IEnumerable<DocTab>> closing)
+    {
+        while (true)
+        {
+            await FinishEditorAsync();
+            await IdleAsync();
+            // A line that could not be changed is now in a new card, which the user has not seen yet.
+            if (_editing is not null) return false;
+            if (closing().Any(t => t.IsSaving))
+            {
+                Notify("儲存中，完成後就會關閉…");
+                foreach (var tab in closing().ToArray()) await SavedAsync(tab);
+                continue;
+            }
+            var unsaved = closing().Where(t => t.IsModified).ToArray();
+            if (unsaved.Length == 0) return true;
+            if (await AskAboutAsync(unsaved) is { } answer) return answer;
+        }
+    }
+
+    /// <summary>Asks what to do with unsaved changes. Null when they were saved.</summary>
+    private async Task<bool?> AskAboutAsync(DocTab[] unsaved)
     {
         var names = string.Join("、", unsaved.Select(t => t.Name));
         var answer = await Dialogs.ChooseAsync(this, "修改還沒儲存", $"{names} 有還沒儲存的修改，要先儲存嗎？",
@@ -387,7 +414,7 @@ internal sealed partial class MainWindow
         if (answer != 2) return answer == 1;
         foreach (var tab in unsaved)
             if (!await SaveAsync(tab)) return false;
-        return true;
+        return null;
     }
 
     protected override void OnClosed(EventArgs e)
@@ -411,12 +438,7 @@ internal sealed partial class MainWindow
                 await Dialogs.ShowAsync(this, "正在列印", "列印還沒完成，請等列印結束或先按「取消」。");
                 return;
             }
-            await FinishEditorAsync();
-            await IdleAsync();
-            if (_tabs.Any(t => t.IsSaving)) Notify("儲存中，完成後就會關閉…");
-            foreach (var tab in _tabs.ToArray()) await SavedAsync(tab);
-            var unsaved = _tabs.Where(t => t.IsModified).ToArray();
-            if (unsaved.Length > 0 && !await MayCloseAsync(unsaved)) return;
+            if (!await MayCloseAsync(() => _tabs)) return;
             _closeConfirmed = true;
             Close();
         });

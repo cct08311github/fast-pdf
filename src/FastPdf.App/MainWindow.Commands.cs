@@ -75,7 +75,7 @@ internal sealed partial class MainWindow
             return;
         }
         var card = new AnnotationEditor(annotation, annotation.Color ?? _state.Colors[AnnotationKind.Highlight]);
-        Open(new Editing(tab, card, async () =>
+        if (!Open(new Editing(tab, card, async () =>
         {
             var result = card.Result();
             var (textChanged, color) = (annotation.Own && result.Text != annotation.Contents, annotation.Own ? result.Color : null);
@@ -85,7 +85,7 @@ internal sealed partial class MainWindow
                 if (color is { } changed) await d.SetColorAsync(annotation, changed);
                 if (textChanged) await d.SetContentsAsync(annotation, result.Text);
             });
-        }, () => ChangeAsync(tab, annotation.Page, d => d.DeleteAsync(annotation))), view.ToScreen(annotation.Page, annotation.Bounds));
+        }, () => ChangeAsync(tab, annotation.Page, d => d.DeleteAsync(annotation))), view.ToScreen(annotation.Page, annotation.Bounds))) return;
         view.Choose(annotation);
     }
 
@@ -206,8 +206,10 @@ internal sealed partial class MainWindow
 
     private async Task SaveCurrentAsync()
     {
+        var tab = _current;
         await FinishEditorAsync();
-        if (_current is { Document.IsModified: true } tab) await SaveAsync(tab);
+        await IdleAsync();
+        if (tab is { Document.IsModified: true } && _tabs.Contains(tab)) await SaveAsync(tab);
     }
 
     /// <summary>True when the changes are in a file.</summary>
@@ -266,14 +268,34 @@ internal sealed partial class MainWindow
         var incomplete = tab.Document!.IsIncomplete;
         if (incomplete && !await Dialogs.ConfirmAsync(this, "內容可能不完整",
             $"{tab.Name}\n\n讀取這份檔案時連線中斷過，有些頁面或圖片可能沒讀到，所以不會存回原檔，原檔沒有變動。\n\n如果要保留剛才的修改，可以另存成新檔案，再和原檔核對。沒有要保留的修改時，請關閉頁籤後重新開啟。", "另存新檔", "返回")) return false;
-        if (await AskNewFileAsync(this, "另存新檔", Path.GetFileNameWithoutExtension(tab.Path) + "-修改", tab.Path) is not { } path) return false;
-        if (_tabs.Any(t => t != tab && PageTools.SamePath(t.Path, path)))
+        string path;
+        while (true)
         {
-            await Dialogs.ShowAsync(this, "請換一個檔名", "這個檔案正在另一個頁籤開啟。");
-            return false;
+            if (await AskNewFileAsync(this, "另存新檔", Path.GetFileNameWithoutExtension(tab.Path) + "-修改", tab.Path) is not { } chosen) return false;
+            path = chosen;
+            if (_tabs.Any(t => t != tab && PageTools.SamePath(t.Path, path)))
+            {
+                await Dialogs.ShowAsync(this, "請換一個檔名", "這個檔案正在另一個頁籤開啟。");
+                continue;
+            }
+            // This is also the way out when the original must stay: it is signed, or somebody else changed it.
+            if (PageTools.SamePath(tab.Path, path) && await Task.Run(() => File.Exists(path)))
+            {
+                await Dialogs.ShowAsync(this, "請換一個檔名", "這是原來的檔案。另存新檔不會蓋掉原檔，請用另一個檔名。");
+                continue;
+            }
+            try
+            {
+                Notify("儲存中…");
+                await tab.Document!.SaveAsAsync(path, overwrite: true, evenIncomplete: incomplete);
+                break;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Timing.Log($"save failed: {e.GetType().Name} {e.HResult:X8}");
+                if (!await Dialogs.ConfirmAsync(this, "沒有儲存", $"{tab.Name}\n\n新檔沒有寫成，修改還在這裡。\n{Problems.Explain(e)}", "換個位置", "返回")) return false;
+            }
         }
-        Notify("儲存中…");
-        await tab.Document!.SaveAsAsync(path, overwrite: true, evenIncomplete: incomplete);
         tab.Path = path;
         Saved(tab, "已另存新檔");
         SaveState();
@@ -349,6 +371,7 @@ internal sealed partial class MainWindow
     private async Task MergeAsync()
     {
         await FinishEditorAsync();
+        await IdleAsync();
         var unsaved = _tabs.Where(t => t.IsModified).ToArray();
         if (unsaved.Length > 0 && !await MayUsePagesAsync(unsaved)) return;
         var start = _current?.Document is not null ? new[] { _current.Path } : [];
@@ -370,6 +393,7 @@ internal sealed partial class MainWindow
     private async Task<PdfDocument?> PagesReadyAsync()
     {
         await FinishEditorAsync();
+        await IdleAsync();
         if (_current is not { Document: { } document } tab)
         {
             Notify("請先開啟一份 PDF");

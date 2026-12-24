@@ -224,6 +224,13 @@ internal static class SelfTest
         Expect((await document.GetContentAsync(0)).Placed.Any(p => p.Cover is null && Math.Abs(p.Bounds.X - 200) < 0.1), "The added text did not move.");
         await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
         Expect(tab.View!.Draft is null, "The draft of the added text is still there.");
+        // A new card keeps what is in the one before it.
+        await window.EditAtAsync(tab, 0, new Point(120, 420));
+        Box(window.OpenCard).Text = "還沒按完成的文字";
+        await window.EditAtAsync(tab, 0, new Point(120, 480));
+        await window.FinishEditorAsync();
+        await Until(() => document.GetContentAsync(0).GetAwaiter().GetResult().Placed.Any(p => p.Text == "還沒按完成的文字"), "Words in an open card were lost.");
+        await window.UndoAsync();
         window.SetEditTool(EditTool.None);
         Expect(await window.SaveAsync(tab), "Saving the edited file failed.");
         await Picture(window, folder, "edited");
@@ -526,6 +533,42 @@ internal static class SelfTest
         Expect(tab is { IsSaving: true, IsModified: true }, "Nothing tells that the file is being saved.");
         await window.CloseTabAsync(tab);
         Expect(save.IsCompletedSuccessfully && await save && !window.IsOpen(path), "The tab was closed before its file was saved.");
+
+        // What was changed during a save is not in the file yet, so closing has to ask.
+        var large = Path.Combine(folder, "large.pdf");
+        File.Copy(Path.Combine(fixtures, "big.pdf"), large, overwrite: true);
+        window.Open(large);
+        await WaitFirstPage(window, large, []);
+        tab = window.CurrentTab!;
+        await tab.Document!.AddNoteAsync(0, (300, 300), "第一個修改", AppState.Palette[1].Color, "selftest");
+        save = window.SaveAsync(tab);
+        while (!save.IsCompleted && !Directory.EnumerateFiles(folder, ".*.tmp").Any()) await Task.Delay(1);
+        await tab.Document!.AddNoteAsync(0, (300, 350), "儲存途中的修改", AppState.Palette[1].Color, "selftest");
+        var windows = window.OwnedWindows.Count;
+        var closing = window.CloseTabAsync(tab);
+        await Until(() => closing.IsCompleted || window.OwnedWindows.Count > windows, "Closing did not go on after the save.");
+        Expect(!closing.IsCompleted, "The tab was closed with a change that is in no file.");
+        window.OwnedWindows[^1].Close();
+        await closing;
+        Expect(window.IsOpen(large), "The tab was closed although nobody agreed.");
+        Expect(await window.SaveAsync(tab), "Saving after that failed.");
+        await window.CloseTabAsync(tab);
+
+        // The answer about a page can come when another tab is already on the screen.
+        window.Open(path);
+        await WaitFirstPage(window, path, []);
+        tab = window.CurrentTab!;
+        await window.StartEditingAsync(EditTool.Content);
+        var line = (await tab.Document!.GetContentAsync(0)).Lines[0].Bounds;
+        var opening = window.EditAtAsync(tab, 0, new Point(line.X + line.Width / 2, line.Y + line.Height / 2));
+        var another = Path.Combine(watched, "新文件-report.pdf");
+        window.Open(another);
+        await opening;
+        Expect(window.OpenCard is null, "A card of another tab is on the screen.");
+        await WaitFirstPage(window, another, []);
+        window.SetEditTool(EditTool.None);
+        await window.CloseTabAsync(window.CurrentTab!);
+        await window.CloseTabAsync(tab);
         list.Close();
     }
 
