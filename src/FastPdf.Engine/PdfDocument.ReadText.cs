@@ -57,6 +57,7 @@ public sealed partial class PdfDocument
         var sorted = pages.OrderBy(p => p.Page).ToArray();
         await RewriteAsync(sorted[0].Page, true, async (input, output) =>
         {
+            await CheckUnitsAsync(input, ct).ConfigureAwait(false);
             var layer = $"{output}.text";
             var options = $"{output}.args";
             try

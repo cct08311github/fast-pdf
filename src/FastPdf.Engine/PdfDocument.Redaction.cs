@@ -121,8 +121,8 @@ public sealed partial class PdfDocument
             await PdfWorker.Shared.RunAsync(PdfPriority.Print, source.RemoveNotes, ct).ConfigureAwait(false);
             while (true)
             {
-                await BuildAsync(qpdf, source, original, draft, pictures, marked, jpeg, progress, ct).ConfigureAwait(false);
-                var different = await CheckRedactedAsync(source, draft, pictures, marked, ct).ConfigureAwait(false);
+                var different = await BuildAsync(qpdf, source, original, draft, pictures, marked, jpeg, progress, ct).ConfigureAwait(false);
+                if (different.Count == 0) different = await CheckRedactedAsync(qpdf, source, draft, pictures, marked, ct).ConfigureAwait(false);
                 if (different.Count == 0) break;
                 // A second round can only add pages, so this ends.
                 foreach (var page in different)
@@ -145,7 +145,8 @@ public sealed partial class PdfDocument
         }
     }
 
-    private async Task BuildAsync(Qpdf qpdf, PdfDocument source, string original, string output, HashSet<int> pictures,
+    /// <summary>Returns the pages for which nobody can tell what they hide. There is no new file then.</summary>
+    private async Task<IReadOnlyList<int>> BuildAsync(Qpdf qpdf, PdfDocument source, string original, string output, HashSet<int> pictures,
         ILookup<int, PageRect> marked, Func<byte[], int, int, byte[]?>? jpeg, IProgress<int>? progress, CancellationToken ct)
     {
         var name = TemporaryPath();
@@ -170,7 +171,9 @@ public sealed partial class PdfDocument
                 var work = await OpenAsync(original, _password, prefetch: false).ConfigureAwait(false);
                 try { await PdfWorker.Shared.RunAsync(PdfPriority.Print, () => work.WritePlain(rest, kept), ct).ConfigureAwait(false); }
                 finally { await work.CloseAsync().ConfigureAwait(false); }
-                if (!await HiddenData.RemoveAsync(qpdf, kept, cleaned, ct).ConfigureAwait(false)) File.Move(kept, cleaned);
+                var found = await HiddenData.RemoveAsync(qpdf, kept, cleaned, ct).ConfigureAwait(false);
+                if (found.UnclearPages.Count > 0) return [.. found.UnclearPages.Select(p => rest[p])];
+                if (!found.Changed) File.Move(kept, cleaned);
             }
             // The pages in their old order, in a file that starts empty.
             var lines = new List<string> { "--empty", "--object-streams=generate", "--pages" };
@@ -189,6 +192,7 @@ public sealed partial class PdfDocument
             lines.Add("--");
             await File.WriteAllLinesAsync(options, lines, new System.Text.UTF8Encoding(false), ct).ConfigureAwait(false);
             await qpdf.RunAsync([$"@{options}", output], null, ct).ConfigureAwait(false);
+            return [];
         }
         finally
         {
@@ -330,8 +334,9 @@ public sealed partial class PdfDocument
     /// Opens the new file and looks at every page. Returns the copied pages that look different, for example because a
     /// hidden layer became visible. Anything else that is wrong ends the work.
     /// </summary>
-    private async Task<List<int>> CheckRedactedAsync(PdfDocument source, string path, HashSet<int> pictures, ILookup<int, PageRect> marked, CancellationToken ct)
+    private async Task<List<int>> CheckRedactedAsync(Qpdf qpdf, PdfDocument source, string path, HashSet<int> pictures, ILookup<int, PageRect> marked, CancellationToken ct)
     {
+        if (!await HiddenData.IsCleanAsync(qpdf, path, $"{TemporaryPath()}.check", ct).ConfigureAwait(false)) throw new IOException("檢查時發現新檔裡還有不該留下的資料，已放棄。");
         PdfDocument check;
         try { check = await OpenAsync(path, null, prefetch: false).ConfigureAwait(false); }
         catch (PdfOpenException e) { throw new IOException("檢查時發現新檔打不開，已放棄。", e); }

@@ -1,0 +1,85 @@
+using System.Buffers.Binary;
+
+namespace FastPdf.Engine;
+
+/// <summary>
+/// Takes out of a photo what a camera or a program wrote about it: place, time, device, author, and small copies of the
+/// picture before it was changed. The picture itself stays the same, byte for byte.
+/// </summary>
+internal static class PhotoData
+{
+    private const int Header = 18;
+
+    /// <summary>Returns null when the file is not built the way it should be.</summary>
+    public static byte[]? CleanJpeg(byte[] data)
+    {
+        const byte startOfScan = 0xDA, end = 0xD9;
+        if (data.Length < 4 || data[0] != 0xFF || data[1] != 0xD8) return null;
+        using var output = new MemoryStream(data.Length);
+        output.Write(data, 0, 2);
+        for (var at = 2; at + 1 < data.Length;)
+        {
+            if (data[at] != 0xFF) return null;
+            // More of these can stand before a marker.
+            if (data[at + 1] == 0xFF) { at++; continue; }
+            var marker = data[at + 1];
+            if (marker == end)
+            {
+                // Some cameras add more pictures after the end.
+                output.Write(data, at, 2);
+                return output.ToArray();
+            }
+            if (at + 4 > data.Length) return null;
+            var length = 2 + BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(at + 2));
+            if (length < 4 || at + length > data.Length) return null;
+            var part = data.AsSpan(at, length);
+            if (marker == 0xE0 && part.Length > Header && part[4..].StartsWith("JFIF\0"u8))
+            {
+                // A small copy of the picture can follow. Its size is in the last two bytes.
+                output.Write([0xFF, marker, 0, Header - 2]);
+                output.Write(part[4..(Header - 2)]);
+                output.Write([0, 0]);
+            }
+            else if (!IsAboutThePhoto(marker, part[4..])) output.Write(part);
+            at += length;
+            if (marker != startOfScan) continue;
+            var from = at;
+            while (at + 1 < data.Length && (data[at] != 0xFF || data[at + 1] is 0 or 0xFF or (>= 0xD0 and <= 0xD7))) at++;
+            // Without an end the rest belongs to the picture, because nothing else began in it.
+            if (at + 1 >= data.Length) at = data.Length;
+            output.Write(data, from, at - from);
+            if (at == data.Length) return output.ToArray();
+        }
+        return null;
+    }
+
+    /// <summary>Sizes, color profile and color model decide how the picture looks. Everything else for programs is about it.</summary>
+    private static bool IsAboutThePhoto(byte marker, ReadOnlySpan<byte> contents) => marker switch
+    {
+        0xE0 => !contents.StartsWith("JFIF\0"u8),
+        0xE2 => !contents.StartsWith("ICC_PROFILE\0"u8),
+        0xEE => !contents.StartsWith("Adobe"u8),
+        0xFE or >= 0xE1 and <= 0xEF => true,
+        _ => false,
+    };
+
+    public static byte[]? CleanJpeg2000(byte[] data)
+    {
+        // Only the picture, without a file around it. Comments in it are not looked for.
+        if (data.AsSpan().StartsWith((ReadOnlySpan<byte>)[0xFF, 0x4F, 0xFF, 0x51])) return data;
+        using var output = new MemoryStream(data.Length);
+        for (long at = 0; at < data.Length;)
+        {
+            if (at + 8 > data.Length) return null;
+            var head = data.AsSpan((int)at);
+            long length = BinaryPrimitives.ReadUInt32BigEndian(head);
+            if (length == 1 && head.Length >= 16) length = (long)Math.Min(BinaryPrimitives.ReadUInt64BigEndian(head[8..]), long.MaxValue / 2);
+            else if (length == 0) length = data.Length - at;
+            if (length < 8 || at + length > data.Length) return null;
+            if (head.Slice(4, 4) is var kind && (kind.SequenceEqual("jP  "u8) || kind.SequenceEqual("ftyp"u8) || kind.SequenceEqual("jp2h"u8) || kind.SequenceEqual("jpch"u8) || kind.SequenceEqual("jplh"u8) || kind.SequenceEqual("jp2c"u8) || kind.SequenceEqual("rreq"u8)))
+                output.Write(data, (int)at, (int)length);
+            at += length;
+        }
+        return output.ToArray();
+    }
+}

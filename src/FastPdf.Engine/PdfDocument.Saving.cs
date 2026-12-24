@@ -20,8 +20,9 @@ public sealed partial class PdfDocument
     {
         public static FileStamp Of(string path)
         {
-            var info = new FileInfo(path);
-            return new FileStamp(info.Length, info.LastWriteTimeUtc);
+            // Through an open file, because Windows remembers for some seconds what a server said about a path.
+            using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return new FileStamp(RandomAccess.GetLength(file), File.GetLastWriteTimeUtc(file));
         }
     }
 
@@ -108,8 +109,7 @@ public sealed partial class PdfDocument
             var pages = await WriteCheckedAsync(temp, edits => _editsWritten = edits).ConfigureAwait(false);
             await Task.Run(async () =>
             {
-                if (expected is { } stamp) ThrowIfChanged(path, stamp);
-                await PutInPlaceAsync(temp, path, overwrite).ConfigureAwait(false);
+                await PutInPlaceAsync(temp, path, overwrite, expected).ConfigureAwait(false);
                 _stamp = FileStamp.Of(path);
             }).ConfigureAwait(false);
             await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () =>
@@ -230,7 +230,7 @@ public sealed partial class PdfDocument
     private sealed class TemporaryFileSource(string path) : IByteSource
     {
         public string Path => path;
-        private readonly ChunkedFileSource _file = new(path, prefetch: false);
+        private readonly ChunkedFileSource _file = new(path, prefetch: false, isLocal: true);
         public long Length => _file.Length;
         public Exception? LastError => _file.LastError;
         public bool Read(long position, Span<byte> target) => _file.Read(position, target);
@@ -242,9 +242,11 @@ public sealed partial class PdfDocument
         }
     }
 
-    private static async Task PutInPlaceAsync(string temp, string path, bool overwrite)
+    /// <param name="expected">What has to be there still. Someone else may have saved it at any moment.</param>
+    private static async Task PutInPlaceAsync(string temp, string path, bool overwrite, FileStamp? expected = null)
     {
-        if (!File.Exists(path))
+        if (expected is { } first) ThrowIfChanged(path, first);
+        else if (!File.Exists(path))
         {
             File.Move(temp, path, overwrite: false);
             return;
@@ -255,25 +257,44 @@ public sealed partial class PdfDocument
         {
             try
             {
+                if (attempt > 1 && expected is { } stamp) ThrowIfChanged(path, stamp);
                 File.Replace(temp, path, backup, ignoreMetadataErrors: true);
                 break;
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            catch (Exception e) when (e is IOException and not FileChangedException or UnauthorizedAccessException)
             {
                 // Windows can fail halfway, after the original has already been renamed to the backup.
-                if (!File.Exists(path) && File.Exists(backup)) File.Move(backup, path);
+                await RestoreAsync(backup, path).ConfigureAwait(false);
                 // A virus scanner or an indexer often holds a new file for a moment.
                 if (attempt == 5 || e.HResult is not (SharingViolation or LockViolation)) throw;
                 await Task.Delay(100 * attempt).ConfigureAwait(false);
             }
         }
-        TryDelete(backup);
+        for (var attempt = 1; attempt <= 3 && !TryDelete(backup); attempt++) await Task.Delay(100 * attempt).ConfigureAwait(false);
     }
 
-    private static void TryDelete(string path)
+    /// <summary>Gives the original its name back. When that does not work, the user has to know where it is.</summary>
+    internal static async Task RestoreAsync(string backup, string path)
     {
-        try { File.Delete(path); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        for (var attempt = 1; !File.Exists(path) && File.Exists(backup); attempt++)
+        {
+            try { File.Move(backup, path); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                if (attempt == 5) throw new IOException($"存檔中途失敗，原檔內容完整，但暫時叫做「{Path.GetFileName(backup)}」，在同一個資料夾裡。請把它改回「{Path.GetFileName(path)}」。", e);
+                await Task.Delay(200 * attempt).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static bool TryDelete(string path)
+    {
+        try
+        {
+            File.Delete(path);
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
     private void WriteTo(string path)

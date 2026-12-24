@@ -32,6 +32,9 @@ public sealed partial class PdfDocument
         /// <summary>Fonts that were added to this version, by their key.</summary>
         public Dictionary<string, nint> Fonts { get; } = [];
 
+        /// <summary>Annotations that are hidden until a save really takes them out.</summary>
+        public HashSet<(int Page, int Index)> Deleted { get; } = [];
+
         public void Open(string? password)
         {
             _handle = GCHandle.Alloc(this);
@@ -118,6 +121,7 @@ public sealed partial class PdfDocument
         var input = TemporaryPath();
         var output = TemporaryPath();
         FileVersion? next = null;
+        var isUsed = false;
         try
         {
             var stamp = await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () =>
@@ -137,6 +141,8 @@ public sealed partial class PdfDocument
                 if (Native.FPDF_GetPageCount(next.Doc) != PageCount || Native.FPDF_GetSecurityHandlerRevision(next.Doc) >= 0 != IsEncrypted)
                     throw new ContentChangeException("修改後的檔案和原檔不一致，已放棄這次修改。");
                 var before = _version;
+                // They were written along, still hidden.
+                next.Deleted.UnionWith(before.Deleted);
                 _version = next;
                 try { finish?.Invoke(before); }
                 catch
@@ -145,10 +151,10 @@ public sealed partial class PdfDocument
                     throw;
                 }
                 _versions.Add(next);
+                isUsed = true;
                 Record(new Edit(page, null, null, before, next, allPages));
                 ForgetText(page, allPages);
             }).ConfigureAwait(false);
-            next = null;
         }
         catch (PdfOpenException e)
         {
@@ -156,14 +162,20 @@ public sealed partial class PdfDocument
         }
         finally
         {
-            if (next is not null)
+            try
             {
-                await PdfWorker.Shared.RunAsync(PdfPriority.Visible, next.Free).ConfigureAwait(false);
-                await next.Source.DisposeAsync().ConfigureAwait(false);
+                if (next is not null && !isUsed)
+                {
+                    await PdfWorker.Shared.RunAsync(PdfPriority.Visible, next.Free).ConfigureAwait(false);
+                    await next.Source.DisposeAsync().ConfigureAwait(false);
+                }
+                TryDelete(input);
+                if (!isUsed) TryDelete(output);
             }
-            TryDelete(input);
-            if (next is not null || !_versions.Any(v => v.Source is TemporaryFileSource t && t.Path == output)) TryDelete(output);
-            _rewriting.Release();
+            finally
+            {
+                _rewriting.Release();
+            }
         }
     }
 

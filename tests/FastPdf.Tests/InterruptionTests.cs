@@ -182,4 +182,79 @@ public sealed class InterruptionTests : IDisposable
         await Assert.ThrowsAsync<FileChangedException>(doc.SaveAsync);
         await doc.CloseAsync();
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_note_that_was_undone_together_with_the_version_it_was_in_does_not_block_saving(bool addAnother)
+    {
+        var qpdf = Environment.GetEnvironmentVariable("FASTPDF_TEST_QPDF");
+        Assert.SkipWhen(qpdf is null, "FASTPDF_TEST_QPDF is not set.");
+        Qpdf.Shared = new Qpdf(qpdf!);
+        var doc = await PdfDocument.OpenAsync(Copy("A.pdf"));
+        await doc.LoadPageSizesAsync();
+        await Note(doc);
+        await doc.AddNoteAsync(0, (70, 70), "deleted", new PdfColor(255, 0, 0), "me");
+        await doc.UndoAsync();
+        await doc.PlacePicturesAsync([new PlacedPicture(0, new PageRect(200, 300, 80, 40), new WatermarkImage([.. Enumerable.Repeat((byte)200, 400)], 10, 10))]);
+        await Note(doc);
+        await doc.UndoAsync();
+        await doc.UndoAsync();
+        if (addAnother) await doc.AddNoteAsync(0, (300, 300), "IMPORTANT", new PdfColor(255, 255, 0), "me");
+        await doc.SaveAsync();
+        var saved = await PdfDocument.OpenAsync(doc.FilePath);
+        Assert.Equal(addAnother ? 2 : 1, (await saved.GetItemsAsync(0)).Annotations.Count);
+        await saved.CloseAsync();
+        await doc.CloseAsync();
+    }
+
+    [Fact]
+    public async Task A_file_that_stays_open_is_replaced_and_nothing_is_left_over()
+    {
+        // Like a file of more than 256 MB, which is never in memory as a whole.
+        var path = Copy("big.pdf");
+        var doc = await PdfDocument.OpenAsync(path, prefetch: false);
+        for (var round = 0; round < 2; round++)
+        {
+            await Note(doc);
+            await doc.SaveAsync();
+        }
+        await doc.CloseAsync();
+        Assert.Equal([path], Directory.GetFiles(_dir, "*", new EnumerationOptions { AttributesToSkip = 0 }));
+        var saved = await PdfDocument.OpenAsync(path);
+        Assert.Equal(2, (await saved.GetItemsAsync(0)).Annotations.Count);
+        await saved.CloseAsync();
+    }
+
+    [Fact]
+    public async Task An_original_that_lost_its_name_gets_it_back()
+    {
+        var (backup, path) = (Path.Combine(_dir, ".x.bak"), Path.Combine(_dir, "a.pdf"));
+        File.WriteAllText(backup, "original");
+        await PdfDocument.RestoreAsync(backup, path);
+        Assert.Equal("original", File.ReadAllText(path));
+        // A file that is there is never replaced.
+        File.WriteAllText(backup, "older");
+        await PdfDocument.RestoreAsync(backup, path);
+        Assert.Equal("original", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public async Task Pages_with_a_unit_of_their_own_are_refused_instead_of_marked_in_the_wrong_place()
+    {
+        var qpdf = Environment.GetEnvironmentVariable("FASTPDF_TEST_QPDF");
+        Assert.SkipWhen(qpdf is null, "FASTPDF_TEST_QPDF is not set.");
+        Qpdf.Shared = new Qpdf(qpdf!);
+        foreach (var (unit, turn) in new[] { (1, 0), (1, 90), (2, 0), (2, 90) })
+        {
+            var file = $"%PDF-1.7\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj\n" +
+                $"3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 300 500]/Rotate {turn}/UserUnit {unit}/Resources<<>>>> endobj\ntrailer <</Root 1 0 R/Size 4>>\n%%EOF\n";
+            var doc = await PdfDocument.OpenAsync(new Server(System.Text.Encoding.ASCII.GetBytes(file)));
+            var picture = new WatermarkImage([.. Enumerable.Repeat((byte)200, 400)], 10, 10);
+            Task Mark() => doc.AddWatermarkAsync(_ => [new WatermarkMark([], picture, 10, 30, 0, 20, new PdfColor(0, 0, 0), 1)], [0], false);
+            if (unit == 1) await Mark();
+            else await Assert.ThrowsAsync<ContentChangeException>(Mark);
+            await doc.CloseAsync();
+        }
+    }
 }

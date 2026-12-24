@@ -45,15 +45,16 @@ public sealed class ChunkedFileSource : IDisposable, IByteSource
     public Task Prefetch { get; }
 
     /// <param name="persist">Keeps trying in the background when the connection is lost before everything was read.</param>
-    public ChunkedFileSource(string path, bool prefetch = true, bool persist = false)
+    /// <param name="isLocal">A temporary file. It is quick to read again, so it does not take memory from files on a server.</param>
+    public ChunkedFileSource(string path, bool prefetch = true, bool persist = false, bool isLocal = false)
     {
         FilePath = path;
         _file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, FileOptions.RandomAccess);
         Length = RandomAccess.GetLength(_file);
-        LastWriteUtc = File.GetLastWriteTimeUtc(path);
+        LastWriteUtc = File.GetLastWriteTimeUtc(_file);
         _chunks = new byte[(Length + ChunkSize - 1) / ChunkSize][];
-        _keepAll = Length <= FullCacheLimit && Interlocked.Add(ref _shared, Length) <= SharedLimit;
-        if (!_keepAll && Length <= FullCacheLimit) Interlocked.Add(ref _shared, -Length);
+        _keepAll = !isLocal && Length <= FullCacheLimit && Interlocked.Add(ref _shared, Length) <= SharedLimit;
+        if (!isLocal && !_keepAll && Length <= FullCacheLimit) Interlocked.Add(ref _shared, -Length);
         Prefetch = prefetch && Length > 0 && _keepAll ? Task.Run(() => PrefetchAllAsync(persist)) : Task.CompletedTask;
     }
 

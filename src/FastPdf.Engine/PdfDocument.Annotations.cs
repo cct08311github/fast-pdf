@@ -29,7 +29,7 @@ public sealed partial class PdfDocument
     private sealed record Edit(int Page, Action<nint>? Do, Action<nint>? Undo, FileVersion? Before = null, FileVersion? After = null, bool AllPages = false);
 
     private readonly List<Edit> _edits = [];
-    private readonly HashSet<(int Page, int Index)> _deleted = [];
+    private HashSet<(int Page, int Index)> _deleted => _version.Deleted;
     private readonly HashSet<int> _editedPages = [];
     private int _editsDone;
     private int _editsSaved;
