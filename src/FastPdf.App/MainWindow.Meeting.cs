@@ -5,7 +5,18 @@ namespace FastPdf.App;
 /// <summary>Showing a document to others.</summary>
 internal sealed partial class MainWindow
 {
+    private bool _meeting;
+
     private async Task MeetAsync()
+    {
+        // The key can come twice before the window is there.
+        if (_meeting) return;
+        _meeting = true;
+        try { await HoldMeetingAsync(); }
+        finally { _meeting = false; }
+    }
+
+    private async Task HoldMeetingAsync()
     {
         await FinishEditorAsync();
         await IdleAsync();
