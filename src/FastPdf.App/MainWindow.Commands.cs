@@ -413,23 +413,50 @@ internal sealed partial class MainWindow
             await Dialogs.ShowAsync(this, "缺少檔案", "找不到 FastPdfPreview.dll。請把下載的資料夾完整解壓縮後再試。");
             return;
         }
+        const string title = "檔案總管與 Outlook 的預覽";
         if (PreviewPane.IsRegistered(library))
         {
             var note = PreviewPane.IsUsed() ? "目前由 FastPdf 顯示 PDF 預覽。" : NotUsed;
-            if (!await Dialogs.ConfirmAsync(this, "檔案總管與 Outlook 的預覽", $"{note}\n\n要取消嗎？取消後會改回原本的預覽程式。", "取消預覽功能", "保留")) return;
-            PreviewPane.Unregister();
-            Notify("已取消預覽功能");
+            if (PreviewPane.IsOnMachine())
+            {
+                if (await Dialogs.ConfirmAsync(this, title, $"{note}\n\n要取消嗎？取消後會改回原本的預覽程式。", "取消預覽功能", "保留")) await RemovePreviewAsync();
+                return;
+            }
+            switch (await Dialogs.ChooseAsync(this, title, $"{note}\n\nOutlook 可能還看不到預覽。{OutlookNeeds}",
+                ("關閉", 0, false), ("取消預覽功能", 1, false), ("讓 Outlook 也能預覽", 2, true)))
+            {
+                case 1: await RemovePreviewAsync(); break;
+                case 2: await AddPreviewAsync(library); break;
+            }
             return;
         }
-        if (!await Dialogs.ConfirmAsync(this, "檔案總管與 Outlook 的預覽",
-                "啟用後，在檔案總管或傳統版 Outlook 點一下 PDF，預覽窗格就會顯示內容，不必開啟檔案。\n\n" +
-                "只影響你的 Windows 帳號，隨時可以在這裡取消。\n\n" +
-                $"程式位置：{Path.GetDirectoryName(library)}\n之後搬移資料夾，要再啟用一次。", "啟用", "不要")) return;
-        PreviewPane.Register(library);
-        await Dialogs.ShowAsync(this, "預覽功能已啟用", (PreviewPane.IsUsed() ? "" : NotUsed + "\n\n") +
-            "檔案總管：按 Alt+P 開啟預覽窗格，再點 PDF。\nOutlook：請先關閉再重新開啟，然後點一下附件。");
+        if (await Dialogs.ConfirmAsync(this, title,
+                "啟用後，在檔案總管或傳統版 Outlook 點一下 PDF，預覽窗格就會顯示內容，不必開啟檔案。隨時可以在這裡取消。\n\n" +
+                (PreviewPane.IsOnMachine() ? "" : OutlookNeeds + "\n\n") +
+                $"程式位置：{Path.GetDirectoryName(library)}\n之後搬移資料夾，要再啟用一次。", "啟用", "不要")) await AddPreviewAsync(library);
     }
 
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private async Task AddPreviewAsync(string library)
+    {
+        PreviewPane.Register(library);
+        var outlook = PreviewPane.IsOnMachine() || await PreviewPane.RunAsAdministratorAsync(PreviewPane.InstallCommand) && PreviewPane.IsOnMachine();
+        await Dialogs.ShowAsync(this, outlook ? "預覽功能已啟用" : "檔案總管可以預覽，Outlook 還不行",
+            (PreviewPane.IsUsed() ? "" : NotUsed + "\n\n") + "檔案總管：按 Alt+P 開啟預覽窗格，再點 PDF。\n" +
+            (outlook ? "Outlook：請先完全關閉再重新開啟，然後點一下附件。"
+                : $"Outlook：系統管理員的步驟沒有完成。可以在這裡再試一次，或請公司的資訊人員以系統管理員身分執行：\n\n\"{Environment.ProcessPath}\" {PreviewPane.InstallCommand}"));
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private async Task RemovePreviewAsync()
+    {
+        PreviewPane.Unregister();
+        if (PreviewPane.IsOnMachine() && !await PreviewPane.RunAsAdministratorAsync(PreviewPane.RemoveCommand))
+            await Dialogs.ShowAsync(this, "已取消預覽功能", "已改回原本的預覽程式。整台電腦的登記需要系統管理員才能移除，留著不會影響使用。");
+        else Notify("已取消預覽功能");
+    }
+
+    private const string OutlookNeeds = "Outlook 只使用登記在整台電腦的預覽器，所以 Windows 會要求系統管理員同意，只需要一次。";
     private const string NotUsed = "預覽功能已登記，但 Windows 目前仍使用預設 PDF 程式自己的預覽。請先把 FastPdf 設為預設 PDF 程式。";
 
     private Task AboutAsync()

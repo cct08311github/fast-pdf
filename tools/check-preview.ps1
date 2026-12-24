@@ -4,6 +4,7 @@ param([Parameter(Mandatory)][string]$Program, [Parameter(Mandatory)][string]$Res
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force $Results | Out-Null
 $Results = (Resolve-Path $Results).Path
+$Program = (Resolve-Path $Program).Path
 $library = (Resolve-Path (Join-Path (Split-Path $Program) 'FastPdfPreview.dll')).Path
 $fixtures = (Resolve-Path "$PSScriptRoot/../tests/FastPdf.Tests/fixtures").Path
 $handler = '{A6D26903-A572-40C1-AFE1-04F8976295EA}'
@@ -11,6 +12,22 @@ $handler = '{A6D26903-A572-40C1-AFE1-04F8976295EA}'
 $registered = (Get-ItemProperty "HKCU:\Software\Classes\CLSID\$handler\InprocServer32").'(default)'
 if ($registered -ne $library) { throw "The registered library is $registered." }
 'EnableLUA: ' + (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System').EnableLUA
+
+# Outlook 2019 only finds previewers that are registered for the whole computer, in the part that matches its own kind.
+function Invoke-Program([string]$Command) {
+    $run = Start-Process $Program -ArgumentList $Command -PassThru -Wait
+    if ($run.ExitCode -ne 0) { throw "$Command ended with $($run.ExitCode)." }
+}
+$machineClasses = "HKLM:\SOFTWARE\Classes\CLSID\$handler", "HKLM:\SOFTWARE\Classes\WOW6432Node\CLSID\$handler"
+$machineLists = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\PreviewHandlers', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\PreviewHandlers'
+Invoke-Program '--install-preview'
+Invoke-Program '--install-preview'
+$shared = foreach ($class in $machineClasses) { (Get-ItemProperty "$class\InprocServer32").'(default)' }
+foreach ($path in $shared) {
+    if ($path -notlike "$env:ProgramFiles\FastPdf Preview\*" -or (Get-FileHash $path).Hash -ne (Get-FileHash $library).Hash) { throw "The shared library is $path." }
+}
+foreach ($list in $machineLists) { if (-not (Get-ItemProperty $list).$handler) { throw "The previewer is missing in $list." } }
+"Registered for the whole computer: $($shared -join ', ')"
 
 [IO.File]::WriteAllText("$Results\broken.pdf", 'This is not a PDF.')
 $run = @"
@@ -100,6 +117,28 @@ if ($used) {
 }
 else { $failed += 'File Explorer' }
 $window.Quit()
+
+# Without the part of the user, the registration for the whole computer must work alone.
+Get-Process prevhost -ErrorAction SilentlyContinue | Stop-Process -Force
+Remove-Item "HKCU:\Software\Classes\CLSID\$handler", 'HKCU:\Software\Classes\AppID\{86FD2740-71EF-4F4A-926E-E004C3D643C7}' -Recurse
+New-Item -ItemType Directory -Force "$Results\machine" | Out-Null
+Set-Content "$Results\machine.ps1" @"
+`$ErrorActionPreference = 'Stop'
+Add-Type -Path '$PSScriptRoot\preview-host.cs' -ReferencedAssemblies System.Windows.Forms, System.Drawing
+[PreviewHost]::Run('$handler', @('$fixtures\A.pdf', '$fixtures\big.pdf'), '$Results\machine')
+"@ -Encoding utf8BOM
+foreach ($shell in "$env:windir\System32", "$env:windir\SysWOW64") {
+    "Host with the registration of the computer only: $shell"
+    & "$shell\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -STA -ExecutionPolicy Bypass -File "$Results\machine.ps1" 2>&1 | ForEach-Object { "$_" }
+    if ($LASTEXITCODE -ne 0) { $failed += "computer only, $shell" }
+}
+Get-Process prevhost -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Sleep -Seconds 1
+Invoke-Program '--remove-preview'
+foreach ($class in $machineClasses) { if (Test-Path $class) { $failed += "removing $class" } }
+foreach ($list in $machineLists) { if ((Get-ItemProperty $list).$handler) { $failed += "removing from $list" } }
+if (Test-Path "$env:ProgramFiles\FastPdf Preview") { $failed += 'removing the shared files' }
+
 $crashes = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $begin; ProviderName = 'Application Error', '.NET Runtime', 'Windows Error Reporting' } -ErrorAction SilentlyContinue |
     Where-Object Message -Match 'prevhost|FastPdf'
 if ($crashes) { $crashes | Format-List TimeCreated, Message | Out-String; $failed += 'crashes' } else { 'No crashes.' }

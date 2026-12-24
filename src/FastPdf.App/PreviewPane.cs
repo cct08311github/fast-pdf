@@ -5,7 +5,7 @@ using Microsoft.Win32;
 namespace FastPdf.App;
 
 /// <summary>
-/// Shows PDF files in the preview pane of File Explorer and Outlook, for the current user only. Windows loads
+/// Shows PDF files in the preview pane of File Explorer and Outlook, and holds the part of the registration that belongs to the current user. Windows loads
 /// FastPdfPreview.dll into its own preview program, which has few rights.
 /// </summary>
 [SupportedOSPlatform("windows")]
@@ -20,6 +20,9 @@ internal static partial class PreviewPane
     private const string Name = "FastPdf 預覽", Previous = "PreviousHandler";
     private const string Classes = @"Software\Classes\", Class = Classes + @"CLSID\" + Handler, HostKey = Classes + @"AppID\" + Host;
     private const string PdfPreview = Classes + @".pdf\shellex\" + PreviewKind;
+
+    /// <summary>The same for the file type that .pdf gets when FastPdf is the default program.</summary>
+    private const string OurType = Classes + DefaultApp.Id, OurPreview = OurType + @"\shellex\" + PreviewKind;
     private const string AllHandlers = @"Software\Microsoft\Windows\CurrentVersion\PreviewHandlers";
 
     /// <summary>The preview library next to the program, or null when it is missing.</summary>
@@ -29,18 +32,13 @@ internal static partial class PreviewPane
     {
         string? before;
         using (var pdf = Registry.CurrentUser.OpenSubKey(PdfPreview)) before = pdf?.GetValue(null) as string;
-        using (var type = Registry.CurrentUser.CreateSubKey(Class))
+        WriteClass(Registry.CurrentUser, library);
+        if (before is not null && !Same(before, Handler))
         {
-            type.SetValue(null, Name);
-            type.SetValue("DisplayName", Name);
-            type.SetValue("AppID", Host);
-            if (before is not null && !Same(before, Handler)) type.SetValue(Previous, before);
-            using var server = type.CreateSubKey("InprocServer32");
-            server.SetValue(null, library);
-            server.SetValue("ThreadingModel", "Apartment");
+            using var type = Registry.CurrentUser.CreateSubKey(Class);
+            type.SetValue(Previous, before);
         }
-        using (var host = Registry.CurrentUser.CreateSubKey(HostKey)) host.SetValue("DllSurrogate", @"%SystemRoot%\system32\prevhost.exe", RegistryValueKind.ExpandString);
-        using (var all = Registry.CurrentUser.CreateSubKey(AllHandlers)) all.SetValue(Handler, Name);
+        using (var ours = Registry.CurrentUser.CreateSubKey(OurPreview)) ours.SetValue(null, Handler);
         using (var pdf = Registry.CurrentUser.CreateSubKey(PdfPreview)) pdf.SetValue(null, Handler);
         DefaultApp.TellWindows();
     }
@@ -68,9 +66,10 @@ internal static partial class PreviewPane
                 pdf.SetValue(null, before);
             }
         }
-        using (var all = Registry.CurrentUser.OpenSubKey(AllHandlers, writable: true)) all?.DeleteValue(Handler, throwOnMissingValue: false);
-        Registry.CurrentUser.DeleteSubKeyTree(HostKey, throwOnMissingSubKey: false);
-        Registry.CurrentUser.DeleteSubKeyTree(Class, throwOnMissingSubKey: false);
+        Registry.CurrentUser.DeleteSubKeyTree(OurType + @"\shellex", throwOnMissingSubKey: false);
+        using (var ours = Registry.CurrentUser.OpenSubKey(OurType))
+            if (ours is { SubKeyCount: 0, ValueCount: 0 }) Registry.CurrentUser.DeleteSubKey(OurType);
+        DeleteClass(Registry.CurrentUser);
         DefaultApp.TellWindows();
     }
 

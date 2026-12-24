@@ -15,7 +15,7 @@ Windows 用的快速 PDF 閱讀與編輯工具：多頁籤、搜尋、螢光筆�
 | `tests/FastPdf.Tests` | 引擎與頁面工具的測試，含損壞檔案 |
 | `tools/pack.ps1` | 在 Windows 上建置程式資料夾與下載用的 zip |
 | `tools/check-windows.ps1` | 在 Windows 上實際操作程式、截圖並量時間 |
-| `tools/check-preview.ps1` | 在 Windows 上以 64 位元、32 位元的測試視窗與檔案總管檢查預覽 |
+| `tools/check-preview.ps1` | 在 Windows 上以 64 位元、32 位元的測試視窗與檔案總管檢查預覽，包括整台電腦的登記 |
 | `licenses` | 開放原始碼元件的授權文字，隨程式一起發佈 |
 
 ## 建置與測試
