@@ -1,13 +1,26 @@
 # Runs the published program on Windows: self-test of all functions, screenshots, printing to a file, start-up time,
 # handing a second file to the running window, and tabs that come back after a restart.
-param([Parameter(Mandatory)][string]$Program, [Parameter(Mandatory)][string]$Results, [int]$Starts = 9)
+#Requires -Version 7.4
+param([Parameter(Mandatory)][string]$Program, [Parameter(Mandatory)][string]$Results, [ValidateRange(1, 100)][int]$Starts = 9,
+    [string]$ReferenceProgram, [switch]$Isolated)
 $ErrorActionPreference = 'Stop'
+# This test registers the viewer, captures the desktop and writes the test user's settings.
+if (-not $IsWindows -or ($env:GITHUB_ACTIONS -cne 'true' -and !$Isolated)) {
+    throw 'Use a fresh Windows runner or pass -Isolated inside a disposable Windows VM.'
+}
+$profileFolder = [IO.Path]::Combine([Environment]::GetFolderPath('LocalApplicationData'), 'FastPdf')
+if ($profileFolder -ine "$env:LOCALAPPDATA\FastPdf" -or $profileFolder -notmatch '^[A-Za-z]:\\' -or
+    [IO.DriveInfo]::new($profileFolder).DriveType -ne 'Fixed' -or
+    (Test-Path -LiteralPath $profileFolder) -or [Diagnostics.Process]::GetProcessesByName('FastPdf').Length) {
+    throw 'Use a fresh local profile without FastPdf settings or processes.'
+}
 $Program = (Resolve-Path $Program).Path
+if ($ReferenceProgram) { $ReferenceProgram = (Resolve-Path $ReferenceProgram).Path }
 New-Item -ItemType Directory -Force $Results | Out-Null
 $Results = (Resolve-Path $Results).Path
 $fixtures = (Resolve-Path "$PSScriptRoot/../tests/FastPdf.Tests/fixtures").Path
-$log = "$env:LOCALAPPDATA\FastPdf\timing.log"
-$state = "$env:LOCALAPPDATA\FastPdf\state.txt"
+$log = "$profileFolder\timing.log"
+$state = "$profileFolder\state.txt"
 $env:FASTPDF_TEST_REGISTER = '1'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
@@ -23,25 +36,49 @@ function Invoke-SelfTest([string]$Folder) {
     if ((Get-Content "$Folder/result.txt")[-1] -ne 'OK') { throw 'The self-test failed.' }
 }
 
-function Measure-Start([string]$Name) {
-    Remove-Item $log, $state -ErrorAction SilentlyContinue
-    foreach ($n in 1..$Starts) {
-        $run = Start-Process $Program -PassThru -ArgumentList "`"$fixtures\big.pdf`""
-        for ($i = 0; $i -lt 100; $i++) {
-            Start-Sleep -Milliseconds 100
-            if ((Test-Path $log) -and @(Select-String 'start-up stages' $log).Count -ge $n) { break }
-        }
-        $run.CloseMainWindow() | Out-Null
-        if (-not $run.WaitForExit(5000)) { $run.Kill(); throw 'The window did not close.' }
+function Measure-OneStart([string]$Viewer, [string]$Name) {
+    [IO.File]::Delete($log)
+    [IO.File]::Delete($state)
+    $run = Start-Process $Viewer -PassThru -ArgumentList "`"$fixtures\big.pdf`""
+    for ($i = 0; $i -lt 100; $i++) {
+        Start-Sleep -Milliseconds 100
+        if ((Test-Path $log) -and (Select-String 'start-up stages' $log) -and (Select-String 'start to first page' $log)) { break }
     }
-    Copy-Item $log "$Results/startup-$Name.log"
-    $times = @(Select-String 'start to first page (\d+)' $log | ForEach-Object { [int]$_.Matches[0].Groups[1].Value })
-    if ($times.Count -ne $Starts) { throw "Only $($times.Count) of $Starts starts were measured." }
+    $run.CloseMainWindow() | Out-Null
+    if (-not $run.WaitForExit(5000)) { $run.Kill(); throw 'The window did not close.' }
+    $times = @(Select-String 'start to first page (\d+) ms \(300 pages' $log)
+    if ($run.ExitCode -ne 0 -or $times.Count -ne 1) { throw "$Name did not open the expected document exactly once." }
     if (Select-String 'protections refused' $log) { throw 'Windows refused a protection.' }
-    $sorted = $times | Sort-Object
-    "$Name drawing, start to first page over $Starts starts: median $($sorted[[int](($Starts - 1) / 2)]) ms, lowest $($sorted[0]), highest $($sorted[-1])" |
-        Tee-Object "$Results/startup.txt" -Append
-    Get-Content $log -Tail 1
+    Get-Content $log | Add-Content "$Results/startup-$Name.log"
+    return [int]$times[0].Matches[0].Groups[1].Value
+}
+
+function Measure-Start([string]$Name) {
+    $view = "$profileFolder\view.txt"
+    $settings = if (Test-Path -LiteralPath $view) { [IO.File]::ReadAllText($view) }
+    $viewers = @{ candidate = $Program }
+    if ($ReferenceProgram) { $viewers.reference = $ReferenceProgram }
+    $times = @{ candidate = @(); reference = @() }
+    foreach ($n in 1..$Starts) {
+        # Alternate which binary goes first. Start each run with the same window size and no saved tabs.
+        $order = if ($n % 2) { 'candidate','reference' } else { 'reference','candidate' }
+        foreach ($which in $order) {
+            if (!$viewers.ContainsKey($which)) { continue }
+            if ($settings) { [IO.File]::WriteAllText($view, $settings) } else { [IO.File]::Delete($view) }
+            $label = if ($which -eq 'candidate') { $Name } else { "$Name-reference" }
+            $times[$which] += Measure-OneStart $viewers[$which] $label
+        }
+    }
+    $median = @{}
+    foreach ($which in $viewers.Keys) {
+        $sorted = @($times[$which] | Sort-Object)
+        $median[$which] = $sorted[[int][Math]::Floor($Starts / 2)]
+        "$which $Name drawing, start to first page over $Starts starts: median $($median[$which]) ms, lowest $($sorted[0]), highest $($sorted[-1]), samples $($times[$which] -join ',')" |
+            Tee-Object "$Results/startup.txt" -Append
+    }
+    if ($ReferenceProgram) {
+        "$Name median difference from 1.7.1: $($median.candidate - $median.reference) ms" | Tee-Object "$Results/startup.txt" -Append
+    }
 }
 
 $printer = Get-Printer -ErrorAction SilentlyContinue | Where-Object Name -eq 'Microsoft Print to PDF'
@@ -55,11 +92,12 @@ Measure-Start 'graphics'
 $env:FASTPDF_DRAWING = ''
 
 # A second start must hand its file to the running window and end by itself.
-Remove-Item $log
+Remove-Item -LiteralPath $log, $state
 $first = Start-Process $Program -PassThru -ArgumentList "`"$fixtures\A.pdf`""
 Start-Sleep -Seconds 3
 $second = Start-Process $Program -PassThru -ArgumentList "`"$fixtures\big.pdf`""
 if (-not $second.WaitForExit(5000)) { $second.Kill(); $first.Kill(); throw 'The second start opened its own window.' }
+if ($second.ExitCode -ne 0 -or $first.HasExited) { throw 'File handoff failed.' }
 Start-Sleep -Seconds 1
 $first.CloseMainWindow() | Out-Null
 if (-not $first.WaitForExit(5000)) { $first.Kill() }
@@ -68,7 +106,7 @@ if (-not $handed) { throw 'The running window did not open the second file.' }
 "Second file: $($handed.Line)" | Tee-Object "$Results/startup.txt" -Append
 
 # A start without files must bring back both tabs, with the last one open.
-Remove-Item $log
+Remove-Item -LiteralPath $log
 if (@(Select-String '^tab\t' $state).Count -ne 2) { throw 'The open tabs were not remembered.' }
 $again = Start-Process $Program -PassThru
 Start-Sleep -Seconds 3

@@ -47,9 +47,29 @@ jobs:
           $env:FASTPDF_TEST_QPDF = (Resolve-Path artifacts/FastPdf/qpdf/qpdf.exe).Path
           $env:FASTPDF_TEST_OCR = (Resolve-Path artifacts/FastPdf/ocr).Path
           dotnet test --project tests/FastPdf.Tests
+      - name: Exercise the request protocol with the published Native AOT executable
+        shell: pwsh
+        run: ./tools/check-requests.ps1 -Program artifacts/FastPdf/FastPdf.exe -Results artifacts/results/requests
+      - name: Get the released viewer for a same-machine startup comparison
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $file = 'FastPdf-1.7.1-win-x64.zip'
+          gh release download v1.7.1 --pattern $file --dir artifacts/reference
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash "artifacts/reference/$file").Hash -ne '183c3d2158d2915c03f441cb0a78fc56f5b9cfe8c7f92252404378ed64e18695') {
+            throw 'The reference download does not match the release.'
+          }
+          Expand-Archive "artifacts/reference/$file" -DestinationPath artifacts/reference
       - name: Run the program and measure it
         shell: pwsh
-        run: ./tools/check-windows.ps1 -Program artifacts/FastPdf/FastPdf.exe -Results artifacts/results
+        run: |
+          $options = @{}
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+            $options.ReferenceProgram = 'artifacts/reference/FastPdf/FastPdf.exe'
+          }
+          ./tools/check-windows.ps1 -Program artifacts/FastPdf/FastPdf.exe -Results artifacts/results @options
       - name: Drop attachments and bring tabs back
         shell: pwsh
         run: ./tools/check-drop.ps1 -Program (Resolve-Path artifacts/FastPdf/FastPdf.exe).Path -Results artifacts/results/drop
