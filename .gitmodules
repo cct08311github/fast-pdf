@@ -1,0 +1,3 @@
+[submodule "fast-common"]
+	path = fast-common
+	url = https://github.com/cct08311github/fast-common.git

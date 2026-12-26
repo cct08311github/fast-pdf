@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="xunit.v3" Version="4.0.4" />
+    <ProjectReference Include="../../fast-common/protocol/csharp/Fast.Protocol.csproj" />
     <ProjectReference Include="../../src/FastPdf.Engine/FastPdf.Engine.csproj" />
     <ProjectReference Include="../../src/FastPdf.Ocr/FastPdf.Ocr.csproj" />
     <ProjectReference Include="../../src/FastPdf.Preview/FastPdf.Preview.csproj" />

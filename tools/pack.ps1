@@ -58,6 +58,7 @@ Get-ChildItem $ocr | ForEach-Object { "$($_.Name) $($_.VersionInfo.FileVersion) 
 
 Copy-Item "$root/tools/使用說明.txt" $folder
 Copy-Item "$root/licenses" "$folder/licenses" -Recurse -Force
+Copy-Item "$root/fast-common/LICENSE" "$folder/licenses/Fast.Protocol-LICENSE.txt"
 Copy-Item "$root/LICENSE" "$folder/LICENSE.txt"
 
 $version = ([xml](Get-Content "$root/Directory.Build.props")).Project.PropertyGroup.Version
