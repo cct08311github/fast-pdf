@@ -1,6 +1,6 @@
 # FastPdf 交接
 
-**接力棒：** [PR #19](https://github.com/cct08311github/fast-pdf/pull/19) 合併後可從 `main` 接手。合併前由 Codex 在 `codex/18-tool-requests` 處理 [#18](https://github.com/cct08311github/fast-pdf/issues/18)。
+**接力棒：** 進行中。Codex（2026-12-26 22:43 UTC+8）從 `main` 的 `aff9db9` 開出 `codex/20-local-diagnostics`，處理 [#20](https://github.com/cct08311github/fast-pdf/issues/20) 的本機錯誤與非預期結束日誌。
 
 最後更新於 2026-12-26，Codex。接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。
 
