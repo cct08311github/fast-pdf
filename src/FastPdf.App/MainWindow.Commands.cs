@@ -325,9 +325,10 @@ internal sealed partial class MainWindow
         if (!tab.Temporary) _ = Inbox?.SeenAsync(tab.Path);
     }
 
-    /// <summary>The folder of a file, to start a file dialog in. Null when its server does not answer soon.</summary>
+    /// <summary>Suggest only a local folder. Even probing a disconnected share can sign in.</summary>
     public static async Task<IStorageFolder?> FolderOfAsync(Window owner, string path)
     {
+        if (!RequestConnections.IsLocal(path)) return null;
         var folder = Path.GetDirectoryName(path)!;
         var there = Task.Run(() => Directory.Exists(folder));
         return await Task.WhenAny(there, Task.Delay(2000)) == there && await there ? await owner.StorageProvider.TryGetFolderFromPathAsync(folder) : null;

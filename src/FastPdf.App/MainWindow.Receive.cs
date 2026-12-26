@@ -27,8 +27,6 @@ internal sealed partial class MainWindow
             {
                 await WaitForDialogAsync();
                 if (!IsVisible) return;
-                // Compare loads both documents at once. Tabs and tools check when they actually read files.
-                if (action is CompareAction pair && !await MayConnectAsync(this, [.. pair.Files.Select(f => f.Path)])) return;
                 if (action is OpenAction { Files.Count: > 100 } open &&
                     !await Dialogs.ConfirmAsync(this, "開啟多份文件", $"收到 {open.Files.Count} 個檔案項目。一次開啟大量頁籤可能需要一些時間。",
                         "繼續開啟", "取消")) return;
@@ -64,17 +62,15 @@ internal sealed partial class MainWindow
     internal static async Task<bool> MayConnectAsync(Window owner, string[] paths, Func<bool>? stillNeeded = null,
         HashSet<string>? confirmedServers = null)
     {
-        var places = await Task.Run(() => RequestConnections.Check(paths));
-        foreach (var place in places)
+        bool Needed() => owner.IsVisible && stillNeeded?.Invoke() != false;
+        async Task<bool> AskAsync(string place)
         {
-            if (confirmedServers?.Contains(place) == true) continue;
             await WaitForDialogAsync(owner);
-            if (!owner.IsVisible || stillNeeded?.Invoke() == false || !await Dialogs.ConfirmAsync(owner, "要連線到網路位置嗎？",
+            return Needed() && await Dialogs.ConfirmAsync(owner, "要連線到網路位置嗎？",
                 $"無法確認目前已連線到「{SafeText.Line(place)}」。\n\n開啟這個位置時，Windows 可能會自動登入。只有信任這個位置時才繼續。",
-                "允許連線", "取消")) return false;
-            // An unresolved drive letter can point elsewhere on the next read. Only remember actual servers.
-            if (place.StartsWith(@"\\", StringComparison.Ordinal)) confirmedServers?.Add(place);
+                "允許連線", "取消") && Needed();
         }
-        return stillNeeded?.Invoke() != false && (places.Length == 0 || owner.IsVisible);
+        return Needed() && await RequestConnections.ConfirmAsync(() => Task.Run(() => RequestConnections.Check(paths)),
+            AskAsync, confirmedServers) && Needed();
     }
 }

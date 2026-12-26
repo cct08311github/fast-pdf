@@ -130,4 +130,35 @@ public sealed class ToolRequestTests
         var offline = new RequestConnections();
         Assert.Equal(["X:", @"\\first"], offline.ToConfirm(RequestConnections.Locations(paths, _ => false)));
     }
+
+    [Fact]
+    public async Task A_drive_remapped_while_a_question_is_open_needs_a_new_answer()
+    {
+        var reads = new Queue<string[]>([[@"\\first"], [@"\\second"]]);
+        var asked = new List<string>();
+        var allowed = await RequestConnections.ConfirmAsync(() => Task.FromResult(reads.Dequeue()), place =>
+        {
+            asked.Add(place);
+            return Task.FromResult(place == @"\\first");
+        });
+        Assert.False(allowed);
+        Assert.Equal([@"\\first", @"\\second"], asked);
+    }
+
+    [Fact]
+    public async Task An_unknown_drive_is_confirmed_once_per_read_and_never_becomes_an_approved_server()
+    {
+        var approved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var asked = new List<string>();
+        var reads = new Queue<string[]>([["X:", @"\\one"], ["X:", @"\\ONE"], ["X:"], [@"\\two"], [@"\\two"]]);
+        for (var i = 0; i < 2; i++)
+            Assert.True(await RequestConnections.ConfirmAsync(() => Task.FromResult(reads.Dequeue()), place =>
+            {
+                asked.Add(place);
+                return Task.FromResult(true);
+            }, approved));
+        Assert.Empty(reads);
+        Assert.Equal(["X:", @"\\one", "X:", @"\\two"], asked);
+        Assert.True(approved.SetEquals([@"\\one", @"\\two"]));
+    }
 }

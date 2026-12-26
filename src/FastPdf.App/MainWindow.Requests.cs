@@ -6,7 +6,7 @@ namespace FastPdf.App;
 
 internal sealed partial class MainWindow
 {
-    /// <summary>Runs on the UI thread, after the answer and any permission to reach a server.</summary>
+    /// <summary>Runs on the UI thread after the answer. Each tool checks connections before reading.</summary>
     internal async Task HandleRequestAsync(RequestAction action)
     {
         if (!IsVisible) return;
@@ -34,7 +34,13 @@ internal sealed partial class MainWindow
                 var pair = (Old: compare.Files[0].Path, New: compare.Files[1].Path);
                 if (OwnedWindows.OfType<CompareWindow>().LastOrDefault(w => w.Files == pair) is { } existing)
                     BringForward(existing);
-                else await ShowComparison(null).LoadAsync(pair.Old, pair.New);
+                else
+                {
+                    var confirmed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    if (RequestConnections.IsLocal(pair.Old) && RequestConnections.IsLocal(pair.New)
+                        || await MayConnectAsync(this, [pair.Old, pair.New], confirmedServers: confirmed))
+                        await ShowComparison(null).LoadAsync(pair.Old, pair.New, confirmed);
+                }
                 return;
             case FindAction find:
                 var input = (find.Folder ?? "", find.Text ?? "");

@@ -206,7 +206,7 @@ internal sealed class BatchWindow : ToolWindow
             return;
         }
         var files = Files.ToArray();
-        var start = RequestConnections.IsLocal(files[0]) ? await MainWindow.FolderOfAsync(this, files[0]) : null;
+        var start = await MainWindow.FolderOfAsync(this, files[0]);
         var picked = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "新檔案要放在哪裡", SuggestedStartLocation = start });
         if (picked.Count == 0 || picked[0].TryGetLocalPath() is not { } folder || !Files.SequenceEqual(files)) return;
         await RunAsync(work, folder, ct);

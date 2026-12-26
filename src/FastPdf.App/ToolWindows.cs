@@ -237,9 +237,8 @@ internal sealed class MergeWindow : ToolWindow
             Tell("要合併的檔案有還沒儲存的修改，請先關閉此視窗並儲存，再合併。");
             return;
         }
-        // Suggesting a directory can contact the server just by opening the picker.
-        var near = RequestConnections.IsLocal(entries[0].Path) ? entries[0].Path : null;
-        if (await AskOutputAsync("合併後的檔案", Path.GetFileNameWithoutExtension(entries[0].Path) + "-合併", near) is not { } output) return;
+        var near = entries[0].Path;
+        if (await AskOutputAsync("合併後的檔案", Path.GetFileNameWithoutExtension(near) + "-合併", near) is not { } output) return;
         if (entries.Any(e => PageTools.SamePath(e.Path, output)))
         {
             Tell("新檔案不能蓋掉要合併的檔案，請換一個檔名。");

@@ -183,9 +183,16 @@ internal sealed class CompareWindow : Window
         if (paths.Count >= 2)
         {
             // The one that was changed first is the old version, as long as nobody says otherwise.
-            if (!await MainWindow.MayConnectAsync(this, [.. paths.Take(2)], () => !_closed)) return;
-            var two = await Task.Run(() => paths.Take(2).OrderBy(p => File.Exists(p) ? File.GetLastWriteTimeUtc(p) : DateTime.MaxValue).ToArray());
-            await LoadAsync(two[0], two[1]);
+            var confirmed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var two = new List<(string Path, DateTime Time)>();
+            foreach (var path in paths.Take(2))
+            {
+                if (!await MainWindow.MayConnectAsync(this, [path], () => !_closed, confirmed)) return;
+                var time = await Task.Run(() => File.Exists(path) ? File.GetLastWriteTimeUtc(path) : DateTime.MaxValue);
+                two.Add((path, time));
+            }
+            var ordered = two.OrderBy(item => item.Time).ToArray();
+            await LoadAsync(ordered[0].Path, ordered[1].Path, confirmed);
             return;
         }
         var pane = _old.Document is null ? _old : _new.Document is null ? _new
@@ -194,9 +201,7 @@ internal sealed class CompareWindow : Window
     }
 
     /// <summary>Opens a file on one side. Any comparison is over then.</summary>
-    public Task LoadAsync(ComparePane pane, string path) => LoadAsync(pane, path, checkConnection: true);
-
-    private async Task LoadAsync(ComparePane pane, string path, bool checkConnection)
+    public async Task LoadAsync(ComparePane pane, string path, HashSet<string>? confirmed = null)
     {
         if (_closed || !_loading.Add(pane)) return;
         // Reserve the order before either read finishes. Only prompts have to wait.
@@ -207,19 +212,19 @@ internal sealed class CompareWindow : Window
         string? problem = null;
         try
         {
-            // A tab or a retry can refer to a server that is no longer in use.
-            if (checkConnection)
+            // Ask before discarding an existing view. Recheck after closing it, just before the read.
+            if (confirmed is null && pane.Document is not null && !RequestConnections.IsLocal(path))
             {
                 await before;
-                if (_closed || !await MainWindow.MayConnectAsync(this, [path], () => !_closed)) return;
+                confirmed = new(StringComparer.OrdinalIgnoreCase);
+                if (_closed || !await MainWindow.MayConnectAsync(this, [path], () => !_closed, confirmed)) return;
             }
             await StopAsync();
             if (_closed) return;
             if (pane.Show(path, null, new TextBlock { Text = "開啟中…", Foreground = Look.QuietInk, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }) is { } old) await old.CloseAsync();
             if (_closed) return;
             Update();
-            document = await OpenAsync(pane, path, before);
-            if (document is null) problem = "需要密碼才能開啟。";
+            (document, problem) = await OpenAsync(pane, path, before, confirmed);
         }
         catch (Exception e) when (e is PdfOpenException or IOException or UnauthorizedAccessException or InvalidOperationException)
         {
@@ -252,23 +257,29 @@ internal sealed class CompareWindow : Window
         catch (OperationCanceledException) { }
     }
 
-    public Task LoadAsync(string old, string @new) => _loading.Count > 0 ? Task.CompletedTask
-        : Task.WhenAll(LoadAsync(_old, old, checkConnection: false), LoadAsync(_new, @new, checkConnection: false));
+    public Task LoadAsync(string old, string @new, HashSet<string>? confirmed = null) => _loading.Count > 0 ? Task.CompletedTask
+        : Task.WhenAll(LoadAsync(_old, old, confirmed), LoadAsync(_new, @new, confirmed));
 
-    private async Task<PdfDocument?> OpenAsync(ComparePane pane, string path, Task before)
+    private async Task<(PdfDocument? Document, string? Problem)> OpenAsync(ComparePane pane, string path,
+        Task before, HashSet<string>? confirmed)
     {
         string? password = null;
         for (var again = false; ; again = true)
         {
-            try { return await PdfDocument.OpenAsync(path, password); }
+            if (!RequestConnections.IsLocal(path))
+            {
+                await before;
+                if (_closed || !await MainWindow.MayConnectAsync(this, [path], () => !_closed, confirmed))
+                    return (null, "尚未連線至檔案伺服器。");
+            }
+            try { return (await PdfDocument.OpenAsync(path, password), null); }
             catch (PdfOpenException e) when (e.Error == OpenError.Password && !_closed)
             {
                 await before;
-                if (_closed || !IsVisible) return null;
+                if (_closed || !IsVisible) return (null, null);
                 var role = pane == _old ? "舊版" : "新版";
                 password = await Dialogs.AskPasswordAsync(this, $"「{role}」{SafeText.FileName(path)}", again);
-                if (_closed || password is null) return null;
-                if (!RequestConnections.IsLocal(path) && !await MainWindow.MayConnectAsync(this, [path], () => !_closed)) return null;
+                if (_closed || password is null) return (null, "需要密碼才能開啟。");
             }
         }
     }

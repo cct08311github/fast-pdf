@@ -52,6 +52,28 @@ internal sealed partial class RequestConnections
         return [.. connections.ToConfirm(locations)];
     }
 
+    /// <summary>A drive can change while a question is open. Recheck all paths after the last answer.</summary>
+    internal static async Task<bool> ConfirmAsync(Func<Task<string[]>> inspect, Func<string, Task<bool>> ask,
+        HashSet<string>? confirmedServers = null)
+    {
+        confirmedServers ??= new(StringComparer.OrdinalIgnoreCase);
+        // A letter whose target is unknown is never carried over to the next read.
+        var drives = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        while (true)
+        {
+            var asked = false;
+            foreach (var place in await inspect())
+            {
+                var approvals = place.StartsWith(@"\\", StringComparison.Ordinal) ? confirmedServers : drives;
+                if (approvals.Contains(place)) continue;
+                if (!await ask(place)) return false;
+                approvals.Add(place);
+                asked = true;
+            }
+            if (!asked) return true;
+        }
+    }
+
     /// <summary>A positive local device match only. Do not call GetDriveType or open a mapped drive.</summary>
     public static unsafe bool IsLocal(string path)
     {
