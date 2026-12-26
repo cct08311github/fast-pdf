@@ -134,7 +134,18 @@ internal sealed class BatchWindow : ToolWindow
         Tell("尋找檔案中…");
         var problems = new List<FileSearch>();
         // A folder on a server can take a while.
-        var files = await Task.Run(() => paths.SelectMany(p => Directory.Exists(p) ? FastPdf.Engine.FolderSearch.ListFiles(p, deep, problems, CancellationToken.None) : [p]).ToArray());
+        string[] files;
+        try
+        {
+            files = await Task.Run(() => paths.SelectMany(p => Directory.Exists(p) ? FastPdf.Engine.FolderSearch.ListFiles(p, deep, problems, CancellationToken.None) : [p]).ToArray());
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            ProblemLog.Report(ProblemStage.Batch, e);
+            Tell($"無法加入檔案。{Problems.Explain(e)}");
+            return;
+        }
+        if (problems.Find(f => f.Problem is not null)?.Problem is { } error) ProblemLog.Report(ProblemStage.Batch, error);
         var added = Add(files);
         if (problems.Count > 0) Tell($"有 {problems.Count} 個資料夾打不開。目前共 {_rows.Count} 個檔案。");
         else if (added == 0) Tell("沒有找到新的 PDF 檔案。");

@@ -21,7 +21,9 @@ internal sealed partial class ProblemLog(string folder)
     internal const int Limit = 256 * 1024;
     private const int MaxFrames = 12;
     private static ProblemLog? _current;
-    private readonly object _gate = new();
+    private static readonly Lazy<Mutex> Writer = new(() => OperatingSystem.IsWindows()
+        ? new Mutex(false, "FastPdf.Errors.v1", new NamedWaitHandleOptions { CurrentUserOnly = true, CurrentSessionOnly = true })
+        : new Mutex());
     private readonly int _mainThread = Environment.CurrentManagedThreadId;
     private FileStream? _session;
     private int _fatal;
@@ -79,7 +81,20 @@ internal sealed partial class ProblemLog(string folder)
 
     internal static bool CanStore(string path) => Path.IsPathFullyQualified(path) && RequestConnections.IsLocal(path);
 
-    private bool PrepareFolder() => CanStore(folder) && (Directory.CreateDirectory(folder).Attributes & FileAttributes.ReparsePoint) == 0;
+    private bool PrepareFolder()
+    {
+        if (!CanStore(folder)) return false;
+        if (OperatingSystem.IsWindows())
+        {
+            // Inspect parents from the drive down, before asking the file system about their children.
+            var parents = new Stack<string>();
+            for (var parent = Path.GetDirectoryName(folder); parent is not null; parent = Path.GetDirectoryName(parent))
+                parents.Push(parent);
+            foreach (var parent in parents)
+                if (IsLink(parent)) return false;
+        }
+        return !IsLink(folder) && (Directory.CreateDirectory(folder).Attributes & FileAttributes.ReparsePoint) == 0;
+    }
 
     private static bool IsLink(string path)
     {
@@ -116,8 +131,8 @@ internal sealed partial class ProblemLog(string folder)
                 if (marker.Length != stamp.Length) return false;
                 marker.ReadExactly(stamp);
                 var ticks = BitConverter.ToInt64(stamp[signature.Length..]);
-                if (!stamp.StartsWith(signature) || ticks <= 0 || ticks > DateTime.MaxValue.Ticks) return false;
-                Write("Interrupted", ProblemStage.Session, null, previousStart: new DateTime(ticks, DateTimeKind.Utc));
+                if (!stamp.StartsWith(signature) || ticks < 0 || ticks > DateTime.MaxValue.Ticks) return false;
+                if (ticks > 0) Write("Interrupted", ProblemStage.Session, null, previousStart: new DateTime(ticks, DateTimeKind.Utc));
             }
             signature.CopyTo(stamp);
             BitConverter.TryWriteBytes(stamp[signature.Length..], DateTime.UtcNow.Ticks);
@@ -137,9 +152,13 @@ internal sealed partial class ProblemLog(string folder)
         if (marker is null) return;
         try
         {
-            // Clear while we still own it, so a failed delete cannot look like a crash.
+            // Keep the signature and clear the timestamp while locked. A failed delete leaves a reusable clean marker.
             var path = marker.Name;
-            using (marker) marker.SetLength(0);
+            using (marker)
+            {
+                marker.Position = marker.Length - sizeof(long);
+                marker.Write(BitConverter.GetBytes(0L));
+            }
             if (CanStore(folder) && !IsLink(folder) && !IsLink(path)) File.Delete(path);
         }
         catch (Exception) { }
@@ -165,7 +184,10 @@ internal sealed partial class ProblemLog(string folder)
                 line.Append(" stack=").Append(Frames(error));
             }
             var bytes = Encoding.UTF8.GetBytes(line.AppendLine().ToString());
-            if (!Monitor.TryEnter(_gate, 250)) return false;
+            // A second instance can start while the first one is exiting. Serialize the whole rotate-and-append.
+            var gate = Writer.Value;
+            try { if (!gate.WaitOne(250)) return false; }
+            catch (AbandonedMutexException) { /* We now own the mutex after an interrupted writer. */ }
             try
             {
                 if (!PrepareFolder()) return false;
@@ -182,7 +204,7 @@ internal sealed partial class ProblemLog(string folder)
                 if (kind == "Fatal") output.Flush(flushToDisk: true);
                 return true;
             }
-            finally { Monitor.Exit(_gate); }
+            finally { gate.ReleaseMutex(); }
         }
         catch (Exception) { return false; } // Logging must not turn a recoverable error into a crash.
     }
@@ -202,8 +224,9 @@ internal sealed partial class ProblemLog(string folder)
                 // Ask the runtime for a frame, never for an exception's free-form StackTrace or ToString().
                 var text = new StackTrace(frame).ToString().Trim();
                 var end = text.IndexOf('(');
-                if (end > 3 && text.StartsWith("at ", StringComparison.Ordinal) && IsIdentifier(text[3..end]))
-                    labels.Add(text[3..end]);
+                var start = end > 0 ? text.LastIndexOf(' ', end) + 1 : 0;
+                if (end > start && IsIdentifier(text[start..end]))
+                    labels.Add(text[start..end]);
                 else if (frame.GetNativeImageBase() is var image && image != 0 &&
                          frame.GetNativeIP() - image is var offset && offset > 0 && offset <= int.MaxValue)
                     labels.Add($"rva+{offset:X}");

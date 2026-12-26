@@ -31,6 +31,9 @@ jobs:
         with:
           global-json-file: global.json
       - run: dotnet restore FastPdf.slnx --locked-mode
+      # Use the win-x64 assets from the solution's locked restore. A second RID-wide restore would also retarget the engine.
+      - name: Build the isolated diagnostics probe
+        run: dotnet publish tests/DiagnosticProbe -c Release -r win-x64 --no-restore -o artifacts/DiagnosticProbe
       - name: Check the protocol uses its own build settings
         shell: pwsh
         run: |
@@ -81,10 +84,7 @@ jobs:
         shell: pwsh
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
-        run: |
-          dotnet publish tests/DiagnosticProbe -c Release -r win-x64 -p:RestoreLockedMode=true -o artifacts/DiagnosticProbe
-          if ($LASTEXITCODE -ne 0) { throw 'Diagnostic probe build failed.' }
-          ./tools/check-diagnostics.ps1 -Program artifacts/FastPdf/FastPdf.exe -Probe artifacts/DiagnosticProbe/DiagnosticProbe.exe -Results artifacts/results/diagnostics
+        run: ./tools/check-diagnostics.ps1 -Program artifacts/FastPdf/FastPdf.exe -Probe artifacts/DiagnosticProbe/DiagnosticProbe.exe -Results artifacts/results/diagnostics
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:

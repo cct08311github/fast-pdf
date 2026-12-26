@@ -165,6 +165,33 @@ public sealed class ProblemLogTests : IDisposable
     }
 
     [Fact]
+    public void A_clean_session_that_could_not_be_deleted_can_be_reused()
+    {
+        File.WriteAllBytes(Marker, [.. "FastPdf1"u8, .. BitConverter.GetBytes(0L)]);
+        var log = new ProblemLog(_folder);
+        log.BeginSession();
+        try { Assert.False(File.Exists(Path.Combine(_folder, "recovery.session"))); }
+        finally { log.EndSession(); }
+        Assert.False(File.Exists(Marker));
+        Assert.False(File.Exists(Current));
+    }
+
+    [Fact]
+    public void Concurrent_writers_rotate_once_and_preserve_each_line()
+    {
+        File.WriteAllBytes(Current, new byte[ProblemLog.Limit]);
+        var writers = Enumerable.Range(0, 4).Select(_ => new ProblemLog(_folder)).ToArray();
+        Parallel.ForEach(writers, writer =>
+        {
+            for (var n = 0; n < 20; n++) writer.Handled(ProblemStage.Batch, new IOException());
+        });
+        Assert.Equal(ProblemLog.Limit, new FileInfo(Previous).Length);
+        var lines = File.ReadAllLines(Current);
+        Assert.Equal(80, lines.Length);
+        Assert.All(lines, line => Assert.Contains("kind=Handled stage=Batch type=IOException", line));
+    }
+
+    [Fact]
     public void The_log_rotates_and_keeps_only_the_previous_file()
     {
         var log = new ProblemLog(_folder);

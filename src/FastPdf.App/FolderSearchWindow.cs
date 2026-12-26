@@ -116,10 +116,18 @@ internal sealed class FolderSearchWindow : Window
             _status.Text = "請輸入完整的資料夾路徑，例如 C:\\文件 或 \\\\伺服器\\共用。";
             return;
         }
+        string root;
+        try { root = Path.GetFullPath(folder); }
+        catch (Exception e) when (e is IOException or ArgumentException or NotSupportedException)
+        {
+            ProblemLog.Report(ProblemStage.Search, e);
+            _status.Text = "無法使用這個資料夾路徑，請確認後再試一次。";
+            return;
+        }
         using var stop = _running = new CancellationTokenSource();
         _go.Content = "停止";
         var before = _last;
-        var run = _last = RunAsync(before, Path.GetFullPath(folder), text, _deep.IsChecked == true, stop.Token);
+        var run = _last = RunAsync(before, root, text, _deep.IsChecked == true, stop.Token);
         try { await run; }
         finally
         {

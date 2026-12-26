@@ -712,10 +712,27 @@ internal sealed partial class MainWindow
 
     private async Task ShowLogAsync()
     {
-        var lines = File.Exists(Timing.LogPath) ? await File.ReadAllLinesAsync(Timing.LogPath) : [];
+        // Keep the recovery instructions available even if the older timing log is very large or locked.
+        var recent = "尚無時間紀錄。";
+        try
+        {
+            if (ProblemLog.CanStore(Timing.LogPath) && File.Exists(Timing.LogPath))
+            {
+                await using var file = new FileStream(Timing.LogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                file.Position = Math.Max(file.Length - 8192, 0);
+                using var reader = new StreamReader(file);
+                if (file.Position > 0) await reader.ReadLineAsync();
+                var tail = await reader.ReadToEndAsync();
+                recent = string.Join('\n', tail.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).TakeLast(12));
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            recent = "目前無法讀取時間紀錄。";
+        }
         await Dialogs.ShowAsync(this, "時間與錯誤紀錄",
             "分析錯誤時，請在檔案總管開啟 %LOCALAPPDATA%\\FastPdf，取出 errors.log。\n" +
             "較早的紀錄可能在 errors.previous.log。沒有發生錯誤時可能沒有這些檔案。\n請勿傳送整個資料夾。\n\n" +
-            $"最近的時間紀錄\n{string.Join('\n', lines.TakeLast(12))}\n\n檔案位置：{Timing.LogPath}");
+            $"最近的時間紀錄\n{recent}\n\n時間紀錄檔案位置　{Timing.LogPath}");
     }
 }

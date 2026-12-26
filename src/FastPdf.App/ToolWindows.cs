@@ -195,14 +195,22 @@ internal sealed class MergeWindow : ToolWindow
             try
             {
                 var document = await PdfDocument.OpenAsync(path, prefetch: false);
-                if (document.IsEncrypted) problems.Add($"{SafeText.FileName(path)}：有加密保護，不能合併。");
-                else _entries.Add(new Entry(path, document.PageCount));
-                await document.CloseAsync();
+                try
+                {
+                    if (document.IsEncrypted) problems.Add($"{SafeText.FileName(path)}：有加密保護，不能合併。");
+                    else _entries.Add(new Entry(path, document.PageCount));
+                }
+                finally { await document.CloseAsync(); }
             }
             catch (PdfOpenException e)
             {
                 if (e.Error != OpenError.Password) ProblemLog.Report(ProblemStage.Open, e);
                 problems.Add($"{SafeText.FileName(path)}：{(e.Error == OpenError.Password ? "有密碼保護，不能合併。" : MainWindow.Explain(e))}");
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+            {
+                ProblemLog.Report(ProblemStage.Open, e);
+                problems.Add($"{SafeText.FileName(path)}：{Problems.Explain(e)}");
             }
         }
         Tell(problems.Count > 0 ? string.Join('\n', problems.Take(4)) : Total());

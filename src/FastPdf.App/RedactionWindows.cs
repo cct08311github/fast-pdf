@@ -116,7 +116,7 @@ internal sealed class PersonalDataWindow : ToolWindow
             }
         }
         catch (OperationCanceledException) { return; }
-        catch (IOException e)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             if (!_closed.IsCancellationRequested) ProblemLog.Report(ProblemStage.Search, e);
             Tell($"尋找中斷。{Problems.Explain(e)}");

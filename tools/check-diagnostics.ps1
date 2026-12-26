@@ -35,9 +35,13 @@ $bad = "$folder\PrivateNameSecret.pdf"
 $good = "$root\tests\FastPdf.Tests\fixtures\big.pdf"
 [IO.File]::WriteAllText($bad, 'PrivateContentSecret')
 
-function Start-TestChild([string]$Executable, [string]$Argument) {
+function Start-TestChild([string]$Executable, [string]$Argument, [switch]$Writer) {
     $info = [Diagnostics.ProcessStartInfo]::new($Executable)
     $info.ArgumentList.Add($Argument)
+    if ($Writer) {
+        $info.ArgumentList.Add('--write')
+        $info.RedirectStandardInput = $true
+    }
     $info.UseShellExecute = $false
     $info.RedirectStandardError = $info.RedirectStandardOutput = $true
     $child = [Diagnostics.Process]::Start($info)
@@ -156,6 +160,38 @@ try {
 }
 finally { $child.Dispose() }
 Assert-Diagnostic (Read-TestLog "$folder\probe\errors.log") Fatal Background InvalidOperationException
+
+# Two separate native processes must share the rotation lock. Also check that a linked parent is refused.
+New-Item -ItemType Directory -Path "$folder\shared", "$folder\destination\logs" -Force | Out-Null
+New-Item -ItemType Junction -Path "$folder\link" -Target "$folder\destination" | Out-Null
+[IO.File]::WriteAllBytes("$folder\shared\errors.log", [byte[]]::new(256 * 1024))
+$writers = @()
+try {
+    foreach ($target in 'shared', 'shared', 'link\logs') {
+        $writers += Start-TestChild $Probe "$folder\$target" -Writer
+    }
+    foreach ($writer in $writers) {
+        $writer.StandardInput.WriteLine('start')
+        $writer.StandardInput.Close()
+    }
+    foreach ($writer in $writers) {
+        if (!$writer.WaitForExit(15000) -or $writer.ExitCode -ne 0) { throw 'A diagnostic writer failed.' }
+    }
+}
+finally {
+    foreach ($writer in $writers) {
+        if (!$writer.HasExited) { $writer.Kill(); [void]$writer.WaitForExit(3000) }
+        $writer.Dispose()
+    }
+}
+$combined = Read-TestLog "$folder\shared\errors.log"
+Assert-PrivateDataAbsent $combined
+if ((Get-Item -LiteralPath "$folder\shared\errors.previous.log").Length -ne (256 * 1024) -or
+    [regex]::Matches($combined, 'kind=Handled stage=Batch type=IOException\b').Count -ne 80 -or
+    [regex]::Matches($combined, '\n').Count -ne 80 -or
+    @(Get-ChildItem -LiteralPath "$folder\destination\logs" -Force).Count) {
+    throw 'Concurrent rotation or the local directory check failed.'
+}
 New-Item -ItemType Directory -Path $Results | Out-Null
-"FastPdf $version OK: handled open error, same-window recovery, interrupted session, clean exit, Native AOT fatal error, privacy." |
+"FastPdf $version OK: handled open error, same-window recovery, interrupted session, clean exit, Native AOT fatal error, concurrent rotation, linked parent refused, privacy." |
     Tee-Object -FilePath "$Results\diagnostics.txt"
