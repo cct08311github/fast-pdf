@@ -1,3 +1,5 @@
+using Avalonia.Controls;
+using Avalonia.VisualTree;
 using Fast.Protocol;
 using static FastPdf.App.SelfTest;
 
@@ -77,6 +79,14 @@ internal sealed partial class MainWindow
             window.Open(last);
             await CheckPageAsync(lazy, 2);
             CheckPrivate();
+            // Ctrl+Tab is a selection too, even if this restored tab shows a previous open error.
+            var selected = window.AddTab(Path.Combine(folder, $"{Guid.NewGuid():N}.pdf"));
+            selected.Restored = true;
+            selected.Problem = "The file could not be opened.";
+            window.MoveTab(1);
+            Expect((await window.RemoveMissingAsync([selected.Path])).Count == 0 && window.CurrentTab == selected,
+                "A delayed check closed the tab selected from the keyboard.");
+            await window.CloseTabAsync(selected);
             window.Open(original.Path);
             CheckPrivate();
             state.Remember(tab);
@@ -99,7 +109,38 @@ internal sealed partial class MainWindow
             Expect(afterSave.Path == first && window._tabs.Count == count + 1 && !window._tabs.Contains(other),
                 "The accepted request did not open exactly once after the save.");
             await CheckPageAsync(afterSave, 1);
+            // A file tool needs the saved input even when the saving tab is staying open.
+            var writing = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            afterSave.Saving = writing.Task;
+            var batching = window.HandleRequestAsync(new BatchAction([new(first)]));
+            try
+            {
+                Expect(!batching.IsCompleted && window.OwnedWindows.Count == 0, "Batch did not wait for its input.");
+            }
+            finally { writing.SetResult(true); }
+            await Until(() => batching.IsCompleted || window.OwnedWindows.Count != 0, "No batch after the save.");
+            var batch = window.OwnedWindows.OfType<BatchWindow>().Single();
+            Expect(!batch.IsRunning && batch.Files.SequenceEqual([first]), "Batch started or lost its input after the save.");
+            batch.Close();
+            await batching.WaitAsync(TimeSpan.FromSeconds(10));
+
+            // Save As publishes the new path just before its task completes. Do not open a second copy.
+            var renaming = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var renamed = window.AddTab(Path.Combine(folder, "before-save-as.pdf"), temporary: true);
+            renamed.Saving = renaming.Task;
+            var reopen = window.HandleRequestAsync(new OpenAction([new(last, Page: 2)], Temporary: true));
+            try
+            {
+                await window.HandleRequestAsync(new ShowAction()).WaitAsync(TimeSpan.FromSeconds(2));
+                Expect(!reopen.IsCompleted && window.CurrentTab == afterSave, "Open did not wait for Save As.");
+                renamed.Path = last;
+            }
+            finally { renaming.SetResult(true); }
+            await reopen.WaitAsync(TimeSpan.FromSeconds(10));
+            Expect(window.CurrentTab == renamed && window._tabs.Count == count + 2, "Save As left duplicate tabs.");
+            await CheckPageAsync(renamed, 1);
             window.Open(original.Path);
+            await window.CloseTabAsync(renamed);
             await window.CloseTabAsync(afterSave);
             CheckPrivate();
 
@@ -124,8 +165,16 @@ internal sealed partial class MainWindow
             await edit.WaitAsync(TimeSpan.FromSeconds(10));
             await Until(() => merging.IsCompleted || window.OwnedWindows.Count != 0, "No merge after the edit.");
             var merge = window.OwnedWindows.OfType<MergeWindow>().Single();
-            Expect(window.HasUnsavedChanges(first) && !merge.IsRunning, "Merge did not keep the unsaved change.");
-            merge.Close();
+            try
+            {
+                Expect(window.HasUnsavedChanges(first) && !merge.IsRunning, "Merge did not keep the unsaved change.");
+                Button? MergeButton() => merge.GetVisualDescendants().OfType<Button>().SingleOrDefault(b => b.Classes.Contains("primary"));
+                await Until(() => MergeButton() is not null, "No merge button.");
+                MergeButton()!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                Expect(!merge.IsRunning && merge.IsVisible && merge.GetVisualDescendants().OfType<TextBlock>()
+                    .Any(t => t.Text?.Contains("還沒儲存的修改") == true), "Merge did not stop before asking for an output file.");
+            }
+            finally { merge.Close(); }
             await merging.WaitAsync(TimeSpan.FromSeconds(10));
             var same = window.OpenRequested(new OpenAction([new(first, Page: 1)], Temporary: true));
             Expect(same == tab && same.Document == document && same.IsModified && same.View?.CurrentPage == 0,

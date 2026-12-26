@@ -11,6 +11,11 @@ internal sealed partial class MainWindow
     {
         if (!IsVisible) return;
         BringForward(this);
+        if (action is FilesAction or OpenAction)
+        {
+            await WaitForInputsAsync();
+            if (!IsVisible) return;
+        }
         switch (action)
         {
             case ShowAction:
@@ -27,10 +32,6 @@ internal sealed partial class MainWindow
                 await ShowBatchAsync(batch);
                 return;
             case MergeAction merge:
-                // An edit can still be running after its card has closed. The merge reads saved files.
-                await IdleAsync();
-                await WaitToReceiveAsync();
-                if (!IsVisible) return;
                 await ShowMergeAsync(new MergeWindow(Tools, [.. merge.Files.Select(f => f.Path)], pathsOnly: true));
                 return;
             // A different request must leave the user's inputs, results and running work alone.
@@ -57,6 +58,25 @@ internal sealed partial class MainWindow
         }
     }
 
+    // An edit may still be running after its card has closed. Save As only changes the tab's
+    // path when it finishes, so a request for the new name must also wait. Recheck after each wait.
+    private async Task WaitForInputsAsync()
+    {
+        while (IsVisible)
+        {
+            await WaitToReceiveAsync();
+            if (!IsVisible) return;
+            if (_changing.CurrentCount == 0)
+            {
+                await IdleAsync();
+                continue;
+            }
+            var saving = _tabs.Find(t => t.IsSaving);
+            if (saving is null) return;
+            await SavedAsync(saving);
+        }
+    }
+
     private static void BringForward(Window window)
     {
         if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
@@ -73,9 +93,8 @@ internal sealed partial class MainWindow
             if (!await Dialogs.ConfirmAsync(this, "正在編輯", "另一個程式要求開啟 PDF。要先套用正在編輯的內容，再繼續嗎？", "套用並繼續", "取消")) return false;
             if (_editing != editor) return false;
             await FinishEditorAsync();
+            await WaitForInputsAsync();
         }
-        await IdleAsync();
-        await WaitToReceiveAsync();
         return IsVisible && _editing is null;
     }
 
@@ -83,9 +102,7 @@ internal sealed partial class MainWindow
     {
         var tab = OpenRequested(new OpenAction([new Place(file.Path, file.Volume, file.FileId)]));
         if (tab.Loading is { } loading) await loading;
-        await SavedAsync(tab);
-        await IdleAsync();
-        await WaitToReceiveAsync();
+        await WaitForInputsAsync();
         // Loading may have needed a password. Never convert a tab selected or renamed in the meantime.
         if (!IsVisible || tab is not { Document: { } document, View: { } view }) return;
         if (_current != tab || _editing is not null || !PageTools.SamePath(tab.Path, file.Path) || !PageTools.SamePath(document.FilePath, file.Path))

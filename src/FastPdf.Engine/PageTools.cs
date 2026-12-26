@@ -44,6 +44,7 @@ public sealed class PageTools(Qpdf qpdf)
         arguments.Add("--");
         // The separate page tool reopens the sources after the validation pass.
         if (checkInputs is not null) await checkInputs([.. files]).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
         await RunAsync(arguments, null, output, overwrite, pages, encrypted: false, ct).ConfigureAwait(false);
     }
 

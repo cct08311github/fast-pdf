@@ -166,11 +166,17 @@ internal sealed partial class MainWindow
             NeedsConnectionCheck = !RequestConnections.IsLocal(path),
         };
         tab.Header.Text = tab.Name;
-        tab.Header.Selected += () => { tab.Restored = false; Show(tab); };
+        tab.Header.Selected += () => SelectTab(tab);
         tab.Header.CloseRequested += () => _ = RunSafely(() => CloseTabAsync(tab));
         _tabs.Add(tab);
         _strip.Children.Add(tab.Header);
         return tab;
+    }
+
+    private void SelectTab(DocTab tab)
+    {
+        tab.Restored = false;
+        Show(tab);
     }
 
     private void Show(DocTab? tab, EarlyLoad? loading = null)
@@ -216,7 +222,7 @@ internal sealed partial class MainWindow
         panel.Children.Add(new TextBlock { Text = $"無法開啟 {tab.Name}", FontSize = 16, TextWrapping = TextWrapping.Wrap, MaxWidth = 560 });
         panel.Children.Add(new TextBlock { Text = tab.Problem, TextWrapping = TextWrapping.Wrap, MaxWidth = 560, Foreground = Look.QuietInk });
         var again = new Button { Classes = { "primary" }, Content = "再試一次", MinWidth = 90, HorizontalContentAlignment = HorizontalAlignment.Center };
-        again.Click += (_, _) => { tab.Problem = null; Show(tab); };
+        again.Click += (_, _) => { tab.Problem = null; SelectTab(tab); };
         var close = new Button { Classes = { "quiet" }, Content = "關閉頁籤", MinWidth = 90, HorizontalContentAlignment = HorizontalAlignment.Center };
         close.Click += (_, _) => _ = RunSafely(() => CloseTabAsync(tab));
         panel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { again, close } });
@@ -427,7 +433,7 @@ internal sealed partial class MainWindow
 
     private void OpenSearch() => SetPanel(true, PanelSection.Search);
 
-    private void MoveTab(int step) => Show(_tabs[(_tabs.IndexOf(_current!) + step + _tabs.Count) % _tabs.Count]);
+    private void MoveTab(int step) => SelectTab(_tabs[(_tabs.IndexOf(_current!) + step + _tabs.Count) % _tabs.Count]);
 
     private void SaveState()
     {

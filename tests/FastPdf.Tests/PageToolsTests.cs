@@ -33,6 +33,27 @@ public sealed class PageRangeTests
 public sealed class MergeInputTests
 {
     [Fact]
+    public async Task Cancelling_at_the_final_confirmation_stops_before_checking_an_existing_output()
+    {
+        var inputs = new[] { "A.pdf", "B.pdf" }.Select(name => Path.Combine(AppContext.BaseDirectory, "fixtures", name)).ToArray();
+        var output = Path.GetTempFileName();
+        using var stop = new CancellationTokenSource();
+        Task Confirm(string[] paths)
+        {
+            if (paths.Length == inputs.Length) stop.Cancel();
+            return Task.CompletedTask;
+        }
+        try
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                new PageTools("missing.exe").MergeAsync(inputs, output, false, stop.Token, Confirm));
+            Assert.True(stop.IsCancellationRequested);
+            Assert.Equal(0, new FileInfo(output).Length);
+        }
+        finally { File.Delete(output); }
+    }
+
+    [Fact]
     public async Task Cancelling_during_confirmation_stops_before_the_first_read()
     {
         var folder = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
