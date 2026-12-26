@@ -1,7 +1,7 @@
 # Runs the published program on Windows: self-test of all functions, screenshots, printing to a file, start-up time,
 # handing a second file to the running window, and tabs that come back after a restart.
 #Requires -Version 7.4
-param([Parameter(Mandatory)][string]$Program, [Parameter(Mandatory)][string]$Results, [ValidateRange(1, 100)][int]$Starts = 9,
+param([Parameter(Mandatory)][string]$Program, [Parameter(Mandatory)][string]$Results, [ValidateRange(1, 100)][int]$Starts = 21,
     [string]$ReferenceProgram, [switch]$Isolated)
 $ErrorActionPreference = 'Stop'
 # This test registers the viewer, captures the desktop and writes the test user's settings.
@@ -79,6 +79,8 @@ function Measure-Start([string]$Name) {
     if ($ReferenceProgram) {
         "$Name median difference from 1.7.1: $($median.candidate - $median.reference) ms" | Tee-Object "$Results/startup.txt" -Append
     }
+    $used = @(Select-String 'early page used' -LiteralPath "$Results/startup-$Name.log").Count
+    "$Name candidate used the page drawn during startup in $used of $Starts runs." | Tee-Object "$Results/startup.txt" -Append
 }
 
 $printer = Get-Printer -ErrorAction SilentlyContinue | Where-Object Name -eq 'Microsoft Print to PDF'

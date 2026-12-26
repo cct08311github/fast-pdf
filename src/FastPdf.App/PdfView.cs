@@ -374,11 +374,17 @@ internal sealed partial class PdfView : Control
                 _pending.Remove(page);
             }
         for (var page = first; page <= last; page++) Request(page, PdfPriority.Visible);
-        if (last + 1 < _tops.Length) Request(last + 1, PdfPriority.Neighbor);
-        if (first > 0) Request(first - 1, PdfPriority.Neighbor);
+        // Do not allocate and render off-screen bitmaps while presenting the first visible frame.
+        if (_firstPageShown) RequestNeighbors(first, last);
         for (var page = first; page <= last; page++) _ = LoadItems(page);
         LoadVisibleContents();
         Evict(first, last);
+    }
+
+    private void RequestNeighbors(int first, int last)
+    {
+        if (last + 1 < _tops.Length) Request(last + 1, PdfPriority.Neighbor);
+        if (first > 0) Request(first - 1, PdfPriority.Neighbor);
     }
 
     /// <summary>Shows the page that was drawn during start-up, when it has the right size.</summary>
@@ -389,9 +395,16 @@ internal sealed partial class PdfView : Control
         if (early.Area != AreaFor(early.Page) || _drawn.ContainsKey(early.Page)) return;
         var bitmap = NewBitmap(early.Area);
         using (var buffer = bitmap.Lock())
-            for (var y = 0; y < early.Area.Height; y++)
-                Marshal.Copy(early.Pixels, y * early.Area.Width * 4, buffer.Address + y * buffer.RowBytes, early.Area.Width * 4);
+        {
+            var stride = early.Area.Width * 4;
+            if (stride == buffer.RowBytes)
+                Marshal.Copy(early.Pixels, 0, buffer.Address, early.Pixels.Length);
+            else
+                for (var y = 0; y < early.Area.Height; y++)
+                    Marshal.Copy(early.Pixels, y * stride, buffer.Address + y * buffer.RowBytes, stride);
+        }
         _drawn[early.Page] = new Drawn(bitmap, early.Area, false);
+        Timing.Stage("early page used");
     }
 
     private static WriteableBitmap NewBitmap(RenderArea area) =>
@@ -577,7 +590,13 @@ internal sealed partial class PdfView : Control
             _firstPageShown = true;
             // The next animation frame begins once this one has been handed to the screen.
             Dispatcher.UIThread.Post(() =>
-                TopLevel.GetTopLevel(this)?.RequestAnimationFrame(_ => FirstPageShown?.Invoke()));
+                TopLevel.GetTopLevel(this)?.RequestAnimationFrame(_ =>
+                {
+                    FirstPageShown?.Invoke();
+                    if (!_attached || Bounds.Width <= 0 || Bounds.Height <= 0) return;
+                    var visible = VisiblePages();
+                    RequestNeighbors(visible.First, visible.Last);
+                }));
         }
     }
 

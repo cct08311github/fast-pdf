@@ -16,7 +16,7 @@ internal sealed partial class MainWindow
     private DocTab? _current;
     private bool _closeConfirmed;
     private bool _windowClosed;
-    private bool _startupLogged;
+    private readonly TaskCompletionSource _firstPage = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public DocTab? CurrentTab => _current;
     public PdfView? CurrentView => _current?.View;
@@ -48,8 +48,6 @@ internal sealed partial class MainWindow
                 if (Find(path) is null) AddTab(path);
         // A restored tab may still need permission before we may contact its server.
         Show(first, _options.FirstDocument);
-        // Not worth holding back the first page for.
-        Dispatcher.UIThread.Post(SaveState, DispatcherPriority.Background);
     }
 
     /// <summary>Closes the tabs of last time whose files have been deleted, moved or renamed since.</summary>
@@ -164,8 +162,7 @@ internal sealed partial class MainWindow
         if (_editTool != EditTool.None && (tab is null || _current != tab && _stamp is { Reach: StampReach.SamePlace })) SetEditTool(EditTool.None);
         _current = tab;
         foreach (var t in _tabs) t.Header.IsSelected = t == tab;
-        _host.Child = tab is null ? null : (Control?)tab.View ?? Waiting(tab);
-        _empty.IsVisible = tab is null;
+        _host.Child = tab is null ? EmptyScreen() : (Control?)tab.View ?? Waiting(tab);
         Title = tab is null ? "FastPdf" : $"{tab.Name} - FastPdf";
         _side.Child = null;
         if (tab?.View is not null)
@@ -340,9 +337,9 @@ internal sealed partial class MainWindow
         view.ContextRequested += (_, e) => { ShowViewMenu(tab); e.Handled = true; };
         view.FirstPageShown += () =>
         {
-            var start = fromStart && !_startupLogged;
+            var start = fromStart && !_firstPage.Task.IsCompleted;
             var ms = start ? Timing.SinceProcessStart : tab.Clock.Elapsed.TotalMilliseconds;
-            if (fromStart) _startupLogged = true;
+            if (fromStart) _firstPage.TrySetResult();
             LastFirstPageMs = ms;
             Timing.Log($"{(start ? "start" : "open")} to first page {ms:F0} ms ({document.PageCount} pages, {document.Source.Length / 1048576.0:F1} MB)");
             if (Timing.TakeStages() is { Length: > 0 } stages) Timing.Log($"start-up stages (ms): {stages}");
