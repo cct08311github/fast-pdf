@@ -200,7 +200,7 @@ internal sealed class CompareWindow : Window
         if (pane is not null) await LoadAsync(pane, paths[0]);
     }
 
-    /// <summary>Opens a file on one side. Any comparison is over then.</summary>
+    /// <summary>Replace one side and clear the comparison only after its new file opens.</summary>
     public async Task LoadAsync(ComparePane pane, string path, HashSet<string>? confirmed = null)
     {
         if (_closed || !_loading.Add(pane)) return;
@@ -212,28 +212,16 @@ internal sealed class CompareWindow : Window
         string? problem = null;
         try
         {
-            // Ask before discarding an existing view. Recheck after closing it, just before the read.
-            if (confirmed is null && pane.Document is not null && !RequestConnections.IsLocal(path))
-            {
-                await before;
-                confirmed = new(StringComparer.OrdinalIgnoreCase);
-                if (_closed || !await MainWindow.MayConnectAsync(this, [path], () => !_closed, confirmed)) return;
-            }
-            await StopAsync();
-            if (_closed) return;
-            if (pane.Show(path, null, new TextBlock { Text = "開啟中…", Foreground = Look.QuietInk, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }) is { } old) await old.CloseAsync();
-            if (_closed) return;
+            if (pane.Document is null)
+                pane.Show(path, null, new TextBlock { Text = "開啟中…", Foreground = Look.QuietInk, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
             Update();
+            if (pane.Document is not null && _running is null) _status.Text = $"開啟中… {SafeText.FileName(path)}";
             (document, problem) = await OpenAsync(pane, path, before, confirmed);
+            if (document is not null && !_closed) await StopAsync();
         }
         catch (Exception e) when (e is PdfOpenException or IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             problem = $"無法開啟 {SafeText.FileName(path)}。{Problems.Explain(e)}";
-            if (pane.Document is not null)
-            {
-                _status.Text = problem;
-                return;
-            }
         }
         finally
         {
@@ -245,7 +233,13 @@ internal sealed class CompareWindow : Window
             if (document is not null) await document.CloseAsync();
             return;
         }
-        pane.Show(path, document, document is null ? Choices(pane, problem, path) : null);
+        if (document is null && pane.Document is not null)
+        {
+            Update();
+            _status.Text = problem;
+            return;
+        }
+        var old = pane.Show(path, document, document is null ? Choices(pane, problem, path) : null);
         // Update an empty side, never an input that the user can retry.
         var other = pane == _old ? _new : _old;
         if (other.Path is null && !_loading.Contains(other)) other.Show(null, null, Choices(other, null));
@@ -253,6 +247,8 @@ internal sealed class CompareWindow : Window
         Update();
         if (document is null) return;
         pane.View!.Focus();
+        if (old is not null) await old.CloseAsync();
+        if (_closed || pane.Document != document) return;
         try { if (await document.LoadPageSizesAsync() && pane.Document == document) pane.View!.PageSizesChanged(); }
         catch (OperationCanceledException) { }
     }
@@ -307,7 +303,7 @@ internal sealed class CompareWindow : Window
     private void Update()
     {
         var both = _old.Document is not null && _new.Document is not null;
-        _go.IsEnabled = both;
+        _go.IsEnabled = both && (_loading.Count == 0 || _running is not null);
         _go.Content = IsComparing ? "停止" : "找出差異";
         _swap.IsEnabled = _loading.Count == 0 && (_old.Document ?? _new.Document) is not null && _running is null;
         _previous.IsEnabled = _next.IsEnabled = _rows.Count > 0;
@@ -373,7 +369,7 @@ internal sealed class CompareWindow : Window
 
     public async Task CompareAsync()
     {
-        if (_running is not null || _old.Document is null || _new.Document is null) return;
+        if (_loading.Count != 0 || _running is not null || _old.Document is null || _new.Document is null) return;
         await StopAsync();
         if (_old.Document is not { } old || _new.Document is not { } @new || _running is not null || _closed) return;
         using var stop = _running = new CancellationTokenSource();

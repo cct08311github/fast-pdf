@@ -479,6 +479,7 @@ internal static class SelfTest
         Expect(@new.Position > 0.3 && Math.Abs(old!.Position - @new.Position) < 0.01, $"The documents do not scroll together: {old!.Position} and {@new.Position}.");
         await compare.CompareAsync();
         Expect(compare.Result is { Differences.Count: 7 }, $"The comparison is not as expected: {compare.Summary}");
+        await RequestWindowTests.CheckCancelledReplacementAsync(compare, fixtures);
         compare.Step(1);
         await Picture(compare, folder, "compare-text");
         for (var i = 0; i < 4; i++) compare.Step(1);

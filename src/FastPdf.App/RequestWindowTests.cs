@@ -64,6 +64,20 @@ internal static class RequestWindowTests
         Expect(window.CurrentTab == original, "The original tab was not restored.");
     }
 
+    internal static async Task CheckCancelledReplacementAsync(CompareWindow compare, string folder)
+    {
+        var files = compare.Files;
+        var views = compare.Views;
+        var result = compare.Result;
+        var pane = compare.GetVisualDescendants().OfType<ComparePane>().Single(p => p.View == views.Old);
+        var opening = compare.LoadAsync(pane, Path.Combine(folder, "E_enc_user.pdf"));
+        await Until(() => compare.OwnedWindows.Count == 1, "No password prompt for the replacement.");
+        compare.OwnedWindows.Single().Close();
+        await opening.WaitAsync(TimeSpan.FromSeconds(10));
+        Expect(compare.Files == files && compare.Views == views && result is not null && ReferenceEquals(compare.Result, result),
+            "A cancelled replacement cleared the existing files or comparison.");
+    }
+
     private static async Task CheckWordRetryAsync(MainWindow window, string folder)
     {
         var original = window.CurrentTab!;
