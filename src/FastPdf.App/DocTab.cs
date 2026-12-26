@@ -17,6 +17,33 @@ internal sealed class DocTab(string path)
     public ViewState Start { get; init; }
     public Stopwatch Clock { get; } = new();
     public bool IsLoading { get; set; }
+    internal Task? Loading { get; set; }
+
+    /// <summary>Do not record visits to this tab, even when it is selected again.</summary>
+    internal bool Temporary { get; set; }
+
+    /// <summary>A restored file may be on a server that is no longer connected.</summary>
+    internal bool NeedsConnectionCheck { get; set; }
+
+    // Requests count from one. Do not narrow the number until the document tells us its last page.
+    private long? _requestedPage;
+    private static int PageIndex(long number, int count) => (int)Math.Clamp(number, 1L, count) - 1;
+
+    public ViewState StartFor(int count) =>
+        _requestedPage is { } number ? Start with { Position = PageIndex(number, count) } : Start;
+
+    public void RequestPage(long number)
+    {
+        if (View is not { } view || Document is not { } document)
+        {
+            _requestedPage = number;
+            return;
+        }
+        var page = PageIndex(number, document.PageCount);
+        // A document loaded in the background may still have its first layout ahead of it.
+        if (view.Bounds is { Width: > 0, Height: > 0 }) view.GoToPage(page);
+        else view.ScrollToPosition(page);
+    }
 
     /// <summary>Why the document could not be opened.</summary>
     public string? Problem { get; set; }

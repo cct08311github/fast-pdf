@@ -26,7 +26,7 @@ internal sealed partial class MainWindow
         Inbox.Changed += SyncInbox;
         Inbox.Arrived += names => Notify(names.Count == 1 ? $"收件匣有新文件：{SafeText.FileName(names[0])}" : $"收件匣有 {names.Count} 份新文件");
         SyncInbox();
-        foreach (var tab in _tabs) if (tab.Document is not null) _ = Inbox.SeenAsync(tab.Path);
+        foreach (var tab in _tabs) if (tab.Document is not null && !tab.Temporary) _ = Inbox.SeenAsync(tab.Path);
         _ = Inbox.LookAsync();
     }
 

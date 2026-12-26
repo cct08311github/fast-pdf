@@ -1,95 +1,74 @@
-using System.IO.Pipes;
+using System.ComponentModel;
 using System.Runtime.InteropServices;
-using System.Text;
+using System.Runtime.Versioning;
+using Fast.Protocol;
 
 namespace FastPdf.App;
 
-/// <summary>Keeps one running copy per user session. Later copies hand over their files and exit.</summary>
+/// <summary>The first window owns the pipe. Later launches forward a request and leave.</summary>
 internal sealed partial class SingleInstance : IDisposable
 {
-    private static readonly string Name = $"FastPdf-{Environment.UserName}-{SessionId()}";
+    private IDisposable? _server;
+    public ToolRequests Requests { get; } = new();
+    public string? FirstLocalFile { get; private set; }
 
-    private const int MaxMessageBytes = 1 << 20;
-
-    private readonly Mutex? _mutex;
-    private readonly CancellationTokenSource _stop = new();
-
-    private SingleInstance(Mutex? mutex) => _mutex = mutex;
-
-    private static int SessionId()
+    /// <summary>Null means this process should open a window. Only a checked request can reach it.</summary>
+    [SupportedOSPlatform("windows")]
+    public int? Start(string[] files, bool requested)
     {
-        using var process = System.Diagnostics.Process.GetCurrentProcess();
-        return process.SessionId;
-    }
-
-    /// <summary>Null when another copy is running and took the files.</summary>
-    public static SingleInstance? TryBecomeFirst(string[] files)
-    {
-        Mutex mutex;
+        StandardRequest? input = null;
         try
         {
-            mutex = new Mutex(false, Name, out var created);
-            if (created) return new SingleInstance(mutex);
-        }
-        catch (Exception e) when (e is UnauthorizedAccessException or IOException or WaitHandleCannotBeOpenedException)
-        {
-            // The other copy runs as administrator, and Windows keeps the two apart.
-            return new SingleInstance(null);
-        }
-        try
-        {
-            using var pipe = new NamedPipeClientStream(".", Name, PipeDirection.Out, PipeOptions.CurrentUserOnly);
-            pipe.Connect(3000);
-            if (OperatingSystem.IsWindows()) AllowSetForegroundWindow(-1);
-            pipe.Write(Encoding.UTF8.GetBytes(string.Join('\n', files)));
-            mutex.Dispose();
+            if (requested)
+            {
+                var (request, result) = StandardRequest.Read(FastProgram.FastPdf, Requests.Offers);
+                if (request is null) return result;
+                input = request;
+            }
+
+            _server = new PipeServer(FastProgram.FastPdf, Requests);
+            if (input is not null)
+            {
+                var answer = Requests.Enqueue(input.Action);
+                input.Reply(answer);
+                if (answer.Code != Code.Taken) return 0;
+                // Only a single, ordinary file can use the same early drawing as a double-click.
+                if (input.Action is OpenAction { Temporary: false, Files: [{ Page: null } file] } && RequestConnections.IsLocal(file.Path))
+                    FirstLocalFile = file.Path;
+            }
             return null;
         }
-        catch (Exception e) when (e is TimeoutException or IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is Win32Exception or UnauthorizedAccessException or IOException)
         {
-            // The other copy does not answer. Opening a second window is better than doing nothing.
-            return new SingleInstance(mutex);
+            // Another program may have claimed the name between Read and creation of the server.
+            if (input is not null)
+            {
+                input.Reply(new Answer(Code.Busy));
+                return 0;
+            }
+            if (requested) return 2;
+            // A raised process cannot be a client either. A regular double-click can still open its own window.
+            if (e is UnauthorizedAccessException || Environment.ProcessPath is not { } program) return null;
+            var request = new Request(ToolRequests.FromFiles(files));
+            var reply = PipeClient.Ask(FastProgram.FastPdf, program, request).GetAwaiter().GetResult();
+            if (ToolRequests.MayOpenHere(reply.Delivery)) return null;
+            if (reply.Answer?.Code == Code.Taken) return 0;
+
+            // The file may already be on screen. Do not send again or open another copy.
+            var message = reply.Delivery == Delivery.NoAnswer
+                ? "沒有收到回覆。請先查看已開啟的 FastPdf 視窗，確認文件是否已經開啟。"
+                : "已開啟的 FastPdf 目前無法接收這項要求。請稍後再試。";
+            _ = MessageBox(0, message, "FastPdf", 0x30);
+            return 1;
         }
     }
-
-    public void Listen(Action<string[]> open) => _ = Task.Run(async () =>
-    {
-        const int shortest = 500, longest = 30_000;
-        var pause = shortest;
-        while (!_stop.IsCancellationRequested)
-        {
-            try
-            {
-                await using var pipe = new NamedPipeServerStream(Name, PipeDirection.In, 4, PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-                pause = shortest;
-                await pipe.WaitForConnectionAsync(_stop.Token);
-                using var limit = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
-                limit.CancelAfter(TimeSpan.FromSeconds(5));
-                var buffer = new byte[MaxMessageBytes];
-                var length = await pipe.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false, limit.Token);
-                open(Encoding.UTF8.GetString(buffer, 0, length).Split('\n', StringSplitOptions.RemoveEmptyEntries));
-            }
-            catch (OperationCanceledException)
-            {
-                // Either the program is closing, or the sender stopped half way.
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-                // Another copy may hold the name, for a moment or as long as it runs.
-                await Task.Delay(pause);
-                pause = Math.Min(pause * 2, longest);
-            }
-        }
-    });
 
     public void Dispose()
     {
-        _stop.Cancel();
-        _mutex?.Dispose();
+        Requests.Stop();
+        _server?.Dispose();
     }
 
-    [LibraryImport("user32")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool AllowSetForegroundWindow(int processId);
+    [LibraryImport("user32", EntryPoint = "MessageBoxW", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial int MessageBox(nint owner, string message, string title, uint type);
 }

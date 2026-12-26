@@ -13,7 +13,7 @@ namespace FastPdf.App;
 /// <summary>Chooses many files and what to do with them, and shows how far each one is.</summary>
 internal sealed class BatchWindow : ToolWindow
 {
-    private const int MostFiles = 5000;
+    private readonly int _mostFiles;
 
     private sealed class Row(string path)
     {
@@ -39,10 +39,20 @@ internal sealed class BatchWindow : ToolWindow
 
     /// <summary>The watermark that was chosen here, to start with next time.</summary>
     public WatermarkSettings Watermark => _watermark;
+    internal IEnumerable<string> Files => _rows.Select(row => row.Path);
+    internal BatchWork Work => Works[_work.SelectedIndex];
 
-    public BatchWindow(IReadOnlyList<string> files, WatermarkSettings watermark) : base("批次處理", "選擇存放位置並開始…")
+    public BatchWindow(IReadOnlyList<string> files, WatermarkSettings watermark, bool requested = false, BatchWork? work = null) : base("批次處理", "選擇存放位置並開始…")
     {
         _watermark = watermark;
+        _mostFiles = requested ? Math.Max(5000, files.Count) : 5000;
+        if (requested)
+        {
+            // Fill the list before binding it. The sender supplied files, not folders to scan.
+            foreach (var path in files) _rows.Add(new Row(path));
+            Tell($"{_rows.Count} 個檔案");
+        }
+        else Add(files);
         Width = 780;
         Height = 580;
         _list = SidePanel.Rows<Row>(_rows, ToControl);
@@ -52,6 +62,7 @@ internal sealed class BatchWindow : ToolWindow
         _look = Small("設定浮水印…", () => _ = ChooseLookAsync());
         _look.IsVisible = false;
         _work.SelectionChanged += (_, _) => _look.IsVisible = Works[_work.SelectedIndex] == BatchWork.Watermark;
+        if (work is { } chosen) _work.SelectedIndex = Array.IndexOf(Works, chosen);
         _side = new StackPanel
         {
             Spacing = 6, Width = 130, Margin = new Thickness(12, 0, 0, 0),
@@ -73,7 +84,6 @@ internal sealed class BatchWindow : ToolWindow
         var body = new DockPanel();
         body.Children.AddRange([help, options, _side, new Border { BorderBrush = Look.PageEdge, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4), Background = Brushes.White, Child = _list }]);
         Build(body);
-        Add(files);
         FileDrop.Accept(this, dropped =>
         {
             if (!_side.IsEnabled) return;
@@ -136,11 +146,11 @@ internal sealed class BatchWindow : ToolWindow
         var added = 0;
         foreach (var file in files)
         {
-            if (_rows.Count >= MostFiles || !Path.GetExtension(file).Equals(".pdf", StringComparison.OrdinalIgnoreCase) || !known.Add(file)) continue;
+            if (_rows.Count >= _mostFiles || !Path.GetExtension(file).Equals(".pdf", StringComparison.OrdinalIgnoreCase) || !known.Add(file)) continue;
             _rows.Add(new Row(file));
             added++;
         }
-        Tell(_rows.Count >= MostFiles ? $"一次最多 {MostFiles} 個檔案。" : _rows.Count == 0 ? "" : $"{_rows.Count} 個檔案");
+        Tell(_rows.Count >= _mostFiles ? $"一次最多 {_mostFiles} 個檔案。" : _rows.Count == 0 ? "" : $"{_rows.Count} 個檔案");
         return added;
     }
 
@@ -161,8 +171,9 @@ internal sealed class BatchWindow : ToolWindow
         try
         {
             // The first file that opens shows how it will look.
-            foreach (var row in _rows)
+            foreach (var row in _rows.ToArray())
             {
+                if (!await MainWindow.MayConnectAsync(this, [row.Path], () => IsVisible)) return;
                 try { document = await PdfDocument.OpenAsync(row.Path, prefetch: false); }
                 catch (PdfOpenException) { continue; }
                 break;
@@ -188,15 +199,17 @@ internal sealed class BatchWindow : ToolWindow
             Tell("請先加入檔案。");
             return;
         }
-        var work = Works[_work.SelectedIndex];
+        var work = Work;
         if (work == BatchWork.Watermark && _watermark.Problem is { } problem)
         {
             Tell(problem);
             return;
         }
-        var start = await MainWindow.FolderOfAsync(this, _rows[0].Path);
+        var files = Files.ToArray();
+        if (!await MainWindow.MayConnectAsync(this, files, () => !ct.IsCancellationRequested && Files.SequenceEqual(files))) return;
+        var start = await MainWindow.FolderOfAsync(this, files[0]);
         var picked = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "新檔案要放在哪裡", SuggestedStartLocation = start });
-        if (picked.Count == 0 || picked[0].TryGetLocalPath() is not { } folder) return;
+        if (picked.Count == 0 || picked[0].TryGetLocalPath() is not { } folder || !Files.SequenceEqual(files)) return;
         await RunAsync(work, folder, ct);
         if (await Dialogs.ConfirmAsync(this, "批次處理完成", Summary(), "開啟資料夾", "關閉")) ShowFolder(folder);
     }

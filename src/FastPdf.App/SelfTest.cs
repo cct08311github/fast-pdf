@@ -51,6 +51,8 @@ internal static class SelfTest
 
             if (files.FirstOrDefault(f => Path.GetFileName(f) == "features.pdf") is { } features)
             {
+                await MainWindow.RequestTabTests.RunAsync(window, folder, features);
+                lines.Add("requests open the right pages and keep temporary files out of history");
                 await TryFeatures(window, folder, features);
                 lines.Add("features work");
                 await TryEditing(window, folder, Path.GetDirectoryName(features)!);
@@ -129,6 +131,7 @@ internal static class SelfTest
         await WaitFirstPage(window, path, []);
         var (tab, document, view) = (window.CurrentTab!, window.CurrentDocument!, window.CurrentView!);
 
+        await RequestWindowTests.RunAsync(window, file);
         window.SetPanel(true, PanelSection.Search);
         var search = window.CurrentPanel!.Search;
         search.Start("外匯風險管理");
@@ -148,6 +151,7 @@ internal static class SelfTest
         Expect(items.Annotations.Count == 3 && !document.IsModified, "The annotations are not as expected.");
         window.SetPanel(true, PanelSection.Annotations);
         window.EditAnnotation(tab, items.Annotations[^1]);
+        await RequestWindowTests.CancelWhileEditingAsync(window, file);
         await Picture(window, folder, "annotations");
         window.SetPanel(true, PanelSection.Contents);
         await Picture(window, folder, "contents");
@@ -685,12 +689,12 @@ internal static class SelfTest
         PreviewPane.Register(library);
     }
 
-    private static void Expect(bool condition, string problem)
+    internal static void Expect(bool condition, string problem)
     {
         if (!condition) throw new InvalidOperationException(problem);
     }
 
-    private static async Task Until(Func<bool> condition, string problem, int interval = 50)
+    internal static async Task Until(Func<bool> condition, string problem, int interval = 50)
     {
         for (var clock = Stopwatch.StartNew(); clock.Elapsed.TotalSeconds < 10;)
         {

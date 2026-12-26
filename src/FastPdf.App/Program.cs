@@ -36,14 +36,25 @@ internal static partial class Program
         Timing.MarkStart();
         var refused = OperatingSystem.IsWindows() ? ProcessHardening.Apply() : [];
         if (OperatingSystem.IsWindows() && PreviewPane.RunCommand(args) is { } result) return result;
-        var options = StartOptions.Parse(args);
-        using var instance = options.SelfTestFolder is null ? SingleInstance.TryBecomeFirst(options.Files) : null;
-        if (instance is null && options.SelfTestFolder is null) return 0;
+        // These are commands, never file names. --request must have exclusive use of the standard handles.
+        if (args is ["--capabilities" or "--request", _, ..]) return 2;
+        if (args is ["--capabilities"])
+        {
+            using var output = Console.OpenStandardOutput();
+            output.Write(System.Text.Encoding.UTF8.GetBytes(ToolRequests.Capabilities()));
+            return 0;
+        }
+        var requested = args is ["--request"];
+        if (requested && !OperatingSystem.IsWindows()) return 2;
+        var options = requested ? new StartOptions([], null) : StartOptions.Parse(args);
+        using var instance = options.SelfTestFolder is null && OperatingSystem.IsWindows() ? new SingleInstance() : null;
+        if (OperatingSystem.IsWindows() && instance?.Start(options.Files, requested) is { } exit) return exit;
 
         if (refused.Count > 0) Timing.Log($"protections refused by Windows: {string.Join(", ", refused)}");
         var state = options.SelfTestFolder is null ? AppState.Load() : new AppState();
-        options = options with { Settings = ViewSettings.Load(), StartFile = options.Files.FirstOrDefault() ?? state.StartTab };
-        if (options.StartFile is { } file)
+        var start = requested ? instance?.FirstLocalFile : options.Files.FirstOrDefault() ?? state.StartTab;
+        options = options with { Settings = ViewSettings.Load(), StartFile = start };
+        if (start is { } file && RequestConnections.IsLocal(file))
         {
             var (document, page) = EarlyPage.Start(file, options.Settings, state.Find(file));
             options = options with { FirstDocument = document, FirstPage = page };
@@ -117,7 +128,11 @@ internal sealed class FastPdfApp(StartOptions options, AppState state, SingleIns
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             var window = new MainWindow(options, state);
-            instance?.Listen(window.OpenFromOtherInstance);
+            if (instance is not null)
+            {
+                window.Opened += (_, _) => _ = window.ReceiveAsync(instance.Requests);
+                window.Closed += (_, _) => instance.Requests.Stop();
+            }
             desktop.MainWindow = window;
             Timing.Stage("window built");
         }

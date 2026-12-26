@@ -322,7 +322,7 @@ internal sealed partial class MainWindow
         UpdateHeader(tab);
         UpdateCommands();
         Notify(message);
-        _ = Inbox?.SeenAsync(tab.Path);
+        if (!tab.Temporary) _ = Inbox?.SeenAsync(tab.Path);
     }
 
     /// <summary>The folder of a file, to start a file dialog in. Null when its server does not answer soon.</summary>
@@ -347,21 +347,23 @@ internal sealed partial class MainWindow
 
     // Folders
 
-    private FolderSearchWindow? _folderSearch;
-
     private Task SearchFolderAsync()
     {
-        if (_folderSearch is { } open)
+        if (OwnedWindows.OfType<FolderSearchWindow>().LastOrDefault() is { } open)
         {
-            open.Activate();
+            BringForward(open);
             return Task.CompletedTask;
         }
         var near = _current is { } tab && !Attachments.IsCopy(tab.Path) ? Path.GetDirectoryName(tab.Path) : null;
-        var window = _folderSearch = new FolderSearchWindow(near, _current?.Panel?.Search.Query ?? "");
-        window.Chosen += ShowFound;
-        window.Closed += (_, _) => _folderSearch = null;
-        window.Show(this);
+        ShowFolderSearch(near, _current?.Panel?.Search.Query ?? "");
         return Task.CompletedTask;
+    }
+
+    private void ShowFolderSearch(string? folder, string text)
+    {
+        var window = new FolderSearchWindow(folder, text);
+        window.Chosen += ShowFound;
+        window.Show(this);
     }
 
     /// <summary>Opens a file and goes to a place that was found in it.</summary>
@@ -390,7 +392,12 @@ internal sealed partial class MainWindow
         var unsaved = _tabs.Where(t => t.IsModified).ToArray();
         if (unsaved.Length > 0 && !await MayUsePagesAsync(unsaved)) return;
         var start = _current?.Document is not null ? new[] { _current.Path } : [];
-        if (await new MergeWindow(Tools, start).ShowDialog<string?>(this) is { } output) await OpenNewestAsync(output);
+        await ShowMergeAsync(new MergeWindow(Tools, start));
+    }
+
+    private async Task ShowMergeAsync(MergeWindow window)
+    {
+        if (await window.ShowDialog<string?>(this) is { } output) await OpenNewestAsync(output);
     }
 
     private async Task SplitAsync()
@@ -442,31 +449,38 @@ internal sealed partial class MainWindow
             Notify("請先開啟一份 PDF");
             return;
         }
+        await ShowWordAsync(document, view.CurrentPage);
+    }
+
+    private async Task ShowWordAsync(PdfDocument document, int page)
+    {
         if (!document.CanCopyText)
         {
             await Dialogs.ShowAsync(this, "不允許複製內容", "這份 PDF 的權限設定不允許複製文字，所以不能轉成 Word。");
             return;
         }
-        if (await new WordWindow(document, view.CurrentPage).ShowDialog<WordFile?>(this) is not { } file) return;
+        if (await new WordWindow(document, page).ShowDialog<WordFile?>(this) is not { } file) return;
         if (!await Dialogs.ConfirmAsync(this, "已轉成 Word", file.Summary, "用 Word 開啟", "關閉")) return;
         Process.Start(new ProcessStartInfo(file.Path) { UseShellExecute = true })?.Dispose();
     }
 
     // Two documents beside each other, and lists of what was marked
 
-    private CompareWindow? _compare;
+    internal bool HasUnsavedChanges(string path) =>
+        _tabs.Any(t => (t.IsModified || t.IsSaving || _editing?.Tab == t) && PageTools.SamePath(t.Path, path));
 
     private Task CompareAsync()
     {
-        if (_compare is { } open)
-        {
-            open.Activate();
-            return Task.CompletedTask;
-        }
-        var window = _compare = new CompareWindow(_current?.Path, [.. _tabs.Select(t => t.Path)], path => _tabs.Any(t => t.IsModified && PageTools.SamePath(t.Path, path)));
-        window.Closed += (_, _) => _compare = null;
-        window.Show(this);
+        if (OwnedWindows.OfType<CompareWindow>().LastOrDefault() is { } open) BringForward(open);
+        else ShowComparison(_current?.Path);
         return Task.CompletedTask;
+    }
+
+    private CompareWindow ShowComparison(string? first)
+    {
+        var window = new CompareWindow(first, [.. _tabs.Select(t => t.Path)], HasUnsavedChanges);
+        window.Show(this);
+        return window;
     }
 
     private async Task ExportMarkupsAsync()
@@ -495,8 +509,13 @@ internal sealed partial class MainWindow
         await FinishEditorAsync();
         await IdleAsync();
         string[] start = _current is { Document: not null } tab && !Attachments.IsCopy(tab.Path) ? [tab.Path] : [];
-        var window = new BatchWindow(start, _state.Watermark);
+        await ShowBatchAsync(new BatchWindow(start, _state.Watermark));
+    }
+
+    private async Task ShowBatchAsync(BatchWindow window)
+    {
         await window.ShowDialog(this);
+        if (_state.Watermark == window.Watermark) return;
         _state.Watermark = window.Watermark;
         SaveState();
     }
