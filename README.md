@@ -9,7 +9,7 @@ Windows 用的快速 PDF 閱讀與編輯工具：多頁籤、搜尋（含整個�
 
 其他工具可以把 PDF 帶到指定頁面、並排顯示兩個版本，或預填合併、轉 Word、批次處理與資料夾搜尋。比對差異、合併、轉檔、搜尋和儲存都由使用者啟動。已開啟的工具視窗若有不同的內容，會保留原來的工作。
 
-提供的操作為 `open`、`compare`、`merge`、`word`、`batch`、`find` 和 `show`。`find` 只預填搜尋視窗，FastPdf 不提供回傳搜尋結果的 `search`。開發時可用 `--capabilities` 檢查功能，`--request` 與具名管道的格式及相容性規則見 [Fast 共用協定](https://github.com/cct08311github/fast-common/blob/6970c9994a5873a297b76ebeba814693def7c7fb/protocol/SPEC.md)。
+提供的操作為 `open`、`compare`、`merge`、`word`、`batch`、`find` 和 `show`。`find` 只預填搜尋視窗，FastPdf 不提供回傳搜尋結果的 `search`。開發時可用 `--capabilities` 檢查功能，`--request` 與具名管道的格式及相容性規則見 [Fast 共用協定](https://github.com/cct08311github/fast-common/blob/721c7cd3b522998f06b1bd09e222fada591d35af/protocol/SPEC.md)。
 
 ## 專案內容
 
