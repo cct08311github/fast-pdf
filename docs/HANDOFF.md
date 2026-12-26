@@ -1,14 +1,14 @@
 # FastPdf 交接
 
-**接力棒：** 進行中。Codex 於 2026-12-26 16:35（UTC+8）接手 [#18](https://github.com/cct08311github/fast-pdf/issues/18)，工作分支為 `codex/18-tool-requests`。上一棒為 Claude（2026-12-24）。
+**接力棒：** [PR #19](https://github.com/cct08311github/fast-pdf/pull/19) 合併後可從 `main` 接手。合併前由 Codex 在 `codex/18-tool-requests` 處理 [#18](https://github.com/cct08311github/fast-pdf/issues/18)。
 
 最後更新於 2026-12-26，Codex。接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。
 
 ## 現況
 
-- 最新正式版是 1.7.1（2026-12-24，`fcb9a16`）。Fable 與 Gemini 對該版本的完整審查、安全審查與複查都已完成。本分支從 `main` 的 `792373f` 開始。
+- 1.8.0 加入工具互開，從 `main` 的 `792373f` 開始。合併後由 Windows 流程再建置、驗收與發佈。請以 [Releases](https://github.com/cct08311github/fast-pdf/releases) 確認發佈結果與下載檔。
+- 本次的比較基準是 1.7.1（2026-12-24，`fcb9a16`）。Fable 與 Gemini 對該版本的完整審查、安全審查與複查都已完成。
 - 原訂的十項新功能在 1.7.0 全部完成。各版內容見 `tools/release-notes.md`。
-- 1.8 工具互開已提交 [草稿 PR #19](https://github.com/cct08311github/fast-pdf/pull/19)，沿用原版本號，尚未合併或發佈。
 - 已用 Git 子模組固定 `fast-common` 的 [`721c7cd`](https://github.com/cct08311github/fast-common/commit/721c7cd3b522998f06b1bd09e222fada591d35af)。先執行 `git submodule update --init --checkout fast-common`，再依 README 還原。Windows 建置檢查子模組自己的建置設定，並將授權文字放入下載檔。
 - 接手時，1.7.1 的 Windows 記錄是 274 項通過。非 Windows 環境曾遇到原生程式中斷。改用同版 PDFium、固定順序循序測試，基準版的 274 項和工作分支的對應結果一致，包含 3 項字型與文字選取差異和 124 項略過。新增 29 項通過、2 項需要 qpdf。正式結果以 Windows 完整測試為準。
 
@@ -18,6 +18,7 @@
 
 | 提交與驗收 | 通過項數 | 每版每種模式次數 | 一般繪製 | 顯示卡繪製 | 候選版採用預讀 |
 |---|---:|---:|---:|---:|---:|
+| [6259fa8](https://github.com/cct08311github/fast-pdf/actions/runs/51945010236) | 305 | 21 | 144 → 144 | 228 → 219 | 42/42 |
 | [ddc3299](https://github.com/cct08311github/fast-pdf/actions/runs/51939993548) | 305 | 21 | 102 → 99 | 164 → 159 | 42/42 |
 | [80c0913](https://github.com/cct08311github/fast-pdf/actions/runs/51938324279) | 305 | 21 | 102 → 99 | 150 → 147 | 42/42 |
 | [bcb726e](https://github.com/cct08311github/fast-pdf/actions/runs/51936465513) | 304 | 21 | 151 → 145 | 234 → 228 | 42/42 |
@@ -38,18 +39,22 @@
 
 ## 本次審查
 
-**#18 的外部審查要求已達成。** 這次由 Claude、Fable、Gemini 三方中至少一方完成審查即可。Gemini 分 12 組審查了 `9e316ba` 的 187 個專案檔案與 15 個共用程式庫檔案，並逐次複查程式與測試差異至 `80c0913`。
+**本次外部審查已完成。** Gemini 分 12 組審查了 `9e316ba` 的 187 個專案檔案與 15 個共用程式庫檔案，並逐次複查程式與測試差異至 `80c0913`。
 
-Claude 與 Fable 未出具本次意見，#18 無須等候兩方補審。PR #19 維持草稿，不合併、不發佈。
+#18 和 FastPdf 1.8.0 正式發佈只需 Claude、Fable、Gemini 其中一方完成審查。Claude 與 Fable 未出具本次意見。後續版本及共用庫的完整審查仍依各庫的 AGENTS.md。
 
 [fast-common PR #9](https://github.com/cct08311github/fast-common/pull/9) 已對齊 Windows 檔案資訊欄位，Gemini 已複查 `721c7cd` 的程式與測試差異。[共用庫的 Windows 協定測試](https://github.com/cct08311github/fast-common/actions/runs/51944482905/job/160602277433) 13 項全過，包含原檔與副本判定、等待及 C#、Rust 互通。共用庫另有既存的 FastOcr 嚴格隔離測試失敗。FastPdf 僅引用 Fast.Protocol，沒有封裝該讀取程式。
 
-本次決定只適用於 #18。正式發佈前的審查紀錄仍依 [AGENTS.md](../AGENTS.md) 標示「待 Fable 審查」。
+## 給 Claude 的協作說明
+
+- 共用庫 PR #9 只合入 `claude/project-thread-j934em`。請保留 `721c7cd` 可供子模組還原。[共用庫交接](https://github.com/cct08311github/fast-common/blob/077db577f4f23de1bd3042372596d8a8cccda085/docs/HANDOFF.md) 記錄檢查結果與待辦，該庫 PR #1、#4 仍由 Claude 處理。其他工具的固定提交沒有跟著更新。
+- FastPdf 從 1.8.0 起使用共用協定第 1 版。其他工具先查程式檔的版本資源，確認支援才呼叫 `--capabilities`。依回覆顯示操作，避免把新參數當成檔名。未收到回覆時請勿自動重送。
+- 若要更新共用庫，先比對 `protocol/`、建置設定與授權。以 Windows 協定的原檔、副本、逾時及跨語言測試確認相容，再跑 FastPdf 的 Native AOT 轉交、暫存、頁籤還原及啟動測試。FastPage 的設計和隔離驗證另行協調。
 
 ## 下一步
 
-1. 以 PR #19 最新提交的 Windows 檢查為準，核對 Native AOT、程式間的轉交、頁面工具、預覽及同機啟動時間。檢查 `check-results/startup.txt` 的 21 次樣本與首頁預讀次數。測試腳本只能在全新的隔離環境執行。
-2. 共用庫的修正仍在草稿分支。整合前確認固定提交可取得。日後若改用其他提交，先比對協定、建置設定及授權，再重跑 Windows 驗收。
+1. [PR #19](https://github.com/cct08311github/fast-pdf/pull/19) 記錄 1.8.0 的 Windows 驗收與同機啟動時間。合併後另核對 `main` 對應的建置、發佈、ZIP 雜湊與來源證明。測試腳本只能在全新的隔離環境執行。
+2. 在目標電腦抽查下方仍待確認的項目。
 
 **之後：** PDFium 移到隔離程式 FastPage（設計提案在 fast-common 的 `page/DESIGN.md`，兩邊還沒商定），開檔到第一頁不可變慢。轉 PPT、Excel 使用者提過，尚未確定要做。
 
