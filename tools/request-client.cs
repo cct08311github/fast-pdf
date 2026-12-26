@@ -15,7 +15,7 @@ using Microsoft.Win32.SafeHandles;
 // The same executable is both caller and receiver. A second --request must go through its real pipe.
 public static class RequestClient
 {
-    public static void Check(string program, string version, string data, string kept, string temporary)
+    public static void Check(string program, string version, string data, string kept, string temporary, string locked)
     {
         using var user = WindowsIdentity.GetCurrent();
         if (!GetTokenInformation(user.AccessToken, 18, out var elevation, 4, out _) || elevation is not (1 or 3))
@@ -27,8 +27,8 @@ public static class RequestClient
             using var process = Process.Start(new ProcessStartInfo(program, argument)
             {
                 UseShellExecute = false, RedirectStandardInput = redirect, RedirectStandardOutput = redirect,
-                WorkingDirectory = Path.GetDirectoryName(kept)
-            });
+                WorkingDirectory = Path.GetDirectoryName(kept) ?? throw new InvalidDataException("Missing fixture directory.")
+            }) ?? throw new InvalidOperationException("The viewer did not start.");
             try
             {
                 check(process);
@@ -48,8 +48,9 @@ public static class RequestClient
         Run("--capabilities", p =>
         {
             var info = Exchange(p, Array.Empty<byte>());
-            var actions = info["actions"].AsArray().Select(a => a.GetValue<string>()).OrderBy(a => a, StringComparer.Ordinal);
-            if (info["program"].GetValue<string>() != "FastPdf" || info["program_version"].GetValue<string>() != version ||
+            if (info["actions"] is not JsonArray list) throw new InvalidDataException("Missing actions.");
+            var actions = list.Select(a => a?.GetValue<string>() ?? throw new InvalidDataException("Missing action.")).OrderBy(a => a, StringComparer.Ordinal);
+            if (info["program"]?.GetValue<string>() != "FastPdf" || info["program_version"]?.GetValue<string>() != version ||
                 !actions.SequenceEqual(new[] { "batch", "compare", "find", "merge", "open", "show", "word" }))
                 throw new InvalidDataException("Incorrect program, version or actions.");
         });
@@ -148,12 +149,29 @@ public static class RequestClient
             Tool("batch", pair, "批次處理");
             Post(p, main, 0x10);
         });
+
+        // A plain local open uses the early startup path. A cancelled password must not be requested
+        // again by a second copy of that action in the queue. The following find marks its end.
+        Run("--request", p =>
+        {
+            Request(p, "open", new { files = new[] { new { path = locked } } });
+            var title = Path.GetFileName(locked) + " - FastPdf";
+            Wait(p, "startup password", () => Window(p, title) != IntPtr.Zero && Window(p, "需要密碼") != IntPtr.Zero);
+            var main = Window(p, title);
+            Send("find", new { text = "after cancel" });
+            Post(p, Window(p, "需要密碼"), 0x10);
+            Wait(p, "find after cancel", () => Window(p, "搜尋資料夾") != IntPtr.Zero && IsWindowEnabled(main));
+            if (Window(p, "需要密碼") != IntPtr.Zero) throw new InvalidDataException("Opening the file asked twice.");
+            Post(p, Window(p, "搜尋資料夾"), 0x10);
+            Wait(p, "close find", () => Window(p, "搜尋資料夾") == IntPtr.Zero);
+            Post(p, main, 0x10);
+        });
     }
 
     private static void Request(Process process, string action, object fields, int code = 0)
     {
         var id = Guid.NewGuid().ToString("N");
-        var body = JsonSerializer.SerializeToNode(fields).AsObject();
+        if (JsonSerializer.SerializeToNode(fields) is not JsonObject body) throw new InvalidDataException("Incorrect request fields.");
         body["version"] = 1;
         body["request_id"] = id;
         body["action"] = action;
@@ -164,8 +182,8 @@ public static class RequestClient
     private static void Reply(Process process, byte[] body, string id, int code)
     {
         var reply = Exchange(process, body);
-        if (reply["request_id"].GetValue<string>() != id) throw new InvalidDataException("Unexpected request_id.");
-        var actual = reply["code"].GetValue<int>();
+        if (reply["request_id"]?.GetValue<string>() != id) throw new InvalidDataException("Unexpected request_id.");
+        var actual = reply["code"]?.GetValue<int>() ?? throw new InvalidDataException("Missing reply code.");
         if (actual != code) throw new InvalidDataException($"Expected code {code}, received {actual}.");
     }
 
@@ -177,8 +195,8 @@ public static class RequestClient
         var read = Task.Run(() => process.StandardOutput.BaseStream.ReadAtLeast(buffer, buffer.Length, false));
         if (!Task.WaitAll(new Task[] { send, read }, 15000)) throw new TimeoutException("No complete reply and EOF in 15 s.");
         if (read.Result == 0 || read.Result == buffer.Length) throw new InvalidDataException("Empty or oversized reply.");
-        var reply = JsonNode.Parse(buffer.AsSpan(0, read.Result)).AsObject();
-        if (reply["version"].GetValue<int>() != 1) throw new InvalidDataException("Incorrect protocol version.");
+        if (JsonNode.Parse(buffer.AsSpan(0, read.Result)) is not JsonObject reply) throw new InvalidDataException("Expected a reply object.");
+        if (reply["version"]?.GetValue<int>() != 1) throw new InvalidDataException("Incorrect protocol version.");
         return reply;
     }
 

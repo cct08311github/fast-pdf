@@ -38,6 +38,7 @@ internal static class RequestWindowTests
         left.Close();
         right.Close();
         await CheckComparePasswordsAsync(window, folder);
+        await CheckWordRetryAsync(window, folder);
 
         // A missing file must stay in the list until the user asks to merge.
         var missing = Path.Combine(folder, $"{Guid.NewGuid():N}.pdf");
@@ -61,6 +62,29 @@ internal static class RequestWindowTests
         Expect(window.CurrentTab is { Problem: not null, Document: null } && window.OwnedWindows.Count == 0, "Word used a different tab when opening failed.");
         await window.CloseTabAsync(window.CurrentTab!);
         Expect(window.CurrentTab == original, "The original tab was not restored.");
+    }
+
+    private static async Task CheckWordRetryAsync(MainWindow window, string folder)
+    {
+        var original = window.CurrentTab!;
+        var file = Path.Combine(folder, "E_enc_user.pdf");
+        var request = new WordAction([new(file)]);
+        DocTab? retry = null;
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var opening = window.HandleRequestAsync(request);
+            await Until(() => opening.IsCompleted || window.OwnedWindows.Count != 0, "Missing password question for Word.");
+            Expect(window.OwnedWindows.Count == 1 && window.OwnedWindows[0].Title == "需要密碼", "A fresh request did not ask for the password.");
+            retry ??= window.CurrentTab!;
+            Expect(window.CurrentTab == retry, "Retrying the password duplicated a tab.");
+            window.OwnedWindows[0].Close();
+            await opening.WaitAsync(TimeSpan.FromSeconds(10));
+            Expect(window.CurrentTab is { Document: null, Problem: not null } tab && tab.Path == file && window.OwnedWindows.Count == 0,
+                "Cancelling the password started a conversion or discarded the tab.");
+        }
+        window.Open(original.Path);
+        await window.CloseTabAsync(retry!);
+        Expect(window.CurrentTab == original, "Retrying a Word request lost the original tab.");
     }
 
     private static async Task CheckComparePasswordsAsync(MainWindow window, string folder)

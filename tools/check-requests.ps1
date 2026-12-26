@@ -27,14 +27,17 @@ New-Item -ItemType Directory $folder | Out-Null
 New-Item -ItemType Directory -Force $Results | Out-Null
 $kept = "$folder\文件 1.pdf"
 $temporary = "$folder\暫存 2.pdf"
+$locked = "$folder\需要密碼 3.pdf"
 Copy-Item "$fixtures\features.pdf" $kept
 Copy-Item "$fixtures\A.pdf" $temporary
+Copy-Item "$fixtures\E_enc_user.pdf" $locked
 
 New-Item -ItemType Directory $data | Out-Null
 try {
-    [RequestClient]::Check($Program, $version, $data, $kept, $temporary)
-    if (@(Get-ChildItem -LiteralPath $folder -Force).Count -ne 2 -or
+    [RequestClient]::Check($Program, $version, $data, $kept, $temporary, $locked)
+    if (@(Get-ChildItem -LiteralPath $folder -Force).Count -ne 3 -or
         (Get-FileHash $kept).Hash -ne (Get-FileHash "$fixtures\features.pdf").Hash -or
+        (Get-FileHash $locked).Hash -ne (Get-FileHash "$fixtures\E_enc_user.pdf").Hash -or
         (Get-FileHash $temporary).Hash -ne (Get-FileHash "$fixtures\A.pdf").Hash) {
         throw 'A request changed the input files or created output.'
     }
@@ -44,5 +47,5 @@ finally {
     foreach ($name in 'state.txt', 'timing.log', 'view.txt') { [IO.File]::Delete("$data\$name") }
     [IO.Directory]::Delete($data)
 }
-"FastPdf $version OK: capabilities, refusal codes, stdout EOF, show, page 2, temporary, restart, tool windows, unchanged files." |
+"FastPdf $version OK: capabilities, refusal codes, stdout EOF, show, page 2, temporary, restart, tool windows, password cancellation, unchanged files." |
     Tee-Object "$Results\requests.txt"

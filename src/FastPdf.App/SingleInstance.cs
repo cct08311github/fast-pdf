@@ -24,18 +24,19 @@ internal sealed partial class SingleInstance : IDisposable
                 var (request, result) = StandardRequest.Read(FastProgram.FastPdf, Requests.Offers);
                 if (request is null) return result;
                 input = request;
+                // Reserve the first request before other callers can reach the server. A local startup
+                // file goes straight to OpenStartTabs, never through the queue as a second open.
+                if (input.Action is OpenAction { Temporary: false, Files: [{ Page: null } file] } && RequestConnections.IsLocal(file.Path))
+                    FirstLocalFile = file.Path;
+                else if (Requests.Enqueue(input.Action).Code != Code.Taken)
+                {
+                    input.Reply(new Answer(Code.Busy));
+                    return 0;
+                }
             }
 
             _server = new PipeServer(FastProgram.FastPdf, Requests);
-            if (input is not null)
-            {
-                var answer = Requests.Enqueue(input.Action);
-                input.Reply(answer);
-                if (answer.Code != Code.Taken) return 0;
-                // Only a single, ordinary file can use the same early drawing as a double-click.
-                if (input.Action is OpenAction { Temporary: false, Files: [{ Page: null } file] } && RequestConnections.IsLocal(file.Path))
-                    FirstLocalFile = file.Path;
-            }
+            input?.Reply(new Answer(Code.Taken));
             return null;
         }
         catch (Exception e) when (e is Win32Exception or UnauthorizedAccessException or IOException)

@@ -128,8 +128,8 @@ internal sealed partial class MainWindow
             else
             {
                 if (request.Temporary) tab.Temporary = true;
-                // Retry a declined restore, asking again before reading anything.
-                if (tab.NeedsConnectionCheck && !tab.IsLoading) tab.Problem = null;
+                // Only a new request retries an unavailable file or a cancelled password or connection.
+                if (tab is { Document: null, IsLoading: false }) tab.Problem = null;
             }
             if (file.Page is { } number) tab.RequestPage(number);
         }
