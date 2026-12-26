@@ -35,18 +35,7 @@ internal sealed partial class MainWindow
         }
     }
 
-    // Closing just one tab may wait for a save. Keep accepted requests in order until that decision is over.
-    private async Task WaitToReceiveAsync()
-    {
-        while (IsVisible)
-        {
-            await WaitForDialogAsync();
-            if (_closing is not { } closing) return;
-            await closing.Task;
-        }
-    }
-
-    private Task WaitForDialogAsync() => WaitForDialogAsync(this);
+    private Task WaitToReceiveAsync() => WaitToReceiveAsync(this);
 
     // A modeless comparison can itself own a password dialog.
     internal static Window? PendingDialog(Window owner)
@@ -60,10 +49,17 @@ internal sealed partial class MainWindow
         return null;
     }
 
-    private static async Task WaitForDialogAsync(Window owner)
+    // Closing a tab can wait for a save. Keep a request and its later questions behind that decision.
+    private static async Task WaitToReceiveAsync(Window owner)
     {
-        while (owner.IsVisible && PendingDialog(owner) is { } dialog)
+        while (owner.IsVisible)
         {
+            if (owner is MainWindow { _closing: { } closing })
+            {
+                await closing.Task;
+                continue;
+            }
+            if (PendingDialog(owner) is not { } dialog) return;
             var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             dialog.Closed += (_, _) => closed.TrySetResult();
             await closed.Task;
@@ -76,7 +72,7 @@ internal sealed partial class MainWindow
         bool Needed() => owner.IsVisible && stillNeeded?.Invoke() != false;
         async Task<bool> AskAsync(string place)
         {
-            await WaitForDialogAsync(owner);
+            await WaitToReceiveAsync(owner);
             return Needed() && await Dialogs.ConfirmAsync(owner, "要連線到網路位置嗎？",
                 $"無法確認目前已連線到「{SafeText.Line(place)}」。\n\n開啟這個位置時，Windows 可能會自動登入。只有信任這個位置時才繼續。",
                 "允許連線", "取消") && Needed();

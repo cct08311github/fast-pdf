@@ -25,6 +25,9 @@ internal sealed class DocTab(string path)
     /// <summary>A restored file may be on a server that is no longer connected.</summary>
     internal bool NeedsConnectionCheck { get; set; }
 
+    /// <summary>Only a tab from the last session, still unclaimed, may be removed by the startup check.</summary>
+    internal bool Restored { get; set; }
+
     // Requests count from one. Do not narrow the number until the document tells us its last page.
     private long? _requestedPage;
     private static int PageIndex(long number, int count) => (int)Math.Clamp(number, 1L, count) - 1;

@@ -32,6 +32,7 @@ public sealed class PageTools(Qpdf qpdf)
         {
             ct.ThrowIfCancellationRequested();
             if (checkInputs is not null) await checkInputs([file]).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
             var source = await PdfDocument.OpenAsync(file, prefetch: false).ConfigureAwait(false);
             pages += source.PageCount;
             var blocked = source.IsEncrypted;
@@ -99,6 +100,8 @@ public sealed class PageTools(Qpdf qpdf)
         {
             await qpdf.RunAsync([.. arguments, temp], password, ct).ConfigureAwait(false);
             await CheckAsync(temp, password, pages, encrypted).ConfigureAwait(false);
+            // Validation can take time. Once replacement starts it must finish or roll back.
+            ct.ThrowIfCancellationRequested();
             await PdfDocument.PutInPlaceAsync(temp, output, overwrite).ConfigureAwait(false);
         }
         finally

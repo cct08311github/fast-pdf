@@ -27,6 +27,10 @@ internal sealed partial class MainWindow
                 await ShowBatchAsync(batch);
                 return;
             case MergeAction merge:
+                // An edit can still be running after its card has closed. The merge reads saved files.
+                await IdleAsync();
+                await WaitToReceiveAsync();
+                if (!IsVisible) return;
                 await ShowMergeAsync(new MergeWindow(Tools, [.. merge.Files.Select(f => f.Path)], pathsOnly: true));
                 return;
             // A different request must leave the user's inputs, results and running work alone.

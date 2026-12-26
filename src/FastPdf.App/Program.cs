@@ -50,7 +50,9 @@ internal static partial class Program
 
         if (refused.Count > 0) Timing.Log($"protections refused by Windows: {string.Join(", ", refused)}");
         var state = options.SelfTestFolder is null ? AppState.Load() : new AppState();
-        var start = requested ? instance?.FirstLocalFile : options.Files.FirstOrDefault() ?? state.StartTab;
+        // Exclude a requested startup file from the check for missing tabs just like a double-clicked file.
+        if (instance?.FirstLocalFile is { } initial) options = options with { Files = [initial] };
+        var start = options.Files.FirstOrDefault() ?? (requested ? null : state.StartTab);
         options = options with { Settings = ViewSettings.Load(), StartFile = start };
         if (start is { } file && RequestConnections.IsLocal(file))
             options.Preload = EarlyPage.Start(file, options.Settings, state.Find(file));

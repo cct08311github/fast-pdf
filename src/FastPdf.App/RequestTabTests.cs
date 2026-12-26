@@ -55,13 +55,21 @@ internal sealed partial class MainWindow
                 "A failed preload replaced the connection check.");
             var jumped = false;
             waiting.WhenOpen = () => jumped = true;
+            var restored = window.AddTab(last);
+            restored.Restored = true;
             var tab = window.OpenRequested(new OpenAction([
                 new(first, Page: 2), new(last, Page: 9_007_199_254_740_991), .. Enumerable.Repeat(new Place(first, Page: 1), 9_998)
             ], Temporary: true));
             var lazy = window._tabs[^1];
-            Expect(tab == waiting && window.CurrentTab == tab && window._tabs.Count == count + 2 && window._tabs[^2] == tab
+            Expect(tab == waiting && lazy == restored && window.CurrentTab == tab && window._tabs.Count == count + 2 && window._tabs[^2] == tab
                 && tab.Path == first && lazy.Path == last && lazy.Loading is null && lazy.Document is null,
                 "The request did not open the tabs in order or loaded a background tab.");
+            // A late answer about a restored file must not remove a tab requested since then.
+            var missing = window.AddTab(Path.Combine(folder, $"{Guid.NewGuid():N}.pdf"));
+            missing.Restored = true;
+            var removed = await window.RemoveMissingAsync([last, missing.Path]);
+            Expect(removed.Count == 1 && removed[0] == missing && window._tabs.Contains(lazy) && lazy.Loading is null,
+                "A late startup check removed a requested tab or opened it.");
             await CheckPageAsync(tab, 1);
             Expect(!jumped, "An earlier search overrode the page in a later request.");
             Expect(!tab.NeedsConnectionCheck, "An approved tab still needs permission.");
@@ -100,7 +108,25 @@ internal sealed partial class MainWindow
             await CheckPageAsync(tab, 1);
             var prior = tab.View!.State;
             var document = tab.Document!;
-            await document.AddNoteAsync(0, (300, 250), "selftest", AppState.Palette[0].Color, "selftest");
+            // An edit can still be in flight before its first change is recorded.
+            var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var edit = window.ChangeAsync(tab, 0, async d =>
+            {
+                await finish.Task;
+                await d.AddNoteAsync(0, (300, 250), "selftest", AppState.Palette[0].Color, "selftest");
+            });
+            var merging = window.HandleRequestAsync(new MergeAction([new(first), new(last)]));
+            try
+            {
+                Expect(!merging.IsCompleted && window.OwnedWindows.Count == 0, "Merge did not wait for the pending edit.");
+            }
+            finally { finish.SetResult(); }
+            await edit.WaitAsync(TimeSpan.FromSeconds(10));
+            await Until(() => merging.IsCompleted || window.OwnedWindows.Count != 0, "No merge after the edit.");
+            var merge = window.OwnedWindows.OfType<MergeWindow>().Single();
+            Expect(window.HasUnsavedChanges(first) && !merge.IsRunning, "Merge did not keep the unsaved change.");
+            merge.Close();
+            await merging.WaitAsync(TimeSpan.FromSeconds(10));
             var same = window.OpenRequested(new OpenAction([new(first, Page: 1)], Temporary: true));
             Expect(same == tab && same.Document == document && same.IsModified && same.View?.CurrentPage == 0,
                 "Reusing a tab lost the pending edit or the requested page.");

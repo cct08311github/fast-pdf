@@ -10,9 +10,10 @@
 - 原訂的十項新功能在 1.7.0 全部完成。各版內容見 `tools/release-notes.md`。
 - 1.8 工具互開已提交 [草稿 PR #19](https://github.com/cct08311github/fast-pdf/pull/19)，沿用原版本號，尚未合併或發佈。
 - 已用 Git 子模組固定 `fast-common` 的 `6970c99`。先執行 `git submodule update --init --checkout fast-common`，再依 README 還原。Windows 建置檢查子模組自己的建置設定，並將授權文字放入下載檔。
-- 接手時，1.7.1 的 Windows 記錄是 274 項通過。非 Windows 環境曾遇到原生程式中斷。改用同版 PDFium、固定順序循序測試，基準版的 274 項和工作分支的對應結果一致，包含 3 項字型與文字選取差異和 124 項略過。新增 27 項通過、2 項需要 qpdf。正式結果以 Windows 完整測試為準。
+- 接手時，1.7.1 的 Windows 記錄是 274 項通過。非 Windows 環境曾遇到原生程式中斷。改用同版 PDFium、固定順序循序測試，基準版的 274 項和工作分支的對應結果一致，包含 3 項字型與文字選取差異和 124 項略過。新增 28 項通過、2 項需要 qpdf。正式結果以 Windows 完整測試為準。
 - [第一輪 Windows 驗收](https://github.com/cct08311github/fast-pdf/actions/runs/51925210006) 在 `a20e829` 通過 297 項，沒有略過。Windows Server 2025 同機交替開啟 300 頁文件各 9 次，一般繪製的首頁中位數為 1.7.1 的 132 毫秒、候選版的 135 毫秒，顯示卡繪製分別為 194、200 毫秒。後續把相鄰頁預讀與背景工作延到首頁顯示後，另加上連線、取消與還原檢查。最新提交的結果見 PR #19。
 - [第二輪 Windows 驗收](https://github.com/cct08311github/fast-pdf/actions/runs/51927818535) 在 `1c49c9c` 通過 300 項，沒有略過。同樣在 Windows Server 2025 同機比較，各 21 次。一般繪製分別為 134、132 毫秒，顯示卡繪製分別為 203、195 毫秒，候選版 42 次都用到預讀的頁面。之後補了兩份文件一起換檔、密碼取消後重試、連線重新確認與啟動時只開一次的測試。
+- [第三輪](https://github.com/cct08311github/fast-pdf/actions/runs/51929659823)（`9e316ba`）與[第四輪](https://github.com/cct08311github/fast-pdf/actions/runs/51934672460)（`82ea8d1`）的 Windows 驗收各通過 303 項，沒有略過。第四輪同機各測 21 次，一般繪製分別為 142、132 毫秒，顯示卡繪製分別為 204、198 毫秒。後續補了還原頁籤、編輯尚未結束時收到合併請求，以及取消合併的檢查。
 
 ## 1.8 已實作的行為
 
@@ -24,7 +25,7 @@
 ## 下一步
 
 1. 以 PR #19 最新提交的 Windows 檢查為準，核對 Native AOT、程式間的轉交、頁面工具、預覽及同機啟動時間。檢查 `check-results/startup.txt` 的 21 次樣本與首頁預讀次數。測試腳本只能在全新的隔離環境執行。
-2. 待 Claude 交叉審查、待 Fable 審查、待 Gemini 審查。完整審查須包含實際引用的共用程式庫。修正並複查後才考慮發佈。
+2. 待 Claude 交叉審查、待 Fable 審查。完整審查須包含實際引用的共用程式庫。Gemini 已分 12 組審查 `9e316ba` 的 187 個檔案與共用程式庫的 15 個檔案，並複查 `82ea8d1` 的 9 個檔案。後續差異的複查進度見 PR #19。所有審查、修正與複驗結束前維持草稿。
 
 **之後：** PDFium 移到隔離程式 FastPage（設計提案在 fast-common 的 `page/DESIGN.md`，兩邊還沒商定），開檔到第一頁不可變慢。轉 PPT、Excel 使用者提過，尚未確定要做。
 

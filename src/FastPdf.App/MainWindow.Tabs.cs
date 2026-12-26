@@ -41,7 +41,7 @@ internal sealed partial class MainWindow
     private void OpenStartTabs()
     {
         if (_options.SelfTestFolder is null)
-            foreach (var path in _state.Tabs) AddTab(path);
+            foreach (var path in _state.Tabs) AddTab(path).Restored = true;
         var first = _options.StartFile is { } file ? Find(file) ?? AddTab(file) : null;
         if (_options.SelfTestFolder is null)
             foreach (var path in _options.Files.Skip(1))
@@ -60,12 +60,25 @@ internal sealed partial class MainWindow
         var closed = 0;
         await foreach (var answer in MissingFiles.FindAsync(candidates))
         {
-            // The current one last, so that no other missing file is shown in between.
-            var tabs = (await answer).Select(Find).OfType<DocTab>().Where(t => t.Document is null).OrderBy(t => t == _current).ToArray();
-            foreach (var tab in tabs) await CloseTabAsync(tab);
-            closed += tabs.Length;
-            if (tabs.Length > 0) Notify(closed == 1 ? $"已關閉「{tabs[0].Name}」的頁籤，因為檔案已經不存在" : $"已關閉 {closed} 個頁籤，因為檔案已經不存在");
+            var tabs = await RemoveMissingAsync(await answer);
+            if (_windowClosed) return;
+            closed += tabs.Count;
+            if (tabs.Count > 0) Notify(closed == 1 ? $"已關閉「{tabs[0].Name}」的頁籤，因為檔案已經不存在" : $"已關閉 {closed} 個頁籤，因為檔案已經不存在");
         }
+    }
+
+    private async Task<List<DocTab>> RemoveMissingAsync(IEnumerable<string> paths)
+    {
+        var removed = new List<DocTab>();
+        // An open request or manual selection may have overtaken the check. Never finish an unrelated edit.
+        foreach (var tab in paths.Select(Find).OfType<DocTab>().OrderBy(t => t == _current))
+        {
+            if (_windowClosed || _closing is not null || _editing is not null || _changing.CurrentCount == 0) break;
+            if (!tab.Restored || tab.IsLoading || tab.Document is not null) continue;
+            await CloseTabAsync(tab);
+            if (!_tabs.Contains(tab)) removed.Add(tab);
+        }
+        return removed;
     }
 
     private DocTab? Find(string path) => _tabs.Find(t => PageTools.SamePath(t.Path, path));
@@ -79,6 +92,7 @@ internal sealed partial class MainWindow
         foreach (var path in paths.Select(Path.GetFullPath).ToArray())
         {
             var tab = Find(path) ?? AddTab(path);
+            tab.Restored = false;
             first ??= tab;
         }
         if (first is null) return;
@@ -134,6 +148,7 @@ internal sealed partial class MainWindow
                 // Only a new request retries an unavailable file or a cancelled password or connection.
                 if (tab is { Document: null, IsLoading: false }) tab.Problem = null;
             }
+            tab.Restored = false;
             if (file.Page is { } number) tab.RequestPage(number);
         }
         var first = tabs[request.Files[0].Path];
@@ -151,7 +166,7 @@ internal sealed partial class MainWindow
             NeedsConnectionCheck = !RequestConnections.IsLocal(path),
         };
         tab.Header.Text = tab.Name;
-        tab.Header.Selected += () => Show(tab);
+        tab.Header.Selected += () => { tab.Restored = false; Show(tab); };
         tab.Header.CloseRequested += () => _ = RunSafely(() => CloseTabAsync(tab));
         _tabs.Add(tab);
         _strip.Children.Add(tab.Header);
@@ -249,7 +264,7 @@ internal sealed partial class MainWindow
                 {
                     loading = null;
                     if (!IsVisible) await WaitUntilShown();
-                    await WaitForDialogAsync();
+                    await WaitToReceiveAsync();
                     password = CanAskFor(tab) ? await Dialogs.AskPasswordAsync(this, tab.Name, attempt > 0) : null;
                     if (password is null || !CanAskFor(tab))
                     {
