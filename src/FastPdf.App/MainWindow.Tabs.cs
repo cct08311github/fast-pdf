@@ -46,8 +46,11 @@ internal sealed partial class MainWindow
         if (_options.SelfTestFolder is null)
             foreach (var path in _options.Files.Skip(1))
                 if (Find(path) is null) AddTab(path);
-        // A restored tab may still need permission before we may contact its server.
-        Show(first, _options.FirstDocument);
+        // Do not keep the document and the pinned first-page pixels alive through the application options.
+        var preload = _options.Preload;
+        _options.Preload = null;
+        if (preload is null) _firstPage.TrySetResult();
+        Show(first, preload);
     }
 
     /// <summary>Closes the tabs of last time whose files have been deleted, moved or renamed since.</summary>
@@ -155,7 +158,7 @@ internal sealed partial class MainWindow
         return tab;
     }
 
-    private void Show(DocTab? tab, Task<PdfDocument>? loading = null)
+    private void Show(DocTab? tab, EarlyLoad? loading = null)
     {
         if (_current != tab || tab is null) _ = RunSafely(() => FinishEditorAsync());
         // A stamp for chosen pages belongs to the document it was chosen for. With no document there is no edit tool.
@@ -205,7 +208,7 @@ internal sealed partial class MainWindow
         return panel;
     }
 
-    private async Task LoadAsync(DocTab tab, Task<PdfDocument>? loading)
+    private async Task LoadAsync(DocTab tab, EarlyLoad? loading)
     {
         var fromStart = loading is not null;
         tab.IsLoading = true;
@@ -213,6 +216,14 @@ internal sealed partial class MainWindow
         LastFirstPageMs = null;
         try
         {
+            // The drive was local at launch but no longer is. Do not show the old file, even after consent.
+            if (loading is not null && tab.NeedsConnectionCheck)
+            {
+                _firstPage.TrySetResult();
+                await loading.DiscardAsync();
+                loading = null;
+                fromStart = false;
+            }
             PdfDocument document;
             string? password = null;
             for (var attempt = 0; ; attempt++)
@@ -231,7 +242,7 @@ internal sealed partial class MainWindow
                 }
                 try
                 {
-                    document = await (loading ?? PdfDocument.OpenAsync(tab.Path, password));
+                    document = await (loading?.Document ?? PdfDocument.OpenAsync(tab.Path, password));
                     break;
                 }
                 catch (PdfOpenException e) when (e.Error == OpenError.Password)
@@ -250,13 +261,13 @@ internal sealed partial class MainWindow
             }
             if (fromStart) Timing.Stage("document open");
             // The first page is nearly ready by now. A page that takes long must not hold back the window.
-            if (fromStart && _options.FirstPage is { } drawing) await Task.WhenAny(drawing, Task.Delay(300));
+            if (loading is not null) await Task.WhenAny(loading.Page, Task.Delay(300));
             if (_windowClosed || !_tabs.Contains(tab))
             {
                 await document.CloseAsync();
                 return;
             }
-            var early = _options.FirstPage is { IsCompletedSuccessfully: true, Result: { } page } && page.Document == document ? page : null;
+            var early = loading?.Page is { IsCompletedSuccessfully: true, Result: { } page } && page.Document == document ? page : null;
             Connect(tab, document, early, fromStart && password is null);
         }
         catch (PdfOpenException e)
@@ -421,7 +432,7 @@ internal sealed partial class MainWindow
         if (tab.Document is { } document) await document.CloseAsync();
     }
 
-    private bool _isClosing;
+    private TaskCompletionSource? _closing;
 
     /// <summary>
     /// True when the tabs may close. The user can go on working while a file is written, so after that everything is
@@ -430,10 +441,14 @@ internal sealed partial class MainWindow
     private async Task<bool> MayCloseAsync(Func<IEnumerable<DocTab>> closing)
     {
         // Closing twice while a file is written would ask the same question twice.
-        if (_isClosing) return false;
-        _isClosing = true;
+        if (_closing is not null) return false;
+        var finished = _closing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         try { return await FinishAllAsync(closing); }
-        finally { _isClosing = false; }
+        finally
+        {
+            _closing = null;
+            finished.SetResult();
+        }
     }
 
     private async Task<bool> FinishAllAsync(Func<IEnumerable<DocTab>> closing)

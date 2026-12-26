@@ -5,7 +5,6 @@ using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
-using FastPdf.Engine;
 
 namespace FastPdf.App;
 
@@ -13,8 +12,7 @@ namespace FastPdf.App;
 internal sealed record StartOptions(string[] Files, string? SelfTestFolder)
 {
     /// <summary>The first file starts loading before the window exists, to save time.</summary>
-    public Task<PdfDocument>? FirstDocument { get; init; }
-    public Task<EarlyPage?>? FirstPage { get; init; }
+    public EarlyLoad? Preload { get; set; }
     public ViewSettings? Settings { get; init; }
 
     /// <summary>The document to show first.</summary>
@@ -55,10 +53,7 @@ internal static partial class Program
         var start = requested ? instance?.FirstLocalFile : options.Files.FirstOrDefault() ?? state.StartTab;
         options = options with { Settings = ViewSettings.Load(), StartFile = start };
         if (start is { } file && RequestConnections.IsLocal(file))
-        {
-            var (document, page) = EarlyPage.Start(file, options.Settings, state.Find(file));
-            options = options with { FirstDocument = document, FirstPage = page };
-        }
+            options.Preload = EarlyPage.Start(file, options.Settings, state.Find(file));
         return AppBuilder.Configure(() => new FastPdfApp(options, state, instance))
             .UsePlatformDetect()
             .With(WindowsDrawing())

@@ -71,8 +71,8 @@ internal sealed partial class MainWindow
             await FinishEditorAsync();
         }
         await IdleAsync();
-        await WaitForDialogAsync();
-        return IsVisible && !_isClosing && _editing is null;
+        await WaitToReceiveAsync();
+        return IsVisible && _editing is null;
     }
 
     private async Task WordRequestedAsync(FileRef file)
@@ -81,9 +81,9 @@ internal sealed partial class MainWindow
         if (tab.Loading is { } loading) await loading;
         await SavedAsync(tab);
         await IdleAsync();
-        await WaitForDialogAsync();
+        await WaitToReceiveAsync();
         // Loading may have needed a password. Never convert a tab selected or renamed in the meantime.
-        if (!IsVisible || _isClosing || tab is not { Document: { } document, View: { } view }) return;
+        if (!IsVisible || tab is not { Document: { } document, View: { } view }) return;
         if (_current != tab || _editing is not null || !PageTools.SamePath(tab.Path, file.Path) || !PageTools.SamePath(document.FilePath, file.Path))
         {
             Notify("頁籤或編輯狀態已變更，未開啟轉成 Word 視窗。");

@@ -16,6 +16,7 @@ internal sealed partial class MainWindow
             var last = Path.Combine(folder, "request-last.pdf");
             File.Copy(features, first, overwrite: true);
             File.Copy(features, last, overwrite: true);
+            Expect(window._options.Preload is null, "The application kept the startup document and page.");
 
             var state = new AppState();
             state.Snapshot([original], original);
@@ -34,11 +35,26 @@ internal sealed partial class MainWindow
             dialog.Close();
             Expect(!await asking && window.CurrentTab == original, "Cancelling a connection did not stop the request.");
 
-            // A restored tab lost focus before a connection prompt. A later request may retry it.
+            // The drive changed after preloading, and another tab is active. Discard the old document
+            // without waiting for a user answer. A cached document may have released its file already.
             var waiting = window.AddTab(first);
             waiting.NeedsConnectionCheck = true;
-            await window.LoadAsync(waiting, null);
+            var preload = EarlyPage.Start(first, window._options.Settings, default);
+            await window.LoadAsync(waiting, preload);
+            Expect(preload.Document.IsCompletedSuccessfully && waiting.NeedsConnectionCheck, "The abandoned open was not observed.");
+            try
+            {
+                await (await preload.Document).SelectPageAsync(0);
+                throw new InvalidOperationException("The abandoned document was still open.");
+            }
+            catch (OperationCanceledException) { } // A closed document rejects further page work.
             Expect(waiting.Problem is not null && waiting.Document is null, "An inactive tab tried to connect.");
+            var failed = EarlyPage.Start(Path.Combine(folder, $"{Guid.NewGuid():N}.pdf"), null, default);
+            await window.LoadAsync(waiting, failed);
+            Expect(failed.Document.IsFaulted && waiting.NeedsConnectionCheck && waiting.Document is null,
+                "A failed preload replaced the connection check.");
+            var jumped = false;
+            waiting.WhenOpen = () => jumped = true;
             var tab = window.OpenRequested(new OpenAction([
                 new(first, Page: 2), new(last, Page: 9_007_199_254_740_991), .. Enumerable.Repeat(new Place(first, Page: 1), 9_998)
             ], Temporary: true));
@@ -47,6 +63,7 @@ internal sealed partial class MainWindow
                 && tab.Path == first && lazy.Path == last && lazy.Loading is null && lazy.Document is null,
                 "The request did not open the tabs in order or loaded a background tab.");
             await CheckPageAsync(tab, 1);
+            Expect(!jumped, "An earlier search overrode the page in a later request.");
             Expect(!tab.NeedsConnectionCheck, "An approved tab still needs permission.");
             CheckPrivate();
             window.Open(last);
@@ -58,6 +75,24 @@ internal sealed partial class MainWindow
             await window.CloseTabAsync(tab);
             state.Remember(lazy);
             await window.CloseTabAsync(lazy);
+            CheckPrivate();
+
+            // Closing a different tab can remain pending while a save finishes.
+            var saving = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var other = window.AddTab(last, temporary: true);
+            other.Saving = saving.Task;
+            var closing = window.CloseTabAsync(other);
+            var opening = window.HandleRequestAsync(new OpenAction([new(first, Page: 2)], Temporary: true));
+            Expect(!closing.IsCompleted && !opening.IsCompleted && window.CurrentTab == original,
+                "The request was lost or ran while a tab was closing.");
+            saving.SetResult(true);
+            await Task.WhenAll(closing, opening).WaitAsync(TimeSpan.FromSeconds(10));
+            var afterSave = window.CurrentTab!;
+            Expect(afterSave.Path == first && window._tabs.Count == count + 1 && !window._tabs.Contains(other),
+                "The accepted request did not open exactly once after the save.");
+            await CheckPageAsync(afterSave, 1);
+            window.Open(original.Path);
+            await window.CloseTabAsync(afterSave);
             CheckPrivate();
 
             // A temporary visit to an existing document must not reload it, save edits or change its prior history.

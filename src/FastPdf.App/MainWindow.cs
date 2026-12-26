@@ -202,7 +202,7 @@ internal sealed partial class MainWindow : Window
     {
         // Leave the disk and UI thread to the first page. A password prompt, failed load or change of
         // tab must not prevent session saving or the inbox from starting.
-        if (_options.FirstDocument is not null && !_firstPage.Task.IsCompleted)
+        if (!_firstPage.Task.IsCompleted)
             await Task.WhenAny(_firstPage.Task, Task.Delay(500));
         if (_windowClosed) return;
         SaveState();

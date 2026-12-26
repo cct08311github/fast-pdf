@@ -33,7 +33,14 @@ function Invoke-SelfTest([string]$Folder) {
     $picture.Save("$Folder/screen.png")
     if (-not $test.WaitForExit(60000)) { $test.Kill(); throw 'The self-test did not finish.' }
     Get-Content "$Folder/result.txt", "$Folder/timing.log"
-    if ((Get-Content "$Folder/result.txt")[-1] -ne 'OK') { throw 'The self-test failed.' }
+    if ($test.ExitCode -ne 0 -or (Get-Content "$Folder/result.txt")[-1] -ne 'OK') { throw 'The self-test failed.' }
+}
+
+# Each launch must have released its pipe before the next one starts.
+function Close-TestViewer([Diagnostics.Process]$Viewer) {
+    $Viewer.CloseMainWindow() | Out-Null
+    if (-not $Viewer.WaitForExit(5000)) { $Viewer.Kill(); throw 'The window did not close.' }
+    if ($Viewer.ExitCode -ne 0) { throw "The viewer exited with code $($Viewer.ExitCode)." }
 }
 
 function Measure-OneStart([string]$Viewer, [string]$Name) {
@@ -44,10 +51,9 @@ function Measure-OneStart([string]$Viewer, [string]$Name) {
         Start-Sleep -Milliseconds 100
         if ((Test-Path $log) -and (Select-String 'start-up stages' $log) -and (Select-String 'start to first page' $log)) { break }
     }
-    $run.CloseMainWindow() | Out-Null
-    if (-not $run.WaitForExit(5000)) { $run.Kill(); throw 'The window did not close.' }
+    Close-TestViewer $run
     $times = @(Select-String 'start to first page (\d+) ms \(300 pages' $log)
-    if ($run.ExitCode -ne 0 -or $times.Count -ne 1) { throw "$Name did not open the expected document exactly once." }
+    if ($times.Count -ne 1) { throw "$Name did not open the expected document exactly once." }
     if (Select-String 'protections refused' $log) { throw 'Windows refused a protection.' }
     Get-Content $log | Add-Content "$Results/startup-$Name.log"
     return [int]$times[0].Matches[0].Groups[1].Value
@@ -102,8 +108,7 @@ $second = Start-Process $Program -PassThru -ArgumentList "`"$fixtures\big.pdf`""
 if (-not $second.WaitForExit(5000)) { $second.Kill(); $first.Kill(); throw 'The second start opened its own window.' }
 if ($second.ExitCode -ne 0 -or $first.HasExited) { throw 'File handoff failed.' }
 Start-Sleep -Seconds 1
-$first.CloseMainWindow() | Out-Null
-if (-not $first.WaitForExit(5000)) { $first.Kill() }
+Close-TestViewer $first
 $handed = Select-String 'open to first page.*300 pages' $log
 if (-not $handed) { throw 'The running window did not open the second file.' }
 "Second file: $($handed.Line)" | Tee-Object "$Results/startup.txt" -Append
@@ -113,8 +118,7 @@ Remove-Item -LiteralPath $log
 if (@(Select-String '^tab\t' $state).Count -ne 2) { throw 'The open tabs were not remembered.' }
 $again = Start-Process $Program -PassThru
 Start-Sleep -Seconds 3
-$again.CloseMainWindow() | Out-Null
-if (-not $again.WaitForExit(5000)) { $again.Kill(); throw 'The window did not close.' }
+Close-TestViewer $again
 if (-not (Select-String 'start to first page.*300 pages' $log)) { throw 'The last tab did not come back.' }
 'Tabs came back after a restart.' | Tee-Object "$Results/startup.txt" -Append
 
@@ -128,6 +132,6 @@ if (Test-Path "$Results/printed.pdf") {
     $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     $picture = [System.Drawing.Bitmap]::new($screen.Width, $screen.Height)
     [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
-    $viewer.CloseMainWindow() | Out-Null
+    Close-TestViewer $viewer
     Show-Picture 'PRINTED' $picture
 }

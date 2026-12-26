@@ -34,6 +34,8 @@ internal sealed class DocTab(string path)
 
     public void RequestPage(long number)
     {
+        // An earlier search may have queued a jump for the same tab while it was still loading.
+        WhenOpen = null;
         if (View is not { } view || Document is not { } document)
         {
             _requestedPage = number;

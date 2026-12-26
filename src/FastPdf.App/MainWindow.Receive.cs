@@ -25,13 +25,24 @@ internal sealed partial class MainWindow
             if (!IsVisible) return;
             await RunSafely(async () =>
             {
-                await WaitForDialogAsync();
+                await WaitToReceiveAsync();
                 if (!IsVisible) return;
                 if (action is OpenAction { Files.Count: > 100 } open &&
                     !await Dialogs.ConfirmAsync(this, "開啟多份文件", $"收到 {open.Files.Count} 個檔案項目。一次開啟大量頁籤可能需要一些時間。",
                         "繼續開啟", "取消")) return;
                 await HandleRequestAsync(action);
             });
+        }
+    }
+
+    // Closing just one tab may wait for a save. Keep accepted requests in order until that decision is over.
+    private async Task WaitToReceiveAsync()
+    {
+        while (IsVisible)
+        {
+            await WaitForDialogAsync();
+            if (_closing is not { } closing) return;
+            await closing.Task;
         }
     }
 
