@@ -8,7 +8,7 @@ Windows 用的 PDF 閱讀與編輯工具。.NET 10、Avalonia、Native AOT；PDF
 
 **主責：** Codex（排在 fast-files 與 fast-edit 之後）
 
-**工作分支：** main（目前沒有進行中的分支，做 1.8 時從 main 開新分支）
+**工作分支：** `codex/18-tool-requests`（1.8 工具互開，[#18](https://github.com/cct08311github/fast-pdf/issues/18)、[PR #19](https://github.com/cct08311github/fast-pdf/pull/19)）
 
 **現況與下一步：** [docs/HANDOFF.md](docs/HANDOFF.md)
 

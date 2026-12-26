@@ -6,27 +6,24 @@
 
 ## 現況
 
-- 最新正式版是 1.7.1（2026-12-24），`main` 是 `fcb9a16`。Fable 與 Gemini 的完整審查、安全審查與複查都已完成。
+- 最新正式版是 1.7.1（2026-12-24，`fcb9a16`）。Fable 與 Gemini 對該版本的完整審查、安全審查與複查都已完成。本分支從 `main` 的 `792373f` 開始。
 - 原訂的十項新功能在 1.7.0 全部完成。各版內容見 `tools/release-notes.md`。
-- 1.8.0 的資料已讀完，還沒寫程式。
+- 1.8 工具互開已提交 [草稿 PR #19](https://github.com/cct08311github/fast-pdf/pull/19)，沿用原版本號，尚未合併或發佈。
+- 已用 Git 子模組固定 `fast-common` 的 `6970c99`。先執行 `git submodule update --init --checkout fast-common`，再依 README 還原。Windows 建置檢查子模組自己的建置設定，並將授權文字放入下載檔。
+- 接手時，1.7.1 的 Windows 記錄是 274 項通過。非 Windows 環境曾遇到原生程式中斷。改用同版 PDFium、固定順序循序測試，基準版的 274 項和工作分支的對應結果一致，包含 3 項字型與文字選取差異和 124 項略過。新增 24 項通過、2 項需要 qpdf。正式結果以 Windows 完整測試為準。
+- [第一輪 Windows 驗收](https://github.com/cct08311github/fast-pdf/actions/runs/51925210006) 在 `a20e829` 通過 297 項，沒有略過。Windows Server 2025 同機交替開啟 300 頁文件各 9 次，一般繪製的首頁中位數為 1.7.1 的 132 毫秒、候選版的 135 毫秒，顯示卡繪製分別為 194、200 毫秒。後續把相鄰頁預讀與背景工作延到首頁顯示後，另加上連線、取消與還原檢查。最新提交的結果見 PR #19。
+
+## 1.8 已實作的行為
+
+- 依 [共用協定](https://github.com/cct08311github/fast-common/blob/6970c9994a5873a297b76ebeba814693def7c7fb/protocol/SPEC.md) 在解析檔名前處理 `--capabilities` 和 `--request`。提供 `open`、`compare`、`merge`、`word`、`batch`、`find`、`show`，不提供 `search`。接收後先回覆，視窗再處理。提高權限時停用互開。
+- 一般雙擊開檔時先建立管道。已有視窗時轉交，只有確定還沒送出才自行開窗。送出後沒有收到回覆時提示使用者，避免重送。保留本機檔案的首頁預讀。
+- 在實際讀取前檢查伺服器與映射磁碟。延遲載入和重試時重新確認。暫存開啟不新增歷史或還原資料，遇到同一路徑的頁籤就沿用文件，保留已有的修改和先前的閱讀位置紀錄。
+- 轉 Word 單檔用轉檔視窗，多檔用批次視窗。保留原視窗的輸入與結果。收到新請求時不執行搜尋、差異比對、合併、轉檔或儲存。使用者開始工作後，qpdf 由標準輸入讀取檔案清單。
 
 ## 下一步
 
-**1.8.0：和其他工具互相開啟**
-
-1. 用 git submodule 固定引用 fast-common 的 `protocol/csharp/Fast.Protocol.csproj`（提交 `6970c99`），例子是 `protocol/csharp.peer/Peer.cs`。CI 的 checkout 要加 submodules，並確認本庫的 `Directory.Build.props` 不影響它。授權說明放進發佈檔。
-2. 用它取代 `SingleInstance.cs` 的管道；加上 `--request` 與 `--capabilities`，在 `Program.cs` 解析檔名之前處理。
-3. 提供 `open`、`compare`、`merge`、`word`、`batch`、`find`、`show`；不提供 `search`。只開視窗並帶入檔案，不自動開始或存檔。檢查完先回覆，之後才問使用者。
-4. 補 Windows 檢查腳本與 AOT 檢查，並量測啟動沒有變慢。提早讀第一頁的流程要保留。
-5. 送 Fable 與 Gemini 審查，範圍要包含這個共用程式庫：它還沒審過，也沒實測過 AOT。
-
-設計方向（暫定，寫程式前先請另一個模型看過）：
-
-- 一般雙擊開檔時先建立管道伺服器；名稱已被用就送 `open`。對方不在、不允許或路徑不被規格接受時，自己開視窗。
-- 已送出但沒回覆時不重送。是否自己開視窗，還沒決定。
-- 提高權限的行程不送也不收。
-- 沒在使用的伺服器先詢問再連線。`temporary` 的檔案不進最近檔案、歷史與還原。
-- `word` 帶多個檔案時用批次視窗，一個檔案用轉 Word 視窗。同一個視窗已開著時，目前只會切到前面，要改成能處理新的請求。
+1. 以 PR #19 最新提交的 Windows 檢查為準，核對 Native AOT、程式間的轉交、頁面工具、預覽及同機啟動時間。檢查 `check-results/startup.txt` 的 21 次樣本與首頁預讀次數。測試腳本只能在全新的隔離環境執行。
+2. 待 Claude 交叉審查、待 Fable 審查、待 Gemini 審查。完整審查須包含實際引用的共用程式庫。修正並複查後才考慮發佈。
 
 **之後：** PDFium 移到隔離程式 FastPage（設計提案在 fast-common 的 `page/DESIGN.md`，兩邊還沒商定），開檔到第一頁不可變慢。轉 PPT、Excel 使用者提過，尚未確定要做。
 
@@ -41,6 +38,7 @@
 
 ## 未解決與待確認
 
+- 請 Claude 在 `fast-common` 核對 Windows x64 的程式檔案識別、同檔與異檔判定及管道等待測試。確認後再決定是否更新固定提交，並重跑本分支的 Windows 驗收。
 - 沒驗證：真的 Microsoft Word 開啟轉出的檔案、實體印表機、檔案伺服器、標註與編輯結果在 Adobe Reader 與 Edge 的顯示。累積到 1.8 合成一份短清單請使用者測。
 - 已知風險：主程式內的 PDFium 沒有沙箱；程式未簽章；未經第三方檢測。
 - 送 Gemini 審查時依模組拆成約 11 份，每份約 7 到 13 萬 tokens；提示裡要寫出檔名，它才會讀附檔。複查只送差異。
