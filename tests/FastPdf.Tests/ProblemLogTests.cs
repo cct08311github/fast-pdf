@@ -58,9 +58,12 @@ public sealed class ProblemLogTests : IDisposable
     public void A_stack_frame_never_uses_part_of_a_generic_type_or_source_location_as_its_label()
     {
         Assert.Equal("FastPdf.Work.Run", ProblemLog.FrameName("at FastPdf.Work.Run(Int32 argument) in private.cs:line 5"));
+        Assert.Equal("FastPdf.Work.Run", ProblemLog.FrameName("於 FastPdf.Work.Run(Int32 argument)"));
+        Assert.Equal("FastPdf.Work.Run", ProblemLog.FrameName("在 FastPdf.Work.Run()"));
         Assert.Equal("FastPdf.Work.Run", ProblemLog.FrameName("FastPdf.Work.Run()"));
         Assert.Null(ProblemLog.FrameName("at List<String, Int32>.Add()"));
         Assert.Null(ProblemLog.FrameName("at D:\\private folder\\file.pdf(3)"));
+        Assert.Null(ProblemLog.FrameName("D:\\private file.pdf(3)"));
         Assert.Null(ProblemLog.FrameName("at Work.Run in private.cs"));
     }
 
@@ -84,6 +87,22 @@ public sealed class ProblemLogTests : IDisposable
         log.Handled(ProblemStage.Open, new PdfOpenException(OpenError.Password));
         log.Handled(ProblemStage.Render, new TaskCanceledException());
         Assert.Empty(Directory.GetFiles(_folder));
+    }
+
+    [Fact]
+    public void A_group_of_cancellations_and_password_prompts_is_quiet_and_cannot_hide_a_real_error()
+    {
+        var log = new ProblemLog(_folder);
+        var expected = new AggregateException(new TaskCanceledException(), new PdfOpenException(OpenError.Password));
+        log.Handled(ProblemStage.Background, new AggregateException(expected));
+        log.Unobserved(new AggregateException(expected));
+        Assert.False(File.Exists(Current));
+        log.Unobserved(new AggregateException(expected, new AggregateException(new IOException("private-value"))));
+        var record = Assert.Single(File.ReadAllLines(Current));
+        Assert.Contains("kind=Unobserved stage=Background type=IOException", record);
+        Assert.DoesNotContain("private-value", record);
+        log.Fatal(new AggregateException(expected));
+        Assert.Contains("kind=Fatal", File.ReadAllLines(Current)[1]);
     }
 
     [Fact]

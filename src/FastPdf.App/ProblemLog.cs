@@ -49,11 +49,7 @@ internal sealed partial class ProblemLog(string folder)
             var log = new ProblemLog(path);
             _current = log;
             AppDomain.CurrentDomain.UnhandledException += (_, e) => log.Fatal(e.ExceptionObject as Exception);
-            TaskScheduler.UnobservedTaskException += (_, e) =>
-            {
-                var error = e.Exception.InnerExceptions.FirstOrDefault(problem => !Expected(problem));
-                if (error is not null) log.Write("Unobserved", ProblemStage.Background, error);
-            };
+            TaskScheduler.UnobservedTaskException += (_, e) => log.Unobserved(e.Exception);
             return log;
         }
         catch (Exception) { return null; }
@@ -65,10 +61,8 @@ internal sealed partial class ProblemLog(string folder)
     private static bool Expected(Exception error) =>
         error is OperationCanceledException or PdfOpenException { Error: OpenError.Password };
 
-    internal void Handled(ProblemStage stage, Exception error)
-    {
-        if (!Expected(error)) Write("Handled", stage, error);
-    }
+    internal void Handled(ProblemStage stage, Exception error) => Write("Handled", stage, error);
+    internal void Unobserved(AggregateException error) => Write("Unobserved", ProblemStage.Background, error);
 
     public void Fatal(Exception? error)
     {
@@ -169,6 +163,13 @@ internal sealed partial class ProblemLog(string folder)
     {
         try
         {
+            // A task group may contain both ordinary cancellations and a failure. Never filter a fatal event.
+            if (error is not null && kind != "Fatal")
+            {
+                if (error is AggregateException group)
+                    error = group.Flatten().InnerExceptions.FirstOrDefault(problem => !Expected(problem));
+                if (error is null || Expected(error)) return true;
+            }
             var version = typeof(ProblemLog).Assembly.GetName().Version?.ToString(3) ?? "unknown";
             var line = new StringBuilder(string.Create(CultureInfo.InvariantCulture,
                 $"{DateTime.UtcNow:O} version={version} kind={kind} stage={stage}"));
@@ -220,7 +221,8 @@ internal sealed partial class ProblemLog(string folder)
         if (end < 1) return null;
         var name = text[..end];
         var start = name.IndexOf(' ') + 1;
-        if (start > 0 && !IsIdentifier(name[..(start - 1)])) return null;
+        // The runtime prefix may be localized. Only the method name after it can reach the file.
+        if (start > 0 && (start is < 2 or > 33 || !name[..(start - 1)].All(char.IsLetter))) return null;
         name = name[start..];
         return IsIdentifier(name) ? name : null;
     }
