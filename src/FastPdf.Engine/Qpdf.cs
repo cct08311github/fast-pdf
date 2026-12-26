@@ -20,46 +20,63 @@ public sealed class Qpdf(string path)
     /// <param name="most">How many characters it may write.</param>
     public async Task<string> RunAsync(IEnumerable<string> arguments, string? password, CancellationToken ct = default, int most = MaxOutput)
     {
+        var (start, input) = Prepare(arguments, password, ct);
+        ct.ThrowIfCancellationRequested();
+        using var process = Start(start);
+        using var stderr = process.StandardError;
+        using var stdout = process.StandardOutput;
+        var errors = ReadAsync(process, stderr, most);
+        var output = ReadAsync(process, stdout, most);
+        var sent = false;
+        // Killing the reader also unblocks a write when a long list has filled the pipe.
+        using (ct.Register(process.Kill))
+        {
+            try
+            {
+                using (var writer = process.StandardInput)
+                    await writer.WriteAsync(input).ConfigureAwait(false);
+                sent = true;
+            }
+            catch (IOException)
+            {
+                // Never accept a job that received only part of the list.
+                if (!process.HasExited) process.Kill();
+            }
+            await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        var text = await output.ConfigureAwait(false);
+        var problem = await errors.ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (text is null || problem is null) throw new PageToolException(PageToolError.TooMuch, "qpdf wrote too much.");
+        if (sent && process.ExitCode is Finished or FinishedWithWarnings) return text;
+        // Diagnostics can quote arguments. Never show them for a password-protected job.
+        throw new PageToolException(PageToolError.Failed, password is null ? Shorten(problem, process.ExitCode) : $"qpdf {process.ExitCode}");
+    }
+
+    /// <summary>Only @- is visible to other programs. qpdf takes one argument per line from standard input.</summary>
+    internal (ProcessStartInfo Start, string Input) Prepare(IEnumerable<string> arguments, string? password, CancellationToken ct)
+    {
         var start = new ProcessStartInfo(path)
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardError = true, RedirectStandardOutput = true,
             StandardErrorEncoding = Encoding.UTF8, StandardOutputEncoding = Encoding.UTF8, StandardInputEncoding = new UTF8Encoding(false),
             WorkingDirectory = Path.GetDirectoryName(path)!,
+            ArgumentList = { "@-" },
         };
-        // Every value is its own argument, and every path is a full one, so a file name can never act as an option.
-        if (password is not null) start.ArgumentList.Add("--password-file=-");
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        var input = new StringBuilder();
+        // @- consumes the whole stream, so --password-file=- cannot read from it as well.
+        if (password is not null) Add($"--password={password}");
+        foreach (var argument in arguments) Add(argument);
+        return (start, input.ToString());
 
-        using var process = Start(start);
-        var errors = ReadAsync(process, process.StandardError, most);
-        var output = ReadAsync(process, process.StandardOutput, most);
-        try
+        void Add(string value)
         {
-            // The password goes through the input stream, because other programs can see the command line.
-            try
-            {
-                if (password is not null) await process.StandardInput.WriteLineAsync(password.AsMemory(), ct).ConfigureAwait(false);
-                process.StandardInput.Close();
-            }
-            catch (IOException)
-            {
-                // qpdf ended without reading the password. What it wrote says why.
-            }
-            await process.WaitForExitAsync(ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            // Reject nested argument files, extra lines, C string terminators and Windows text-mode EOF.
+            if (value.StartsWith('@') || value.AsSpan().ContainsAny("\0\r\n\u001a"))
+                throw new PageToolException(PageToolError.Failed, "Invalid qpdf argument.");
+            input.Append(value).Append('\n');
         }
-        catch (OperationCanceledException)
-        {
-            process.Kill();
-            await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
-            await Task.WhenAll(output, errors).ConfigureAwait(false);
-            throw;
-        }
-        var text = await output.ConfigureAwait(false);
-        var problem = await errors.ConfigureAwait(false);
-        if (text is null || problem is null) throw new PageToolException(PageToolError.TooMuch, "qpdf wrote too much.");
-        return process.ExitCode is Finished or FinishedWithWarnings
-            ? text
-            : throw new PageToolException(PageToolError.Failed, Shorten(problem, process.ExitCode));
     }
 
     /// <summary>Reads everything that qpdf writes. Stops qpdf and returns null when it is too much.</summary>
@@ -79,7 +96,7 @@ public sealed class Qpdf(string path)
         return text.ToString();
     }
 
-    /// <summary>Windows refuses to start a program that is missing or blocked, or whose command line is too long.</summary>
+    /// <summary>Windows refuses to start a program that is missing or blocked.</summary>
     private static Process Start(ProcessStartInfo start)
     {
         try { return Process.Start(start) ?? throw new PageToolException(PageToolError.NotStarted, start.FileName); }

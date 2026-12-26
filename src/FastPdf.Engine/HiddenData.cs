@@ -245,11 +245,9 @@ internal sealed class HiddenData
     private async Task<string?> ReadObjectsAsync(string[] keys, string[] options, CancellationToken ct, int most = int.MaxValue)
     {
         if (keys.Length == 0) return null;
-        // Too many for a command line.
-        var arguments = $"{_temp}.args";
-        await File.WriteAllLinesAsync(arguments, ["--json=2", "--json-key=qpdf", "--decode-level=generalized", .. options, .. keys.Select(k => $"--json-object={k["obj:".Length..].Replace(" R", "").Replace(' ', ',')}")],
-            new UTF8Encoding(false), ct).ConfigureAwait(false);
-        return await _qpdf.RunAsync([$"@{arguments}", _file], null, ct, Math.Min(most, 150 << 20)).ConfigureAwait(false);
+        var objects = keys.Select(k => $"--json-object={k["obj:".Length..].Replace(" R", "").Replace(' ', ',')}");
+        return await _qpdf.RunAsync(["--json=2", "--json-key=qpdf", "--decode-level=generalized", .. options, .. objects, _file],
+            null, ct, Math.Min(most, 150 << 20)).ConfigureAwait(false);
     }
 
     /// <summary>The bytes of a name, one character for each, like <see cref="ContentStream.Uses"/> has them.</summary>

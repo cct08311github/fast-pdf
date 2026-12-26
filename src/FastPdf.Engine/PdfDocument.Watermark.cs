@@ -27,22 +27,18 @@ public sealed partial class PdfDocument
         {
             await CheckUnitsAsync(input, ct).ConfigureAwait(false);
             var marks = $"{output}.marks";
-            var options = $"{output}.args";
             try
             {
                 await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => WriteMarks(marks, groups.Select(g => (g.Size, g.Marks)).ToArray()), ct).ConfigureAwait(false);
-                // In a file, because a list of pages can be longer than a command line may be.
                 var lines = groups.SelectMany((g, i) => new[]
                 {
                     under ? "--underlay" : "--overlay", marks, $"--to={string.Join(',', PageRanges.Join(g.Pages))}", "--from=", $"--repeat={i + 1}", "--",
                 });
-                await File.WriteAllLinesAsync(options, lines, new System.Text.UTF8Encoding(false), ct).ConfigureAwait(false);
-                await qpdf.RunAsync([input, $"@{options}", output], _password, ct).ConfigureAwait(false);
+                await qpdf.RunAsync([input, .. lines, output], _password, ct).ConfigureAwait(false);
             }
             finally
             {
                 TryDelete(marks);
-                TryDelete(options);
             }
         }, null, ct).ConfigureAwait(false);
     }
