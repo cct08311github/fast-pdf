@@ -103,13 +103,19 @@ public sealed class ProblemLogTests : IDisposable
         var expected = new AggregateException(new TaskCanceledException(), new PdfOpenException(OpenError.Password));
         log.Handled(ProblemStage.Background, new AggregateException(expected));
         log.Unobserved(new AggregateException(expected));
+        log.Unobserved(new AggregateException(new PdfOpenException(OpenError.Password)));
+        log.Unobserved(new AggregateException(Enumerable.Repeat(expected, 1024)));
         Assert.False(File.Exists(Current));
         log.Unobserved(new AggregateException(expected, new AggregateException(new IOException("private-value"))));
         var record = Assert.Single(File.ReadAllLines(Current));
         Assert.Contains("kind=Unobserved stage=Background type=IOException", record);
         Assert.DoesNotContain("private-value", record);
+        log.Unobserved(new AggregateException(expected, new AggregateException()));
+        Assert.Contains("kind=Unobserved stage=Background type=AggregateException", File.ReadAllLines(Current)[1]);
         log.Fatal(new AggregateException(expected));
-        Assert.Contains("kind=Fatal", File.ReadAllLines(Current)[1]);
+        var lines = File.ReadAllLines(Current);
+        Assert.Equal(3, lines.Length);
+        Assert.Contains("kind=Fatal stage=Startup type=AggregateException", lines[2]);
     }
 
     [Fact]

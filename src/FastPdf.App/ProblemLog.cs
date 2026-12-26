@@ -67,15 +67,18 @@ internal sealed partial class ProblemLog(string folder)
         if (error is not AggregateException group) return Expected(error) ? null : error;
         AggregateException? empty = null;
         var groups = new Queue<AggregateException>();
-        var visited = new HashSet<AggregateException>(ReferenceEqualityComparer.Instance);
+        var queued = new HashSet<AggregateException>(ReferenceEqualityComparer.Instance) { group };
         groups.Enqueue(group);
         while (groups.TryDequeue(out var current))
         {
-            if (!visited.Add(current)) continue; // A task failure may be shared by several groups.
             if (current.InnerExceptions.Count == 0) empty ??= current;
             foreach (var cause in current.InnerExceptions)
             {
-                if (cause is AggregateException nested) groups.Enqueue(nested);
+                if (cause is AggregateException nested)
+                {
+                    // A task failure may be shared by several groups. Queue each group only once.
+                    if (queued.Add(nested)) groups.Enqueue(nested);
+                }
                 else if (!Expected(cause)) return cause;
             }
         }
