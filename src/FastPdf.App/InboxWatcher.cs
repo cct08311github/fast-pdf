@@ -95,6 +95,8 @@ internal sealed class InboxWatcher
             // What was seen can be older than a file that the user saved in the meantime.
         } while (changes != _changes && problem is null);
         var different = !HasLooked || Problem?.GetType() != problem?.GetType() || Problem?.HResult != problem?.HResult;
+        // Report a change once, including a background check with no inbox window on screen.
+        if (different && problem is not null) ProblemLog.Report(ProblemStage.Inbox, problem);
         (HasLooked, Problem) = (true, problem);
         IReadOnlyList<string> fresh = [];
         if (found is not null)

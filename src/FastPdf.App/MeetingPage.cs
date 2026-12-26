@@ -248,16 +248,19 @@ internal sealed class MeetingPage : Control
     private async Task DrawAsync(int page)
     {
         var area = AreaOf(page);
-        var stop = new CancellationTokenSource();
+        using var stop = new CancellationTokenSource();
         _pending[page] = (area, stop);
-        var bitmap = await PaintAsync(page, area, page == Page ? PdfPriority.Visible : PdfPriority.Neighbor, stop.Token);
+        var (bitmap, error) = await PaintAsync(page, area, page == Page ? PdfPriority.Visible : PdfPriority.Neighbor, stop.Token);
         if (_pending.GetValueOrDefault(page).Cancel != stop || !_attached)
         {
             bitmap?.Dispose();
             return;
         }
         _pending.Remove(page);
-        if (bitmap is null) _failed.Add(page);
+        if (bitmap is null)
+        {
+            if (_failed.Add(page) && !stop.IsCancellationRequested && error is not null) ProblemLog.Report(ProblemStage.Render, error);
+        }
         else
         {
             if (_drawn.TryGetValue(page, out var old)) old.Bitmap.Dispose();
@@ -267,18 +270,19 @@ internal sealed class MeetingPage : Control
         Request();
     }
 
-    private async Task<WriteableBitmap?> PaintAsync(int page, RenderArea area, PdfPriority priority, CancellationToken ct)
+    private async Task<(WriteableBitmap? Bitmap, Exception? Error)> PaintAsync(int page, RenderArea area, PdfPriority priority, CancellationToken ct)
     {
-        var bitmap = new WriteableBitmap(new PixelSize(area.Width, area.Height), new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Opaque);
+        WriteableBitmap? bitmap = null;
         try
         {
+            bitmap = new WriteableBitmap(new PixelSize(area.Width, area.Height), new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Opaque);
             using (var buffer = bitmap.Lock()) await _document.RenderAsync(page, area, buffer.Address, buffer.RowBytes, priority, ct: ct);
-            return bitmap;
+            return (bitmap, null);
         }
-        catch (Exception e) when (e is OperationCanceledException or InvalidOperationException or IOException)
+        catch (Exception e) when (e is OperationCanceledException or InvalidOperationException or IOException or ArgumentException)
         {
-            bitmap.Dispose();
-            return null;
+            bitmap?.Dispose();
+            return (null, e);
         }
     }
 
@@ -299,8 +303,10 @@ internal sealed class MeetingPage : Control
                 var (left, top) = ((int)Math.Clamp(x - half, 0, Math.Max(0, width - 1)), (int)Math.Clamp(y - half, 0, Math.Max(0, height - 1)));
                 var (right, bottom) = ((int)Math.Clamp(x + half, left + 1, Math.Max(left + 1, width)), (int)Math.Clamp(y + half, top + 1, Math.Max(top + 1, height)));
                 var area = new RenderArea(width, height, left, top, right - left, bottom - top, _turns);
-                var stop = _sharpStop = new CancellationTokenSource();
-                var bitmap = await PaintAsync(page, area, PdfPriority.Visible, stop.Token);
+                using var stop = _sharpStop = new CancellationTokenSource();
+                // A cancelled or stale magnifier frame just falls back to the already painted page.
+                var (bitmap, _) = await PaintAsync(page, area, PdfPriority.Visible, stop.Token);
+                _sharpStop = null;
                 // The page, its place, the size or the tool is not the same any more.
                 if (stop.IsCancellationRequested || !_attached || page != Page || Tool != MeetingTool.Lens)
                 {
@@ -314,7 +320,7 @@ internal sealed class MeetingPage : Control
                 if (_pointer == at) return;
             }
         }
-        finally { _sharpening = false; }
+        finally { _sharpStop = null; _sharpening = false; }
     }
 
     public override void Render(DrawingContext context)
