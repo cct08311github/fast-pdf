@@ -723,7 +723,8 @@ internal sealed partial class MainWindow
                 using var reader = new StreamReader(file);
                 if (file.Position > 0) await reader.ReadLineAsync();
                 var tail = await reader.ReadToEndAsync();
-                recent = string.Join('\n', tail.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).TakeLast(12));
+                if (!string.IsNullOrWhiteSpace(tail))
+                    recent = string.Join('\n', tail.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).TakeLast(12));
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)

@@ -250,16 +250,25 @@ internal sealed class MeetingPage : Control
         var area = AreaOf(page);
         using var stop = new CancellationTokenSource();
         _pending[page] = (area, stop);
-        var (bitmap, error) = await PaintAsync(page, area, page == Page ? PdfPriority.Visible : PdfPriority.Neighbor, stop.Token);
-        if (_pending.GetValueOrDefault(page).Cancel != stop || !_attached)
+        WriteableBitmap? bitmap;
+        Exception? error;
+        try
         {
-            bitmap?.Dispose();
-            return;
+            (bitmap, error) = await PaintAsync(page, area, page == Page ? PdfPriority.Visible : PdfPriority.Neighbor, stop.Token);
+            if (_pending.GetValueOrDefault(page).Cancel != stop || !_attached || stop.IsCancellationRequested || error is OperationCanceledException)
+            {
+                bitmap?.Dispose();
+                return;
+            }
         }
-        _pending.Remove(page);
+        finally
+        {
+            // Neither cancel a disposed source nor remove a newer request for the same page.
+            if (_pending.GetValueOrDefault(page).Cancel == stop) _pending.Remove(page);
+        }
         if (bitmap is null)
         {
-            if (_failed.Add(page) && !stop.IsCancellationRequested && error is not null) ProblemLog.Report(ProblemStage.Render, error);
+            if (_failed.Add(page) && error is not null) ProblemLog.Report(ProblemStage.Render, error);
         }
         else
         {
@@ -279,10 +288,11 @@ internal sealed class MeetingPage : Control
             using (var buffer = bitmap.Lock()) await _document.RenderAsync(page, area, buffer.Address, buffer.RowBytes, priority, ct: ct);
             return (bitmap, null);
         }
-        catch (Exception e) when (e is OperationCanceledException or InvalidOperationException or IOException or ArgumentException)
+        catch (Exception e)
         {
             bitmap?.Dispose();
-            return (null, e);
+            if (e is OperationCanceledException or InvalidOperationException or IOException or ArgumentException) return (null, e);
+            throw;
         }
     }
 
@@ -295,9 +305,11 @@ internal sealed class MeetingPage : Control
         {
             while (_attached && Tool == MeetingTool.Lens && _pointer is { } at)
             {
+                if (Bounds.Width <= 0 || Bounds.Height <= 0) return;
                 var (page, place, scale, size) = (Page, Place, Scaling * LensZoom, Shown(Page));
                 var k = ScaleOf(page) * scale;
                 var (width, height) = ((int)Math.Round(size.Width * k), (int)Math.Round(size.Height * k));
+                if (width <= 0 || height <= 0) return;
                 var half = LensRadius * LensSpare * Scaling;
                 var (x, y) = ((at.X - place.X) * scale, (at.Y - place.Y) * scale);
                 var (left, top) = ((int)Math.Clamp(x - half, 0, Math.Max(0, width - 1)), (int)Math.Clamp(y - half, 0, Math.Max(0, height - 1)));

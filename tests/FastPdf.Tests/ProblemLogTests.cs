@@ -55,6 +55,16 @@ public sealed class ProblemLogTests : IDisposable
     }
 
     [Fact]
+    public void A_stack_frame_never_uses_part_of_a_generic_type_or_source_location_as_its_label()
+    {
+        Assert.Equal("FastPdf.Work.Run", ProblemLog.FrameName("at FastPdf.Work.Run(Int32 argument) in private.cs:line 5"));
+        Assert.Equal("FastPdf.Work.Run", ProblemLog.FrameName("FastPdf.Work.Run()"));
+        Assert.Null(ProblemLog.FrameName("at List<String, Int32>.Add()"));
+        Assert.Null(ProblemLog.FrameName("at D:\\private folder\\file.pdf(3)"));
+        Assert.Null(ProblemLog.FrameName("at Work.Run in private.cs"));
+    }
+
+    [Fact]
     public void Tool_and_system_errors_keep_only_codes()
     {
         var log = new ProblemLog(_folder);
@@ -94,6 +104,21 @@ public sealed class ProblemLogTests : IDisposable
         Assert.False(ProblemLog.CanStore(@"\\example.invalid\share\FastPdf"));
         Assert.False(ProblemLog.CanStore(@"\\?\UNC\example.invalid\share\FastPdf"));
         Assert.True(ProblemLog.CanStore(_folder));
+    }
+
+    [Fact]
+    public void Missing_parent_directories_do_not_prevent_the_first_record()
+    {
+        var path = Path.Combine(_folder, "new-profile", "local", "FastPdf");
+        var log = new ProblemLog(path);
+        log.BeginSession();
+        try
+        {
+            Assert.True(File.Exists(Path.Combine(path, "active.session")));
+            log.Handled(ProblemStage.Open, new IOException());
+            Assert.Contains("kind=Handled stage=Open", Assert.Single(File.ReadAllLines(Path.Combine(path, "errors.log"))));
+        }
+        finally { log.EndSession(); }
     }
 
     [Fact]

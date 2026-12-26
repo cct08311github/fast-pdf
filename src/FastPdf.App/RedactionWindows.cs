@@ -103,6 +103,7 @@ internal sealed class PersonalDataWindow : ToolWindow
     {
         var skipped = new List<int>();
         var checkedPages = 0;
+        var interrupted = false;
         _looking = true;
         try
         {
@@ -118,16 +119,19 @@ internal sealed class PersonalDataWindow : ToolWindow
         catch (OperationCanceledException) { return; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            if (!_closed.IsCancellationRequested) ProblemLog.Report(ProblemStage.Search, e);
+            if (_closed.IsCancellationRequested) return;
+            interrupted = true;
+            ProblemLog.Report(ProblemStage.Search, e);
             Tell($"尋找中斷。{Problems.Explain(e)}");
-            return;
         }
         finally { _looking = false; }
-        Count();
+        if (!interrupted) Count();
         const int most = 12;
         var ranges = PageRanges.Join(skipped);
         var notes = new List<string>();
-        if (checkedPages < _document.PageCount) notes.Add($"找到的項目太多，只檢查到第 {checkedPages} 頁，後面的頁面沒有檢查。");
+        // Tick changes replace the status text. Keep an incomplete search visible alongside any partial results.
+        if (interrupted) notes.Add($"尋找中斷，從第 {checkedPages + 1} 頁起尚未完成檢查，請自行確認。");
+        else if (checkedPages < _document.PageCount) notes.Add($"找到的項目太多，只檢查到第 {checkedPages} 頁，後面的頁面沒有檢查。");
         if (skipped.Count > 0) notes.Add($"第 {string.Join("、", ranges.Take(most))}{(ranges.Count > most ? "…" : "")} 頁沒有可以檢查的文字（例如掃描頁），請自己看過並框選。");
         _unchecked.Text = string.Join('\n', notes);
         _unchecked.IsVisible = notes.Count > 0;

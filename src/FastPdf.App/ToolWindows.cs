@@ -207,7 +207,7 @@ internal sealed class MergeWindow : ToolWindow
                 if (e.Error != OpenError.Password) ProblemLog.Report(ProblemStage.Open, e);
                 problems.Add($"{SafeText.FileName(path)}：{(e.Error == OpenError.Password ? "有密碼保護，不能合併。" : MainWindow.Explain(e))}");
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or NotSupportedException)
             {
                 ProblemLog.Report(ProblemStage.Open, e);
                 problems.Add($"{SafeText.FileName(path)}：{Problems.Explain(e)}");

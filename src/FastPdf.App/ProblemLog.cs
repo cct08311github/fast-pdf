@@ -100,6 +100,7 @@ internal sealed partial class ProblemLog(string folder)
     {
         try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
         catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
     }
 
     // Only the window owner holds this file. A locked file means another window is still alive.
@@ -212,6 +213,18 @@ internal sealed partial class ProblemLog(string folder)
     private static bool IsIdentifier(string name) => name.Length is > 0 and <= 150 &&
         name.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '+' or '<' or '>' or '`' or '-');
 
+    // Keep only an unambiguous method label. Never take the last word of a generic type or a path.
+    internal static string? FrameName(string text)
+    {
+        var end = text.IndexOf('(');
+        if (end < 1) return null;
+        var name = text[..end];
+        var start = name.IndexOf(' ') + 1;
+        if (start > 0 && !IsIdentifier(name[..(start - 1)])) return null;
+        name = name[start..];
+        return IsIdentifier(name) ? name : null;
+    }
+
     private static string Frames(Exception error)
     {
         try
@@ -223,10 +236,8 @@ internal sealed partial class ProblemLog(string folder)
                 if (trace.GetFrame(i) is not { } frame) continue;
                 // Ask the runtime for a frame, never for an exception's free-form StackTrace or ToString().
                 var text = new StackTrace(frame).ToString().Trim();
-                var end = text.IndexOf('(');
-                var start = end > 0 ? text.LastIndexOf(' ', end) + 1 : 0;
-                if (end > start && IsIdentifier(text[start..end]))
-                    labels.Add(text[start..end]);
+                if (FrameName(text) is { } name)
+                    labels.Add(name);
                 else if (frame.GetNativeImageBase() is var image && image != 0 &&
                          frame.GetNativeIP() - image is var offset && offset > 0 && offset <= int.MaxValue)
                     labels.Add($"rva+{offset:X}");
