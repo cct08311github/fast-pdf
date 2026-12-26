@@ -249,12 +249,67 @@ internal sealed class CompareWindow : Window
         pane.View!.Focus();
         if (old is not null) await old.CloseAsync();
         if (_closed || pane.Document != document) return;
+        await ReadSizesAsync(pane);
+    }
+
+    private static async Task ReadSizesAsync(ComparePane pane)
+    {
+        if (pane.Document is not { } document) return;
         try { if (await document.LoadPageSizesAsync() && pane.Document == document) pane.View!.PageSizesChanged(); }
         catch (OperationCanceledException) { }
     }
 
-    public Task LoadAsync(string old, string @new, HashSet<string>? confirmed = null) => _loading.Count > 0 ? Task.CompletedTask
-        : Task.WhenAll(LoadAsync(_old, old, confirmed), LoadAsync(_new, @new, confirmed));
+    public async Task LoadAsync(string old, string @new, HashSet<string>? confirmed = null)
+    {
+        if (_closed || _loading.Count > 0) return;
+        confirmed ??= new(StringComparer.OrdinalIgnoreCase);
+        if (_old.Document is null && _new.Document is null)
+        {
+            // Both names are visible and each side can be retried independently in a new window.
+            await Task.WhenAll(LoadAsync(_old, old, confirmed), LoadAsync(_new, @new, confirmed));
+            return;
+        }
+
+        // Replacing an existing pair is all or nothing. Keep both views and their differences until
+        // both files are ready. A cancellation on either side leaves the original pair untouched.
+        _loading.UnionWith([_old, _new]);
+        Update();
+        if (_running is null) _status.Text = "正在開啟兩份文件…";
+        PdfDocument? left = null, right = null;
+        string? problem = null;
+        var path = old;
+        try
+        {
+            (left, problem) = await OpenAsync(_old, path, Task.CompletedTask, confirmed);
+            if (_closed || left is null) return;
+            path = @new;
+            (right, problem) = await OpenAsync(_new, path, Task.CompletedTask, confirmed);
+            if (_closed || right is null) return;
+            await StopAsync();
+            if (_closed) return;
+            left = _old.Show(old, left, null);
+            right = _new.Show(@new, right, null);
+            _ahead = 0;
+            _new.View!.Focus();
+        }
+        catch (Exception e) when (e is PdfOpenException or IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            problem = Problems.Explain(e);
+        }
+        finally
+        {
+            // These are either the two replaced documents or the unused inputs.
+            if (left is not null) await left.CloseAsync();
+            if (right is not null) await right.CloseAsync();
+            _loading.Clear();
+            if (!_closed)
+            {
+                Update();
+                if (problem is not null) _status.Text = $"未更換檔案。{SafeText.FileName(path)}：{problem}";
+            }
+        }
+        if (!_closed && problem is null) await Task.WhenAll(ReadSizesAsync(_old), ReadSizesAsync(_new));
+    }
 
     private async Task<(PdfDocument? Document, string? Problem)> OpenAsync(ComparePane pane, string path,
         Task before, HashSet<string>? confirmed)

@@ -76,6 +76,11 @@ internal static class RequestWindowTests
         await opening.WaitAsync(TimeSpan.FromSeconds(10));
         Expect(compare.Files == files && compare.Views == views && result is not null && ReferenceEquals(compare.Result, result),
             "A cancelled replacement cleared the existing files or comparison.");
+
+        // Do not mix one side of the next pair with the other side of the previous pair.
+        await compare.LoadAsync(Path.Combine(folder, "A.pdf"), Path.Combine(folder, $"{Guid.NewGuid():N}.pdf"));
+        Expect(compare.Files == files && compare.Views == views && ReferenceEquals(compare.Result, result),
+            "A failed pair left documents from two different comparisons.");
     }
 
     private static async Task CheckWordRetryAsync(MainWindow window, string folder)
