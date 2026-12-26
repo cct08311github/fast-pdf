@@ -66,7 +66,7 @@ internal static class Batch
             }
             catch (Exception e)
             {
-                Timing.Log($"batch error: {e.GetType().Name}");
+                if (!ct.IsCancellationRequested && e is not PdfOpenException { Error: OpenError.Password }) ProblemLog.Report(ProblemStage.Batch, e);
                 tell(i, new BatchStatus(BatchState.Failed, Problems.Explain(e)));
             }
             finally

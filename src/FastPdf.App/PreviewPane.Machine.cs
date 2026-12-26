@@ -63,10 +63,15 @@ internal static partial class PreviewPane
             using var process = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, command) { UseShellExecute = true, Verb = "runas" });
             if (process is null) return false;
             await process.WaitForExitAsync();
-            if (process.ExitCode != 0) Timing.Log($"{command} failed: {process.ExitCode:X8}");
+            if (process.ExitCode != 0) ProblemLog.ReportCode(ProblemStage.Preview, process.ExitCode);
             return process.ExitCode == 0;
         }
-        catch (Win32Exception) { return false; }
+        catch (Win32Exception e)
+        {
+            const int cancelled = 1223; // The user declined the elevation prompt.
+            if (e.NativeErrorCode != cancelled) ProblemLog.Report(ProblemStage.Preview, e);
+            return false;
+        }
     }
 
     private static void InstallOnMachine()

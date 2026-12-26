@@ -248,16 +248,28 @@ internal sealed class MeetingPage : Control
     private async Task DrawAsync(int page)
     {
         var area = AreaOf(page);
-        var stop = new CancellationTokenSource();
+        using var stop = new CancellationTokenSource();
         _pending[page] = (area, stop);
-        var bitmap = await PaintAsync(page, area, page == Page ? PdfPriority.Visible : PdfPriority.Neighbor, stop.Token);
-        if (_pending.GetValueOrDefault(page).Cancel != stop || !_attached)
+        WriteableBitmap? bitmap;
+        Exception? error;
+        try
         {
-            bitmap?.Dispose();
-            return;
+            (bitmap, error) = await PaintAsync(page, area, page == Page ? PdfPriority.Visible : PdfPriority.Neighbor, stop.Token);
+            if (_pending.GetValueOrDefault(page).Cancel != stop || !_attached || stop.IsCancellationRequested || error is OperationCanceledException)
+            {
+                bitmap?.Dispose();
+                return;
+            }
         }
-        _pending.Remove(page);
-        if (bitmap is null) _failed.Add(page);
+        finally
+        {
+            // Neither cancel a disposed source nor remove a newer request for the same page.
+            if (_pending.GetValueOrDefault(page).Cancel == stop) _pending.Remove(page);
+        }
+        if (bitmap is null)
+        {
+            if (_failed.Add(page) && error is not null) ProblemLog.Report(ProblemStage.Render, error);
+        }
         else
         {
             if (_drawn.TryGetValue(page, out var old)) old.Bitmap.Dispose();
@@ -267,18 +279,20 @@ internal sealed class MeetingPage : Control
         Request();
     }
 
-    private async Task<WriteableBitmap?> PaintAsync(int page, RenderArea area, PdfPriority priority, CancellationToken ct)
+    private async Task<(WriteableBitmap? Bitmap, Exception? Error)> PaintAsync(int page, RenderArea area, PdfPriority priority, CancellationToken ct)
     {
-        var bitmap = new WriteableBitmap(new PixelSize(area.Width, area.Height), new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Opaque);
+        WriteableBitmap? bitmap = null;
         try
         {
+            bitmap = new WriteableBitmap(new PixelSize(area.Width, area.Height), new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Opaque);
             using (var buffer = bitmap.Lock()) await _document.RenderAsync(page, area, buffer.Address, buffer.RowBytes, priority, ct: ct);
-            return bitmap;
+            return (bitmap, null);
         }
-        catch (Exception e) when (e is OperationCanceledException or InvalidOperationException or IOException)
+        catch (Exception e)
         {
-            bitmap.Dispose();
-            return null;
+            bitmap?.Dispose();
+            if (e is OperationCanceledException or InvalidOperationException or IOException or ArgumentException) return (null, e);
+            throw;
         }
     }
 
@@ -291,16 +305,20 @@ internal sealed class MeetingPage : Control
         {
             while (_attached && Tool == MeetingTool.Lens && _pointer is { } at)
             {
+                if (Bounds.Width <= 0 || Bounds.Height <= 0) return;
                 var (page, place, scale, size) = (Page, Place, Scaling * LensZoom, Shown(Page));
                 var k = ScaleOf(page) * scale;
                 var (width, height) = ((int)Math.Round(size.Width * k), (int)Math.Round(size.Height * k));
+                if (width <= 0 || height <= 0) return;
                 var half = LensRadius * LensSpare * Scaling;
                 var (x, y) = ((at.X - place.X) * scale, (at.Y - place.Y) * scale);
                 var (left, top) = ((int)Math.Clamp(x - half, 0, Math.Max(0, width - 1)), (int)Math.Clamp(y - half, 0, Math.Max(0, height - 1)));
                 var (right, bottom) = ((int)Math.Clamp(x + half, left + 1, Math.Max(left + 1, width)), (int)Math.Clamp(y + half, top + 1, Math.Max(top + 1, height)));
                 var area = new RenderArea(width, height, left, top, right - left, bottom - top, _turns);
-                var stop = _sharpStop = new CancellationTokenSource();
-                var bitmap = await PaintAsync(page, area, PdfPriority.Visible, stop.Token);
+                using var stop = _sharpStop = new CancellationTokenSource();
+                // A cancelled or stale magnifier frame just falls back to the already painted page.
+                var (bitmap, _) = await PaintAsync(page, area, PdfPriority.Visible, stop.Token);
+                _sharpStop = null;
                 // The page, its place, the size or the tool is not the same any more.
                 if (stop.IsCancellationRequested || !_attached || page != Page || Tool != MeetingTool.Lens)
                 {
@@ -314,7 +332,7 @@ internal sealed class MeetingPage : Control
                 if (_pointer == at) return;
             }
         }
-        finally { _sharpening = false; }
+        finally { _sharpStop = null; _sharpening = false; }
     }
 
     public override void Render(DrawingContext context)

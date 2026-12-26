@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PublishAot>true</PublishAot>
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <PublishRuntimeIdentifier>win-x64</PublishRuntimeIdentifier>
+    <ControlFlowGuard>Guard</ControlFlowGuard>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/FastPdf.Engine/FastPdf.Engine.csproj" />
+    <Compile Include="../../src/FastPdf.App/ProblemLog.cs" Link="ProblemLog.cs" />
+    <Compile Include="../../src/FastPdf.App/RequestConnections.cs" Link="RequestConnections.cs" />
+  </ItemGroup>
+</Project>

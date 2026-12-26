@@ -1,18 +1,22 @@
 # FastPdf 交接
 
-**接力棒：** [PR #19](https://github.com/cct08311github/fast-pdf/pull/19) 合併後可從 `main` 接手。合併前由 Codex 在 `codex/18-tool-requests` 處理 [#18](https://github.com/cct08311github/fast-pdf/issues/18)。
+**接力棒：** 可接手。Codex（2026-12-27 00:44 UTC+8）完成 [#20](https://github.com/cct08311github/fast-pdf/issues/20) 的 1.8.1 本機錯誤與非預期結束紀錄。合併前看 [PR #21](https://github.com/cct08311github/fast-pdf/pull/21) 的 `codex/20-local-diagnostics`，合併後從 `main` 接手。
 
-最後更新於 2026-12-26，Codex。接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。
+最後更新於 2026-12-27，Codex。接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。
 
 ## 現況
 
-- 1.8.0 加入工具互開，從 `main` 的 `792373f` 開始。合併後由 Windows 流程再建置、驗收與發佈。請以 [Releases](https://github.com/cct08311github/fast-pdf/releases) 確認發佈結果與下載檔。
-- 本次的比較基準是 1.7.1（2026-12-24，`fcb9a16`）。Fable 與 Gemini 對該版本的完整審查、安全審查與複查都已完成。
+- 1.8.1 從 [1.8.0](https://github.com/cct08311github/fast-pdf/releases/tag/v1.8.0)（`aff9db9`）接續。1.8.0 的工具互開及固定的共用庫提交維持不變。發佈與正式下載核對結果見 [#20](https://github.com/cct08311github/fast-pdf/issues/20)。
+- 遇到錯誤時，使用「⋯」→「時間與錯誤紀錄」查看說明。請只取出 `%LOCALAPPDATA%\FastPdf\errors.log` 及需要時的 `errors.previous.log`，每份上限 256 KiB。一般取消和密碼提示不算錯誤。使用者資料夾還有開檔歷史，不能整個傳送。
+- `ProblemLog` 只記錄 UTC 時間、版本、階段、例外類型或數值代碼和可取得的堆疊位置。致命例外同步寫入，程式無法執行處理常式時，下次開啟可能只有 `Interrupted` 和前次啟動時間。不能據此判斷是斷電、強制關閉或哪個元件故障。經 UAC 提權時不寫入這份日誌。無寫入權限、磁碟已滿、寫入鎖逾時或啟動過早中止時可能沒有紀錄。
+- [Windows Server 2025 驗收](https://github.com/cct08311github/fast-pdf/actions/runs/51975846524) 的 `70dccdc` 使用 .NET SDK 10.0.116，321 項全過。另以實際檢視器驗證開檔失敗、同窗恢復、強制結束、重啟及正常關閉。獨立 Native AOT 探針驗證背景致命例外、兩程序同時輪替與連結目錄拒寫，探針不放入下載檔。
+- 同機交替開啟 300 頁檔案，1.8.0 與候選版各模式各 21 次，首頁中位數為一般繪製 98 → 97 毫秒、顯示卡繪製 169 → 173 毫秒，候選版採用首頁預讀 42/42 次。macOS 逐項比對，原有 305 項與 1.8.0 同樣有 3 項失敗、126 項略過，新增 16 項日誌測試全過。
+- 1.8.0 的比較基準是 1.7.1（2026-12-24，`fcb9a16`）。Fable 與 Gemini 對 1.7.1 的完整審查、安全審查與複查都已完成。
 - 原訂的十項新功能在 1.7.0 全部完成。各版內容見 `tools/release-notes.md`。
 - 已用 Git 子模組固定 `fast-common` 的 [`721c7cd`](https://github.com/cct08311github/fast-common/commit/721c7cd3b522998f06b1bd09e222fada591d35af)。先執行 `git submodule update --init --checkout fast-common`，再依 README 還原。Windows 建置檢查子模組自己的建置設定，並將授權文字放入下載檔。
-- 接手時，1.7.1 的 Windows 記錄是 274 項通過。非 Windows 環境曾遇到原生程式中斷。改用同版 PDFium、固定順序循序測試，基準版的 274 項和工作分支的對應結果一致，包含 3 項字型與文字選取差異和 124 項略過。新增 29 項通過、2 項需要 qpdf。正式結果以 Windows 完整測試為準。
+- 開發 1.8.0 時，1.7.1 的 Windows 記錄是 274 項通過。非 Windows 環境曾遇到原生程式中斷。改用同版 PDFium、固定順序循序測試，基準版的 274 項和工作分支的對應結果一致，包含 3 項字型與文字選取差異和 124 項略過。新增 29 項通過、2 項需要 qpdf。正式結果以 Windows 完整測試為準。
 
-## Windows 驗收紀錄
+## 1.8.0 的 Windows 驗收紀錄
 
 每輪在同一台 Windows Server 2025 主機交替開啟同一份 300 頁文件。表中時間為從啟動到第一頁顯示的中位數，單位為毫秒，左側是 1.7.1，右側是候選版。每輪只在同一列內比較。各輪引擎與頁面工具測試均無失敗或略過。
 
@@ -27,7 +31,7 @@
 | [1c49c9c](https://github.com/cct08311github/fast-pdf/actions/runs/51927818535) | 300 | 21 | 134 → 132 | 203 → 195 | 42/42 |
 | [a20e829](https://github.com/cct08311github/fast-pdf/actions/runs/51925210006) | 297 | 9 | 132 → 135 | 194 → 200 | 未記錄 |
 
-第一輪後把相鄰頁預讀與背景工作延到首頁顯示後。後續增加兩份文件一起換檔、密碼取消後重試、連線重新確認、啟動只開一次、儲存期間收到請求及取消合併的檢查。最新提交的驗收見 PR #19。
+第一輪後把相鄰頁預讀與背景工作延到首頁顯示後。後續增加兩份文件一起換檔、密碼取消後重試、連線重新確認、啟動只開一次、儲存期間收到請求及取消合併的檢查。1.8.0 的驗收見 [PR #19](https://github.com/cct08311github/fast-pdf/pull/19)。
 
 ## 1.8 已實作的行為
 
@@ -37,23 +41,27 @@
 - 轉 Word 單檔用轉檔視窗，多檔用批次視窗。保留原視窗的輸入與結果。收到新請求時不執行搜尋、差異比對、合併、轉檔或儲存。使用者開始工作後，qpdf 由標準輸入讀取檔案清單。
 - 收到帶檔案的請求時，先等進行中的修改、儲存與另存新檔結束，再依最新檔名找頁籤。單獨叫出視窗不必等。啟動時清理缺檔頁籤會保留使用者已選取或其他工具已要求開啟的頁籤。
 
-## 本次審查
+## 發版審查
 
-**本次外部審查已完成。** Gemini 分 12 組審查了 `9e316ba` 的 187 個專案檔案與 15 個共用程式庫檔案，並逐次複查程式與測試差異至 `80c0913`。
+FastPdf 每次正式發版前，Claude、Fable、Gemini 至少一方要完成該版全部程式碼及安全審查，並複查修正。記錄審查方、提交範圍、結果、Windows 驗收及發版後核對。每次合併、發佈仍須有相應授權。共用庫沿用自己的規則。
 
-#18 和 FastPdf 1.8.0 正式發佈只需 Claude、Fable、Gemini 其中一方完成審查。Claude 與 Fable 未出具本次意見。後續版本及共用庫的完整審查仍依各庫的 AGENTS.md。
+完整審查依模組分組，核對每個檔案及固定共用庫版本。複查涵蓋上次完成審查後的全部差異。
 
-[fast-common PR #9](https://github.com/cct08311github/fast-common/pull/9) 已對齊 Windows 檔案資訊欄位，Gemini 已複查 `721c7cd` 的程式與測試差異。[共用庫的 Windows 協定測試](https://github.com/cct08311github/fast-common/actions/runs/51944482905/job/160602277433) 13 項全過，包含原檔與副本判定、等待及 C#、Rust 互通。共用庫另有既存的 FastOcr 嚴格隔離測試失敗。FastPdf 僅引用 Fast.Protocol，沒有封裝該讀取程式。
+1.8.1 的獨立程式碼及安全審查由 Gemini 完成。首輪按 14 個模組檢視 `c1c94d5` 的 194 個專案檔案與固定的 15 個共用協定相關檔案，複查至 `bab4965`，再審查 `aff9db9..cb4e354` 的完整變更，之後複查 `cb4e354..70dccdc`。修正並驗證跨程序輪替、正常結束的標記、多層新目錄、不同語系的堆疊過濾、巢狀取消及操作失敗的回報。同一筆紀錄中，重複引用的例外群組只處理一次，混合群組優先記錄第一個實際錯誤。最終提交與文件複核見 [PR #21](https://github.com/cct08311github/fast-pdf/pull/21)。
+
+1.8.0 發佈前，Gemini 分 12 組審查了 `9e316ba` 的 187 個專案檔案與 15 個共用程式庫檔案，並逐次複查程式與測試差異至 `80c0913`。Claude 與 Fable 未出具該版意見。
+
+[fast-common PR #9](https://github.com/cct08311github/fast-common/pull/9) 已對齊 Windows 檔案資訊欄位，Gemini 已複查 `721c7cd` 的程式與測試差異。[共用庫的 Windows 協定測試](https://github.com/cct08311github/fast-common/actions/runs/51944482905/job/160602277433) 13 項全過，包含原檔與副本判定、等待及 C#、Rust 互通。FastOcr 嚴格隔離另見 [共用庫 #10](https://github.com/cct08311github/fast-common/issues/10)。FastPdf 僅引用 Fast.Protocol，沒有封裝該讀取程式。
 
 ## 給 Claude 的協作說明
 
-- 共用庫 PR #9 只合入 `claude/project-thread-j934em`。請保留 `721c7cd` 可供子模組還原。[共用庫交接](https://github.com/cct08311github/fast-common/blob/077db577f4f23de1bd3042372596d8a8cccda085/docs/HANDOFF.md) 記錄檢查結果與待辦，該庫 PR #1、#4 仍由 Claude 處理。其他工具的固定提交沒有跟著更新。
+- 共用庫 PR #9 只合入 `claude/project-thread-j934em`。FastPdf 1.8.1 仍固定 `721c7cd`，請保留該提交供子模組還原。[共用庫 #10 的交接文件](https://github.com/cct08311github/fast-common/blob/ac0fd93babe5e75aeb06ac8884e0e627e8d0406f/docs/HANDOFF.md)（`ac0fd93`）記錄協定檢查、FastOcr 驗收與待辦。該庫 PR #1、#4 仍由 Claude 處理。其他工具的固定提交沒有跟著更新。
 - FastPdf 從 1.8.0 起使用共用協定第 1 版。其他工具先查程式檔的版本資源，確認支援才呼叫 `--capabilities`。依回覆顯示操作，避免把新參數當成檔名。未收到回覆時請勿自動重送。
 - 若要更新共用庫，先比對 `protocol/`、建置設定與授權。以 Windows 協定的原檔、副本、逾時及跨語言測試確認相容，再跑 FastPdf 的 Native AOT 轉交、暫存、頁籤還原及啟動測試。FastPage 的設計和隔離驗證另行協調。
 
 ## 下一步
 
-1. [PR #19](https://github.com/cct08311github/fast-pdf/pull/19) 記錄 1.8.0 的 Windows 驗收與同機啟動時間。合併後另核對 `main` 對應的建置、發佈、ZIP 雜湊與來源證明。測試腳本只能在全新的隔離環境執行。
+1. [PR #21](https://github.com/cct08311github/fast-pdf/pull/21) 保留 1.8.1 的 Windows 驗收與同機比較。[#20](https://github.com/cct08311github/fast-pdf/issues/20) 記錄合併後的 `main` 建置、正式版 ZIP、SHA-256 與來源證明。操作檢查只在全新的隔離環境執行，`check-diagnostics.ps1` 只在 GitHub 託管的 Windows 測試機執行。
 2. 在目標電腦抽查下方仍待確認的項目。
 
 **之後：** PDFium 移到隔離程式 FastPage（設計提案在 fast-common 的 `page/DESIGN.md`，兩邊還沒商定），開檔到第一頁不可變慢。轉 PPT、Excel 使用者提過，尚未確定要做。
@@ -71,4 +79,3 @@
 
 - 沒驗證：真的 Microsoft Word 開啟轉出的檔案、實體印表機、檔案伺服器、標註與編輯結果在 Adobe Reader 與 Edge 的顯示。累積到 1.8 合成一份短清單請使用者測。
 - 已知風險：主程式內的 PDFium 沒有沙箱；程式未簽章；未經第三方檢測。
-- 送 Gemini 審查時依模組拆成約 11 份，每份約 7 到 13 萬 tokens；提示裡要寫出檔名，它才會讀附檔。複查只送差異。

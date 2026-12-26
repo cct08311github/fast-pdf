@@ -167,6 +167,7 @@ internal sealed class WatermarkWindow : ToolWindow
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
         {
             // The picture of the last time may be gone.
+            ProblemLog.Report(ProblemStage.Tool, e);
             _image = null;
             _imagePath = "";
             return Problems.Explain(e);

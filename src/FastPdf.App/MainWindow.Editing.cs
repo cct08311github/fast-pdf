@@ -261,6 +261,7 @@ internal sealed partial class MainWindow
             try { await Change(text); }
             catch (ContentChangeException e)
             {
+                ProblemLog.Report(ProblemStage.Tool, e);
                 if (await Dialogs.ConfirmAsync(this, "這一行不能直接修改", $"{e.Message}\n\n要改用「遮蓋再重打」嗎？會蓋住這一行，再放上你輸入的文字。", "遮蓋再重打", "取消") && _tabs.Contains(tab))
                 {
                     // Going to another tab may have been what finished this card.

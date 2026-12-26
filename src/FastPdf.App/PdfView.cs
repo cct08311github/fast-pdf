@@ -435,8 +435,7 @@ internal sealed partial class PdfView : Control
         }
         catch (Exception e) when (e is InvalidOperationException or IOException)
         {
-            _failed.Add(page);
-            Timing.Log($"page {page + 1} failed: {e.Message}");
+            if (_failed.Add(page) && !pending.Stop.IsCancellationRequested) ProblemLog.Report(ProblemStage.Render, e);
         }
 
         if (_pending.GetValueOrDefault(page) == pending) _pending.Remove(page);

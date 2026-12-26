@@ -36,7 +36,13 @@ internal abstract class ToolWindow : Window
             catch (Exception e)
             {
                 // Nobody waits for a click, so anything that got past here would end the program.
-                Timing.Log($"error in {GetType().Name}: {e.GetType().Name}");
+                var stage = this switch
+                {
+                    PrintWindow => ProblemStage.Print,
+                    BatchWindow => ProblemStage.Batch,
+                    _ => ProblemStage.Tool,
+                };
+                if (!stop.IsCancellationRequested && e is not PdfOpenException { Error: OpenError.Password }) ProblemLog.Report(stage, e);
                 Tell($"沒有完成。{Problems.Explain(e)}");
             }
             finally
@@ -189,13 +195,22 @@ internal sealed class MergeWindow : ToolWindow
             try
             {
                 var document = await PdfDocument.OpenAsync(path, prefetch: false);
-                if (document.IsEncrypted) problems.Add($"{SafeText.FileName(path)}：有加密保護，不能合併。");
-                else _entries.Add(new Entry(path, document.PageCount));
-                await document.CloseAsync();
+                try
+                {
+                    if (document.IsEncrypted) problems.Add($"{SafeText.FileName(path)}：有加密保護，不能合併。");
+                    else _entries.Add(new Entry(path, document.PageCount));
+                }
+                finally { await document.CloseAsync(); }
             }
             catch (PdfOpenException e)
             {
+                if (e.Error != OpenError.Password) ProblemLog.Report(ProblemStage.Open, e);
                 problems.Add($"{SafeText.FileName(path)}：{(e.Error == OpenError.Password ? "有密碼保護，不能合併。" : MainWindow.Explain(e))}");
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or NotSupportedException)
+            {
+                ProblemLog.Report(ProblemStage.Open, e);
+                problems.Add($"{SafeText.FileName(path)}：{Problems.Explain(e)}");
             }
         }
         Tell(problems.Count > 0 ? string.Join('\n', problems.Take(4)) : Total());

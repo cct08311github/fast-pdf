@@ -63,8 +63,8 @@ internal sealed partial class MainWindow : Window
         _panelButton = new ToggleButton { Classes = { "bar" }, Content = Look.Icon(Look.PanelIcon) };
         Describe(_panelButton, "側邊欄", "縮圖、目錄、標註與搜尋（F4）");
         _panelButton.Click += (_, _) => SetPanel(_panelButton.IsChecked == true, null);
-        _save = BarButton("儲存", Look.SaveIcon, "儲存到原檔（Ctrl+S）", SaveCurrentAsync);
-        _print = BarButton("列印", Look.PrintIcon, "列印（Ctrl+P）", PrintAsync);
+        _save = BarButton("儲存", Look.SaveIcon, "儲存到原檔（Ctrl+S）", SaveCurrentAsync, ProblemStage.Save);
+        _print = BarButton("列印", Look.PrintIcon, "列印（Ctrl+P）", PrintAsync, ProblemStage.Print);
         _undo = BarButton(null, Look.UndoIcon, "復原（Ctrl+Z）", UndoAsync);
         _redo = BarButton(null, Look.RedoIcon, "重做（Ctrl+Y）", RedoAsync);
         _search = BarButton(null, Look.SearchIcon, "搜尋（Ctrl+F）", () => { OpenSearch(); return Task.CompletedTask; });
@@ -97,7 +97,7 @@ internal sealed partial class MainWindow : Window
                 ("對照閱讀與比對兩份 PDF…（Ctrl+Shift+D）", CompareAsync), ("匯出螢光筆與筆記…", ExportMarkupsAsync),
                 ("批次處理多個檔案…", BatchAsync),
                 ("搜尋資料夾…（Ctrl+Shift+F）", SearchFolderAsync), ("標註上的姓名…", ChangeAuthorAsync), ("設為預設 PDF 程式…", RegisterAsync), ("取消 PDF 關聯", UnregisterAsync), ("檔案總管與 Outlook 的預覽…", PreviewPaneAsync),
-                ("捲動測試（10 秒）", ScrollTestAsync), ("時間紀錄", ShowLogAsync), ("關於 FastPdf", AboutAsync),
+                ("捲動測試（10 秒）", ScrollTestAsync), ("時間與錯誤紀錄", ShowLogAsync), ("關於 FastPdf", AboutAsync),
             ]);
 
         Describe(_page, "頁碼", "輸入頁碼後按 Enter 跳頁");
@@ -236,11 +236,11 @@ internal sealed partial class MainWindow : Window
         return Look.Face(icon, label);
     }
 
-    private Button BarButton(string? text, string? icon, string tip, Func<Task> action)
+    private Button BarButton(string? text, string? icon, string tip, Func<Task> action, ProblemStage stage = ProblemStage.Command)
     {
         var button = new Button { Classes = { "bar" }, Content = icon is null ? text : Face(text, icon) };
         Describe(button, text ?? tip, tip);
-        button.Click += (_, _) => _ = RunSafely(action);
+        button.Click += (_, _) => _ = RunSafely(action, stage);
         return button;
     }
 
@@ -328,13 +328,13 @@ internal sealed partial class MainWindow : Window
     }
 
     /// <summary>Shows any error to the user, so that a failed action never ends the program or stays silent.</summary>
-    private async Task RunSafely(Func<Task> action)
+    private async Task RunSafely(Func<Task> action, ProblemStage stage = ProblemStage.Command)
     {
         try { await action(); }
         catch (OperationCanceledException) { }
         catch (Exception e)
         {
-            Timing.Log($"error: {e.GetType().Name}");
+            ProblemLog.Report(stage, e);
             await Dialogs.ShowAsync(this, "無法完成", Problems.Explain(e));
         }
     }
@@ -390,9 +390,9 @@ internal sealed partial class MainWindow : Window
         Action? action = (e.KeyModifiers, e.Key) switch
         {
             (control, Key.O) => () => _ = RunSafely(PickFilesAsync),
-            (control, Key.S) when document is not null => () => _ = RunSafely(SaveCurrentAsync),
-            (control | shift, Key.S) when document is not null => () => _ = RunSafely(() => SaveAsAsync(_current!)),
-            (control, Key.P) when _print.IsEnabled => () => _ = RunSafely(PrintAsync),
+            (control, Key.S) when document is not null => () => _ = RunSafely(SaveCurrentAsync, ProblemStage.Save),
+            (control | shift, Key.S) when document is not null => () => _ = RunSafely(() => SaveAsAsync(_current!), ProblemStage.Save),
+            (control, Key.P) when _print.IsEnabled => () => _ = RunSafely(PrintAsync, ProblemStage.Print),
             (control | shift, Key.F) => () => _ = RunSafely(SearchFolderAsync),
             (control | shift, Key.D) => () => _ = RunSafely(CompareAsync),
             (control, Key.F) when document is not null => OpenSearch,

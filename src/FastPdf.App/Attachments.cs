@@ -54,7 +54,7 @@ internal static class Attachments
             foreach (var folder in Directory.GetDirectories(Root))
                 if (!PageTools.SamePath(folder, Session) && !IsInUse(folder)) Remove(folder);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Timing.Log($"old attachments: {e.GetType().Name}"); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { ProblemLog.Report(ProblemStage.Attachment, e); }
     }
 
     private static bool IsInUse(string folder)
@@ -82,6 +82,6 @@ internal static class Attachments
         {
             if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Timing.Log($"attachments not removed: {e.GetType().Name}"); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { ProblemLog.Report(ProblemStage.Attachment, e); }
     }
 }
