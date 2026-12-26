@@ -221,6 +221,7 @@ internal sealed class CompareWindow : Window
         }
         catch (Exception e) when (e is PdfOpenException or IOException or UnauthorizedAccessException or InvalidOperationException)
         {
+            if (!_closed) ProblemLog.Report(ProblemStage.Compare, e);
             problem = $"無法開啟 {SafeText.FileName(path)}。{Problems.Explain(e)}";
         }
         finally
@@ -294,6 +295,7 @@ internal sealed class CompareWindow : Window
         }
         catch (Exception e) when (e is PdfOpenException or IOException or UnauthorizedAccessException or InvalidOperationException)
         {
+            if (!_closed) ProblemLog.Report(ProblemStage.Compare, e);
             problem = Problems.Explain(e);
         }
         finally
@@ -437,7 +439,11 @@ internal sealed class CompareWindow : Window
         _comparing = work.ContinueWith(_ => { }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
         try { result = await work; }
         catch (OperationCanceledException) { problem = "已停止比對。"; }
-        catch (Exception e) when (e is IOException or InvalidOperationException) { problem = $"沒有完成比對。{Problems.Explain(e)}"; }
+        catch (Exception e) when (e is IOException or InvalidOperationException)
+        {
+            if (!_closed && !stop.IsCancellationRequested) ProblemLog.Report(ProblemStage.Compare, e);
+            problem = $"沒有完成比對。{Problems.Explain(e)}";
+        }
         finally { _running = null; }
         if (_closed) return;
         Update();

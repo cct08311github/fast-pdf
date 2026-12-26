@@ -33,19 +33,19 @@ Copy-Item "$fixtures\A.pdf" $temporary
 Copy-Item "$fixtures\E_enc_user.pdf" $locked
 
 New-Item -ItemType Directory $data | Out-Null
-try {
-    [RequestClient]::Check($Program, $version, $data, $kept, $temporary, $locked)
-    if (@(Get-ChildItem -LiteralPath $folder -Force).Count -ne 3 -or
-        (Get-FileHash $kept).Hash -ne (Get-FileHash "$fixtures\features.pdf").Hash -or
-        (Get-FileHash $locked).Hash -ne (Get-FileHash "$fixtures\E_enc_user.pdf").Hash -or
-        (Get-FileHash $temporary).Hash -ne (Get-FileHash "$fixtures\A.pdf").Hash) {
-        throw 'A request changed the input files or created output.'
-    }
+[RequestClient]::Check($Program, $version, $data, $kept, $temporary, $locked)
+if (@(Get-ChildItem -LiteralPath $folder -Force).Count -ne 3 -or
+    (Get-FileHash $kept).Hash -ne (Get-FileHash "$fixtures\features.pdf").Hash -or
+    (Get-FileHash $locked).Hash -ne (Get-FileHash "$fixtures\E_enc_user.pdf").Hash -or
+    (Get-FileHash $temporary).Hash -ne (Get-FileHash "$fixtures\A.pdf").Hash) {
+    throw 'A request changed the input files or created output.'
 }
-finally {
-    if ([Diagnostics.Process]::GetProcessesByName('FastPdf').Length) { throw 'FastPdf is still running.' }
-    foreach ($name in 'state.txt', 'timing.log', 'view.txt') { [IO.File]::Delete("$data\$name") }
-    [IO.Directory]::Delete($data)
+# Only clean a successful run. A failed process can leave a session marker and the original failure must stay visible.
+if ([Diagnostics.Process]::GetProcessesByName('FastPdf').Length) { throw 'FastPdf is still running.' }
+foreach ($name in 'errors.log', 'errors.previous.log', 'active.session', 'recovery.session') {
+    if (Test-Path -LiteralPath "$data\$name") { throw 'Normal requests, refusals or password cancellation left unexpected diagnostics.' }
 }
+foreach ($name in 'state.txt', 'timing.log', 'view.txt') { [IO.File]::Delete("$data\$name") }
+[IO.Directory]::Delete($data)
 "FastPdf $version OK: capabilities, refusal codes, stdout EOF, show, page 2, temporary, restart, tool windows, password cancellation, unchanged files." |
     Tee-Object "$Results\requests.txt"

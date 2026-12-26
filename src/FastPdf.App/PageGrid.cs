@@ -132,7 +132,7 @@ internal sealed class PageGrid : Control
         }
         catch (Exception e) when (e is InvalidOperationException or IOException)
         {
-            _failed.Add(page);
+            if (_failed.Add(page) && !stop.IsCancellationRequested) ProblemLog.Report(ProblemStage.Thumbnail, e);
         }
         if (_pending.GetValueOrDefault(page) == stop) _pending.Remove(page);
         if (!keep)

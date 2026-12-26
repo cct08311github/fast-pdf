@@ -15,6 +15,7 @@ namespace FastPdf.App;
 internal sealed class InboxWindow : Window
 {
     private readonly InboxWatcher _watcher;
+    private (Type? Kind, int Code) _lastProblem;
     private readonly TextBlock _folder = new() { TextTrimming = TextTrimming.PrefixCharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _status = new() { Foreground = Look.QuietInk, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
     private readonly ComboBox _filter = new() { ItemsSource = new[] { "全部", "未讀", "待辦" }, SelectedIndex = 0, MinWidth = 90 };
@@ -83,6 +84,10 @@ internal sealed class InboxWindow : Window
 
     private void Sync()
     {
+        // Filtering the list and retrying a disconnected folder can show the same error many times.
+        var state = (_watcher.Problem?.GetType(), _watcher.Problem?.HResult ?? 0);
+        if (state != _lastProblem && _watcher.Problem is { } error) ProblemLog.Report(ProblemStage.Inbox, error);
+        _lastProblem = state;
         var inbox = _watcher.Inbox;
         var files = inbox.Files;
         var todo = files.Count(f => f.IsToDo);

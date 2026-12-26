@@ -56,9 +56,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $file = 'FastPdf-1.7.1-win-x64.zip'
-          gh release download v1.7.1 --pattern $file --dir artifacts/reference
-          if ($LASTEXITCODE -ne 0 -or (Get-FileHash "artifacts/reference/$file").Hash -ne '183c3d2158d2915c03f441cb0a78fc56f5b9cfe8c7f92252404378ed64e18695') {
+          $file = 'FastPdf-1.8.0-win-x64.zip'
+          gh release download v1.8.0 --pattern $file --dir artifacts/reference
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash "artifacts/reference/$file").Hash -ne '7779957d27865f4e90e36e7c01f3279f0a9221460c45baf39a60706125016f2d') {
             throw 'The reference download does not match the release.'
           }
           Expand-Archive "artifacts/reference/$file" -DestinationPath artifacts/reference
@@ -76,6 +76,15 @@ jobs:
       - name: Show PDF files in the preview pane
         shell: pwsh
         run: ./tools/check-preview.ps1 -Program artifacts/FastPdf/FastPdf.exe -Results artifacts/results/preview
+      # Run after the preview host's check for unexpected Windows crash events.
+      - name: Verify local error and crash diagnostics
+        shell: pwsh
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          dotnet publish tests/DiagnosticProbe -c Release -r win-x64 -p:RestoreLockedMode=true -o artifacts/DiagnosticProbe
+          if ($LASTEXITCODE -ne 0) { throw 'Diagnostic probe build failed.' }
+          ./tools/check-diagnostics.ps1 -Program artifacts/FastPdf/FastPdf.exe -Probe artifacts/DiagnosticProbe/DiagnosticProbe.exe -Results artifacts/results/diagnostics
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:

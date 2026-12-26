@@ -1,0 +1,191 @@
+using System.ComponentModel;
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using FastPdf.App;
+using FastPdf.Engine;
+using Xunit;
+
+namespace FastPdf.Tests;
+
+public sealed class ProblemLogTests : IDisposable
+{
+    private readonly string _folder = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, $"FastPdf_Log_{Guid.NewGuid():N}")).FullName;
+    private string Current => Path.Combine(_folder, "errors.log");
+    private string Previous => Path.Combine(_folder, "errors.previous.log");
+    private string Marker => Path.Combine(_folder, "active.session");
+
+    public void Dispose() => Directory.Delete(_folder, recursive: true);
+
+    private sealed class PrivateException : Exception
+    {
+        public override string Message => throw new InvalidOperationException("Message must not be read");
+        public override string StackTrace => "private-filename.pdf";
+        public override string ToString() => "private-document";
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static PrivateException ThrowPrivate()
+    {
+        try { throw new PrivateException(); }
+        catch (PrivateException error) { return error; }
+    }
+
+    [Fact]
+    public void The_record_has_a_time_version_stage_codes_and_frames_but_no_free_text()
+    {
+        var log = new ProblemLog(_folder);
+        var problem = ThrowPrivate();
+        problem.Data["field"] = "private-document";
+        var inner = new IOException("secret-password\r\nforged-line", problem);
+        log.Handled(ProblemStage.Open, new PdfOpenException(OpenError.Format, inner));
+        var line = Assert.Single(File.ReadAllLines(Current));
+        Assert.True(DateTime.TryParseExact(line.Split(' ')[0], "O", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var time));
+        Assert.Equal(DateTimeKind.Utc, time.Kind);
+        Assert.Contains($"version={typeof(ProblemLog).Assembly.GetName().Version!.ToString(3)}", line);
+        Assert.Contains("kind=Handled stage=Open type=PdfOpenException", line);
+        Assert.Contains("error=Format", line);
+        Assert.Contains($"inner=IOException hr=0x{inner.HResult:X8}", line);
+        Assert.Contains("inner=PrivateException", line);
+        Assert.Contains(nameof(ThrowPrivate), line);
+        Assert.DoesNotContain("private-", line);
+        Assert.DoesNotContain("secret-password", line);
+        Assert.DoesNotContain("forged-line", line);
+        Assert.DoesNotContain(_folder, line);
+        Assert.DoesNotContain(".cs:", line);
+    }
+
+    [Fact]
+    public void Tool_and_system_errors_keep_only_codes()
+    {
+        var log = new ProblemLog(_folder);
+        log.Handled(ProblemStage.Tool, new PageToolException(PageToolError.Failed, @"C:\Users\Private\private-file.pdf"));
+        log.Handled(ProblemStage.Save, new Win32Exception(32, "private-value"));
+        var lines = File.ReadAllLines(Current);
+        Assert.Equal(2, lines.Length);
+        Assert.Contains("error=Failed", lines[0]);
+        Assert.Contains("win32=32", lines[1]);
+        Assert.All(lines, line => Assert.DoesNotContain("private", line, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void Normal_cancellation_and_password_prompts_are_not_errors()
+    {
+        var log = new ProblemLog(_folder);
+        log.Handled(ProblemStage.Open, new PdfOpenException(OpenError.Password));
+        log.Handled(ProblemStage.Render, new TaskCanceledException());
+        Assert.Empty(Directory.GetFiles(_folder));
+    }
+
+    [Fact]
+    public void A_fatal_error_is_synchronous_and_not_reported_twice()
+    {
+        var log = new ProblemLog(_folder);
+        var error = new InvalidOperationException("private-value");
+        log.Fatal(error);
+        Assert.Contains("kind=Fatal stage=Startup", Assert.Single(File.ReadAllLines(Current)));
+        log.Fatal(error);
+        Assert.Single(File.ReadAllLines(Current));
+    }
+
+    [Fact]
+    public void Only_an_absolute_local_folder_can_be_used()
+    {
+        Assert.False(ProblemLog.CanStore("FastPdf"));
+        Assert.False(ProblemLog.CanStore(@"\\example.invalid\share\FastPdf"));
+        Assert.False(ProblemLog.CanStore(@"\\?\UNC\example.invalid\share\FastPdf"));
+        Assert.True(ProblemLog.CanStore(_folder));
+    }
+
+    [Fact]
+    public void The_fatal_callback_can_retry_a_failed_write()
+    {
+        var log = new ProblemLog(_folder);
+        var error = new IOException();
+        using (var other = new FileStream(Current, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            log.Fatal(error);
+            Assert.Equal(0, other.Length);
+        }
+        log.Fatal(error);
+        log.Fatal(error);
+        Assert.Contains("kind=Fatal", Assert.Single(File.ReadAllLines(Current)));
+    }
+
+    [Fact]
+    public void An_interrupted_session_has_a_timestamp_but_normal_and_parallel_sessions_are_quiet()
+    {
+        var first = new ProblemLog(_folder);
+        var second = new ProblemLog(_folder);
+        first.BeginSession();
+        try
+        {
+            Assert.True(File.Exists(Marker));
+            second.BeginSession();
+            second.EndSession();
+            Assert.True(File.Exists(Marker));
+            Assert.False(File.Exists(Current));
+        }
+        finally { first.EndSession(); }
+        Assert.False(File.Exists(Marker));
+        var previous = DateTime.UtcNow.AddMinutes(-3);
+        File.WriteAllBytes(Marker, [.. "FastPdf1"u8, .. BitConverter.GetBytes(previous.Ticks)]);
+        second.BeginSession();
+        try { Assert.Contains($"kind=Interrupted stage=Session previousStart={previous:O}", Assert.Single(File.ReadAllLines(Current))); }
+        finally { second.EndSession(); }
+        first.BeginSession();
+        first.EndSession();
+        Assert.False(File.Exists(Marker));
+        Assert.Single(File.ReadAllLines(Current));
+    }
+
+    [Fact]
+    public void A_damaged_or_unrelated_marker_is_preserved_and_recovery_still_works()
+    {
+        var recovery = Path.Combine(_folder, "recovery.session");
+        var previous = DateTime.UtcNow.AddMinutes(-2);
+        byte[][] unexpected = [[], [1, 2, 3], new byte[16], [.. "FastPdf1"u8, .. BitConverter.GetBytes(-1L)]];
+        foreach (var bytes in unexpected)
+        {
+            File.WriteAllBytes(Marker, bytes);
+            var log = new ProblemLog(_folder);
+            log.BeginSession();
+            try { Assert.Equal(16, new FileInfo(recovery).Length); }
+            finally { log.EndSession(); }
+            Assert.False(File.Exists(recovery));
+            Assert.Equal(bytes, File.ReadAllBytes(Marker));
+        }
+        Assert.False(File.Exists(Current));
+        File.WriteAllBytes(recovery, [.. "FastPdf1"u8, .. BitConverter.GetBytes(previous.Ticks)]);
+        var next = new ProblemLog(_folder);
+        next.BeginSession();
+        next.EndSession();
+        Assert.False(File.Exists(recovery));
+        Assert.Equal(unexpected[^1], File.ReadAllBytes(Marker));
+        Assert.Contains($"kind=Interrupted stage=Session previousStart={previous:O}", Assert.Single(File.ReadAllLines(Current)));
+    }
+
+    [Fact]
+    public void The_log_rotates_and_keeps_only_the_previous_file()
+    {
+        var log = new ProblemLog(_folder);
+        File.WriteAllText(Previous, "old");
+        File.WriteAllBytes(Current, new byte[ProblemLog.Limit]);
+        log.Handled(ProblemStage.Print, new IOException());
+        Assert.Equal(ProblemLog.Limit, new FileInfo(Previous).Length);
+        Assert.InRange(new FileInfo(Current).Length, 1, ProblemLog.Limit);
+        Assert.Contains("stage=Print", Assert.Single(File.ReadAllLines(Current)));
+        Assert.Equal(2, Directory.GetFiles(_folder).Length);
+    }
+
+    [Fact]
+    public void An_unwritable_location_cannot_hide_the_original_failure()
+    {
+        var log = new ProblemLog(Current);
+        File.WriteAllText(Current, "not a directory");
+        log.BeginSession();
+        log.Handled(ProblemStage.Command, new IOException());
+        log.Fatal(new InvalidOperationException());
+        log.EndSession();
+        Assert.Equal("not a directory", File.ReadAllText(Current));
+    }
+}

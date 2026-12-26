@@ -43,7 +43,7 @@ internal static partial class FileDrop
             _ = RevokeDragDrop(handle);
             var result = RegisterDragDrop(handle, pointer);
             Marshal.Release(pointer);
-            if (result < 0) Timing.Log($"drop target refused: {result:X8}");
+            if (result < 0) ProblemLog.ReportCode(ProblemStage.Drop, result);
         }
         finally { Marshal.Release(unknown); }
     }
@@ -93,7 +93,7 @@ internal sealed unsafe partial class DropTarget(nint window, Action<Dropped> dro
         catch (Exception e)
         {
             // No exception may reach the program that the files come from.
-            Timing.Log($"drop failed: {e.GetType().Name} {e.HResult:X8}");
+            ProblemLog.Report(ProblemStage.Drop, e);
             result = new Dropped([], e is IOException or UnauthorizedAccessException
                 ? $"無法暫存附件：{Problems.Explain(e)}" : "沒有收到檔案內容，請先把附件另存新檔再開啟。");
         }

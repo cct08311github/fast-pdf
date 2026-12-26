@@ -136,6 +136,7 @@ internal sealed class ContentsList : Decorator
         catch (OperationCanceledException) { return; }
         catch (Exception e) when (e is InvalidOperationException or IOException)
         {
+            ProblemLog.Report(ProblemStage.Outline, e);
             Child = SidePanel.Message("讀不到這份文件的目錄。");
             return;
         }
@@ -475,9 +476,10 @@ internal sealed class SearchPanel : DockPanel
         {
             return;
         }
-        catch (IOException)
+        catch (IOException e)
         {
             if (_running != stop) return;
+            ProblemLog.Report(ProblemStage.Search, e);
             _status.Text = "檔案讀不到，搜尋中斷。";
             _running = null;
             return;

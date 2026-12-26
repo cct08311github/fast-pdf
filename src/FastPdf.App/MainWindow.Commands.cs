@@ -251,18 +251,24 @@ internal sealed partial class MainWindow
         }
         catch (BackupKeptException e) when (e.IsSaved)
         {
+            ProblemLog.Report(ProblemStage.Save, e);
             Saved(tab, "已儲存");
             await Dialogs.ShowAsync(this, "已儲存，請再確認", $"{tab.Name}\n\n{e.Message}");
             return true;
         }
-        catch (BackupKeptException e) { problem = $"{e.Message}\n\n修改還在這裡，可以另存成新檔案。"; }
-        catch (FileChangedException)
+        catch (BackupKeptException e)
         {
+            ProblemLog.Report(ProblemStage.Save, e);
+            problem = $"{e.Message}\n\n修改還在這裡，可以另存成新檔案。";
+        }
+        catch (FileChangedException e)
+        {
+            ProblemLog.Report(ProblemStage.Save, e);
             problem = "檔案在開啟之後被改過或移走了。為了不蓋掉別人的修改，請另存成新檔案。";
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            Timing.Log($"save failed: {e.GetType().Name} {e.HResult:X8}");
+            ProblemLog.Report(ProblemStage.Save, e);
             problem = $"無法寫回原檔，原檔沒有變動，修改也還在這裡。\n{Problems.Explain(e)}";
         }
         return await Dialogs.ConfirmAsync(this, "沒有儲存", $"{tab.Name}\n\n{problem}", "另存新檔", "返回") && await StoreAsAsync(tab);
@@ -300,7 +306,7 @@ internal sealed partial class MainWindow
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                Timing.Log($"save failed: {e.GetType().Name} {e.HResult:X8}");
+                ProblemLog.Report(ProblemStage.Save, e);
                 // Only this attempt may have found out that the connection is gone. Another place would not help then.
                 if (!incomplete && tab.Document!.IsIncomplete)
                 {
@@ -707,6 +713,9 @@ internal sealed partial class MainWindow
     private async Task ShowLogAsync()
     {
         var lines = File.Exists(Timing.LogPath) ? await File.ReadAllLinesAsync(Timing.LogPath) : [];
-        await Dialogs.ShowAsync(this, "時間紀錄", $"{string.Join('\n', lines.TakeLast(15))}\n\n檔案位置：{Timing.LogPath}");
+        await Dialogs.ShowAsync(this, "時間與錯誤紀錄",
+            "分析錯誤時，請在檔案總管開啟 %LOCALAPPDATA%\\FastPdf，取出 errors.log。\n" +
+            "較早的紀錄可能在 errors.previous.log。沒有發生錯誤時可能沒有這些檔案。\n請勿傳送整個資料夾。\n\n" +
+            $"最近的時間紀錄\n{string.Join('\n', lines.TakeLast(12))}\n\n檔案位置：{Timing.LogPath}");
     }
 }

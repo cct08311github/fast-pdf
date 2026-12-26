@@ -83,7 +83,7 @@ function Measure-Start([string]$Name) {
             Tee-Object "$Results/startup.txt" -Append
     }
     if ($ReferenceProgram) {
-        "$Name median difference from 1.7.1: $($median.candidate - $median.reference) ms" | Tee-Object "$Results/startup.txt" -Append
+        "$Name median difference from 1.8.0: $($median.candidate - $median.reference) ms" | Tee-Object "$Results/startup.txt" -Append
     }
     $used = @(Select-String 'early page used' -LiteralPath "$Results/startup-$Name.log").Count
     "$Name candidate used the page drawn during startup in $used of $Starts runs." | Tee-Object "$Results/startup.txt" -Append

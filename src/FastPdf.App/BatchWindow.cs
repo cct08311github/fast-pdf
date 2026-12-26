@@ -171,22 +171,32 @@ internal sealed class BatchWindow : ToolWindow
         try
         {
             // The first file that opens shows how it will look.
+            PdfOpenException? failed = null;
             foreach (var row in _rows.ToArray())
             {
                 if (!await MainWindow.MayConnectAsync(this, [row.Path], () => IsVisible)) return;
                 try { document = await PdfDocument.OpenAsync(row.Path, prefetch: false); }
-                catch (PdfOpenException) { continue; }
+                catch (PdfOpenException e)
+                {
+                    if (e.Error != OpenError.Password) failed = e;
+                    continue;
+                }
                 break;
             }
             if (document is null)
             {
+                if (failed is not null) ProblemLog.Report(ProblemStage.Batch, failed);
                 Tell("這些檔案都打不開，不能預覽。");
                 return;
             }
             await document.LoadPageSizesAsync();
             if (await new WatermarkWindow(document, 0, _watermark, choosePages: false).ShowDialog<WatermarkChoice?>(this) is { } choice) _watermark = choice.Settings;
         }
-        catch (Exception e) when (e is IOException or InvalidOperationException) { Tell(Problems.Explain(e)); }
+        catch (Exception e) when (e is IOException or InvalidOperationException)
+        {
+            ProblemLog.Report(ProblemStage.Batch, e);
+            Tell(Problems.Explain(e));
+        }
         finally { if (document is not null) await document.CloseAsync(); }
     }
 

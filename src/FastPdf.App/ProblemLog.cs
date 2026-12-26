@@ -1,0 +1,216 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.Text;
+using FastPdf.Engine;
+using Microsoft.Win32.SafeHandles;
+
+namespace FastPdf.App;
+
+internal enum ProblemStage
+{
+    Startup, Session, Ui, Background, Open, Save, Render, Print, Compare, Batch, Search,
+    Attachment, Preview, Tool, Drop, Inbox, Thumbnail, Outline, Command
+}
+
+/// <summary>Local diagnostics only. Never pass exception messages, paths, command arguments or document data to the log.</summary>
+internal sealed partial class ProblemLog(string folder)
+{
+    internal const int Limit = 256 * 1024;
+    private const int MaxFrames = 12;
+    private static ProblemLog? _current;
+    private readonly object _gate = new();
+    private readonly int _mainThread = Environment.CurrentManagedThreadId;
+    private FileStream? _session;
+    private int _fatal;
+
+    [LibraryImport("advapi32")]
+    private static partial int GetTokenInformation(SafeAccessTokenHandle token, int kind, out uint value, uint count, out uint length);
+
+    public static ProblemLog? Install(string? testFolder = null)
+    {
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                // As with the request pipe, never use a UAC-raised process for user diagnostics.
+                using var me = WindowsIdentity.GetCurrent(TokenAccessLevels.Query);
+                const int tokenElevationType = 18;
+                if (GetTokenInformation(me.AccessToken, tokenElevationType, out var type, sizeof(uint), out _) == 0 ||
+                    type is not (1 or 3)) return null;
+            }
+            var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify);
+            var path = testFolder ?? Path.Combine(root, "FastPdf");
+            if (!CanStore(path)) return null;
+            var log = new ProblemLog(path);
+            _current = log;
+            AppDomain.CurrentDomain.UnhandledException += (_, e) => log.Fatal(e.ExceptionObject as Exception);
+            TaskScheduler.UnobservedTaskException += (_, e) =>
+            {
+                var error = e.Exception.InnerExceptions.FirstOrDefault(problem => !Expected(problem));
+                if (error is not null) log.Write("Unobserved", ProblemStage.Background, error);
+            };
+            return log;
+        }
+        catch (Exception) { return null; }
+    }
+
+    public static void Report(ProblemStage stage, Exception error) => _current?.Handled(stage, error);
+    public static void ReportCode(ProblemStage stage, int code) => _current?.Write("Handled", stage, null, code);
+
+    private static bool Expected(Exception error) =>
+        error is OperationCanceledException or PdfOpenException { Error: OpenError.Password };
+
+    internal void Handled(ProblemStage stage, Exception error)
+    {
+        if (!Expected(error)) Write("Handled", stage, error);
+    }
+
+    public void Fatal(Exception? error)
+    {
+        if (Interlocked.Exchange(ref _fatal, 1) != 0) return;
+        var stage = Environment.CurrentManagedThreadId != _mainThread ? ProblemStage.Background :
+            _session is null ? ProblemStage.Startup : ProblemStage.Ui;
+        // Main may rethrow into the runtime handler. Retry only if the original write failed.
+        if (!Write("Fatal", stage, error)) Interlocked.Exchange(ref _fatal, 0);
+    }
+
+    internal static bool CanStore(string path) => Path.IsPathFullyQualified(path) && RequestConnections.IsLocal(path);
+
+    private bool PrepareFolder() => CanStore(folder) && (Directory.CreateDirectory(folder).Attributes & FileAttributes.ReparsePoint) == 0;
+
+    private static bool IsLink(string path)
+    {
+        try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
+        catch (FileNotFoundException) { return false; }
+    }
+
+    // Only the window owner holds this file. A locked file means another window is still alive.
+    // After a native fault or loss of power there may be no exception handler at all.
+    public void BeginSession()
+    {
+        try
+        {
+            if (!PrepareFolder()) return;
+            // Preserve an unrecognised or partially written file. Never fall back when a live window has the lock.
+            if (!TryBegin("active.session")) TryBegin("recovery.session");
+        }
+        catch (Exception) { /* A read-only profile must still be able to open a document. */ }
+    }
+
+    private bool TryBegin(string name)
+    {
+        var path = Path.Combine(folder, name);
+        if (IsLink(path)) return false;
+        var exists = File.Exists(path);
+        FileStream? marker = null;
+        try
+        {
+            marker = new FileStream(path, exists ? FileMode.Open : FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+            ReadOnlySpan<byte> signature = "FastPdf1"u8;
+            Span<byte> stamp = stackalloc byte[16];
+            if (exists)
+            {
+                if (marker.Length != stamp.Length) return false;
+                marker.ReadExactly(stamp);
+                var ticks = BitConverter.ToInt64(stamp[signature.Length..]);
+                if (!stamp.StartsWith(signature) || ticks <= 0 || ticks > DateTime.MaxValue.Ticks) return false;
+                Write("Interrupted", ProblemStage.Session, null, previousStart: new DateTime(ticks, DateTimeKind.Utc));
+            }
+            signature.CopyTo(stamp);
+            BitConverter.TryWriteBytes(stamp[signature.Length..], DateTime.UtcNow.Ticks);
+            marker.Position = 0;
+            marker.Write(stamp);
+            marker.Flush();
+            _session = marker;
+            marker = null;
+            return true;
+        }
+        finally { try { marker?.Dispose(); } catch (Exception) { } }
+    }
+
+    public void EndSession()
+    {
+        var marker = Interlocked.Exchange(ref _session, null);
+        if (marker is null) return;
+        try
+        {
+            // Clear while we still own it, so a failed delete cannot look like a crash.
+            var path = marker.Name;
+            using (marker) marker.SetLength(0);
+            if (CanStore(folder) && !IsLink(folder) && !IsLink(path)) File.Delete(path);
+        }
+        catch (Exception) { }
+    }
+
+    private bool Write(string kind, ProblemStage stage, Exception? error, int? code = null, DateTime? previousStart = null)
+    {
+        try
+        {
+            var version = typeof(ProblemLog).Assembly.GetName().Version?.ToString(3) ?? "unknown";
+            var line = new StringBuilder(string.Create(CultureInfo.InvariantCulture,
+                $"{DateTime.UtcNow:O} version={version} kind={kind} stage={stage}"));
+            if (previousStart is { } previous) line.Append(" previousStart=").Append(previous.ToString("O", CultureInfo.InvariantCulture));
+            if (code is { } value) line.Append(CultureInfo.InvariantCulture, $" code=0x{value:X8}");
+            for (var depth = 0; depth < 3 && error is not null; depth++, error = error.InnerException)
+            {
+                var type = error.GetType().Name;
+                line.Append(depth == 0 ? " type=" : " inner=").Append(IsIdentifier(type) ? type : "Exception");
+                line.Append(CultureInfo.InvariantCulture, $" hr=0x{error.HResult:X8}");
+                if (error is Win32Exception win) line.Append(CultureInfo.InvariantCulture, $" win32={win.NativeErrorCode}");
+                if (error is PdfOpenException pdf) line.Append(" error=").Append(pdf.Error);
+                if (error is PageToolException tool) line.Append(" error=").Append(tool.Error);
+                line.Append(" stack=").Append(Frames(error));
+            }
+            var bytes = Encoding.UTF8.GetBytes(line.AppendLine().ToString());
+            if (!Monitor.TryEnter(_gate, 250)) return false;
+            try
+            {
+                if (!PrepareFolder()) return false;
+                var file = new FileInfo(Path.Combine(folder, "errors.log"));
+                if (IsLink(file.FullName)) return false;
+                if (file.Exists && file.Length + bytes.Length > Limit)
+                {
+                    var previousFile = Path.Combine(folder, "errors.previous.log");
+                    if (IsLink(previousFile)) return false;
+                    File.Move(file.FullName, previousFile, overwrite: true);
+                }
+                using var output = new FileStream(file.FullName, FileMode.Append, FileAccess.Write, FileShare.Read);
+                output.Write(bytes);
+                if (kind == "Fatal") output.Flush(flushToDisk: true);
+                return true;
+            }
+            finally { Monitor.Exit(_gate); }
+        }
+        catch (Exception) { return false; } // Logging must not turn a recoverable error into a crash.
+    }
+
+    private static bool IsIdentifier(string name) => name.Length is > 0 and <= 150 &&
+        name.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '+' or '<' or '>' or '`' or '-');
+
+    private static string Frames(Exception error)
+    {
+        try
+        {
+            var trace = new StackTrace(error, fNeedFileInfo: false);
+            var labels = new List<string>();
+            for (var i = 0; i < Math.Min(trace.FrameCount, MaxFrames); i++)
+            {
+                if (trace.GetFrame(i) is not { } frame) continue;
+                // Ask the runtime for a frame, never for an exception's free-form StackTrace or ToString().
+                var text = new StackTrace(frame).ToString().Trim();
+                var end = text.IndexOf('(');
+                if (end > 3 && text.StartsWith("at ", StringComparison.Ordinal) && IsIdentifier(text[3..end]))
+                    labels.Add(text[3..end]);
+                else if (frame.GetNativeImageBase() is var image && image != 0 &&
+                         frame.GetNativeIP() - image is var offset && offset > 0 && offset <= int.MaxValue)
+                    labels.Add($"rva+{offset:X}");
+            }
+            if (labels.Count > 0) return string.Join('|', labels);
+        }
+        catch (Exception) { /* Optimized native builds may have no method metadata. */ }
+        return "-";
+    }
+}

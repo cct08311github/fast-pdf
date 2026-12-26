@@ -34,6 +34,18 @@ internal static partial class Program
         Timing.MarkStart();
         var refused = OperatingSystem.IsWindows() ? ProcessHardening.Apply() : [];
         if (OperatingSystem.IsWindows() && PreviewPane.RunCommand(args) is { } result) return result;
+        // The elevated preview commands must never write to a user folder. A self-test has its own results.
+        var log = args is ["--selftest", _, ..] ? null : ProblemLog.Install();
+        try { return Run(args, refused, log); }
+        catch (Exception e)
+        {
+            log?.Fatal(e);
+            throw;
+        }
+    }
+
+    private static int Run(string[] args, IReadOnlyList<string> refused, ProblemLog? log)
+    {
         // These are commands, never file names. --request must have exclusive use of the standard handles.
         if (args is ["--capabilities" or "--request", _, ..]) return 2;
         if (args is ["--capabilities"])
@@ -48,6 +60,7 @@ internal static partial class Program
         using var instance = options.SelfTestFolder is null && OperatingSystem.IsWindows() ? new SingleInstance() : null;
         if (OperatingSystem.IsWindows() && instance?.Start(options.Files, requested) is { } exit) return exit;
 
+        log?.BeginSession();
         if (refused.Count > 0) Timing.Log($"protections refused by Windows: {string.Join(", ", refused)}");
         var state = options.SelfTestFolder is null ? AppState.Load() : new AppState();
         // Exclude a requested startup file from the check for missing tabs just like a double-clicked file.
@@ -56,10 +69,12 @@ internal static partial class Program
         options = options with { Settings = ViewSettings.Load(), StartFile = start };
         if (start is { } file && RequestConnections.IsLocal(file))
             options.Preload = EarlyPage.Start(file, options.Settings, state.Find(file));
-        return AppBuilder.Configure(() => new FastPdfApp(options, state, instance))
+        var code = AppBuilder.Configure(() => new FastPdfApp(options, state, instance))
             .UsePlatformDetect()
             .With(WindowsDrawing())
             .StartWithClassicDesktopLifetime(args, ShutdownMode.OnMainWindowClose);
+        log?.EndSession();
+        return code;
     }
 
     /// <summary>
@@ -95,7 +110,7 @@ internal sealed class FastPdfApp(StartOptions options, AppState state, SingleIns
     private void OnUnhandled(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
         e.Handled = true;
-        Timing.Log($"unexpected: {e.Exception.GetType().Name}");
+        ProblemLog.Report(ProblemStage.Ui, e.Exception);
         if (_isTelling || Environment.TickCount64 < _quietUntil || ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime { MainWindow: { IsVisible: true } window }) return;
         _ = TellAsync(window, e.Exception);
     }

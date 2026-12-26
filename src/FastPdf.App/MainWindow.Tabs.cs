@@ -293,11 +293,13 @@ internal sealed partial class MainWindow
         }
         catch (PdfOpenException e)
         {
+            ProblemLog.Report(ProblemStage.Open, e);
             tab.Problem = Explain(e);
         }
         catch (Exception e)
         {
             // Without a reason on the tab, showing it again would only try again, without end.
+            ProblemLog.Report(ProblemStage.Open, e);
             tab.Problem = Problems.Explain(e);
         }
         finally

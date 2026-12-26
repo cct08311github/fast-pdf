@@ -88,7 +88,11 @@ internal sealed class StampWindow : ToolWindow
     private Row ToRow(Stamp stamp)
     {
         try { return new Row(stamp, ToBitmap(_store.Picture(stamp))); }
-        catch (InvalidOperationException) { return new Row(stamp with { Name = $"{stamp.Name}（圖片打不開）" }, null); }
+        catch (InvalidOperationException e)
+        {
+            ProblemLog.Report(ProblemStage.Tool, e);
+            return new Row(stamp with { Name = $"{stamp.Name}（圖片打不開）" }, null);
+        }
     }
 
     public static Image Smooth(Image image)
@@ -136,7 +140,11 @@ internal sealed class StampWindow : ToolWindow
             });
             Added(_store.Add(Path.GetFileNameWithoutExtension(path), DefaultWidth, image));
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException) { Tell($"沒有加入。{Problems.Explain(e)}"); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            ProblemLog.Report(ProblemStage.Tool, e);
+            Tell($"沒有加入。{Problems.Explain(e)}");
+        }
     }
 
     private static bool HasClearParts(WatermarkImage image)
@@ -151,7 +159,11 @@ internal sealed class StampWindow : ToolWindow
     {
         if (await new StampTextWindow().ShowDialog<StampText?>(this) is not { } text) return;
         try { Added(_store.Add(string.Join(" ", text.Lines(DateTime.Today).Where(l => l.Length > 0)), DefaultWidth, text)); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException) { Tell($"沒有加入。{Problems.Explain(e)}"); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            ProblemLog.Report(ProblemStage.Tool, e);
+            Tell($"沒有加入。{Problems.Explain(e)}");
+        }
     }
 
     private void Added(Stamp stamp)
@@ -166,7 +178,11 @@ internal sealed class StampWindow : ToolWindow
     {
         if (Chosen is not { } row || !await Dialogs.ConfirmAsync(this, "移除印章", $"要從清單移除「{SafeText.Line(row.Stamp.Name)}」嗎？已經蓋在 PDF 上的不受影響。", "移除", "取消")) return;
         try { _store.Remove(row.Stamp); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Tell(Problems.Explain(e)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            ProblemLog.Report(ProblemStage.Tool, e);
+            Tell(Problems.Explain(e));
+        }
         _rows.Remove(row);
     }
 

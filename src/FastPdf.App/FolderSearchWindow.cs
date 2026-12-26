@@ -170,10 +170,15 @@ internal sealed class FolderSearchWindow : Window
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
         {
+            if (!ct.IsCancellationRequested) ProblemLog.Report(ProblemStage.Search, e);
             _status.Text = $"搜尋中斷。{Problems.Explain(e)}";
         }
         if (problems.Count == 0) return;
         _rows.Add(new Row(null, null, "沒有搜尋到的項目"));
+        // A single inaccessible folder can produce many failures. Report one cause before building the rows.
+        if (!ct.IsCancellationRequested &&
+            problems.Find(f => f.Problem is not null and not OperationCanceledException and not PdfOpenException { Error: OpenError.Password })?.Problem is { } error)
+            ProblemLog.Report(ProblemStage.Search, error);
         foreach (var problem in problems) _rows.Add(new Row(problem, null));
     }
 

@@ -118,6 +118,7 @@ internal sealed class PersonalDataWindow : ToolWindow
         catch (OperationCanceledException) { return; }
         catch (IOException e)
         {
+            if (!_closed.IsCancellationRequested) ProblemLog.Report(ProblemStage.Search, e);
             Tell($"尋找中斷。{Problems.Explain(e)}");
             return;
         }

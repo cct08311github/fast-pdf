@@ -36,7 +36,13 @@ internal abstract class ToolWindow : Window
             catch (Exception e)
             {
                 // Nobody waits for a click, so anything that got past here would end the program.
-                Timing.Log($"error in {GetType().Name}: {e.GetType().Name}");
+                var stage = this switch
+                {
+                    PrintWindow => ProblemStage.Print,
+                    BatchWindow => ProblemStage.Batch,
+                    _ => ProblemStage.Tool,
+                };
+                if (!stop.IsCancellationRequested && e is not PdfOpenException { Error: OpenError.Password }) ProblemLog.Report(stage, e);
                 Tell($"沒有完成。{Problems.Explain(e)}");
             }
             finally
@@ -195,6 +201,7 @@ internal sealed class MergeWindow : ToolWindow
             }
             catch (PdfOpenException e)
             {
+                if (e.Error != OpenError.Password) ProblemLog.Report(ProblemStage.Open, e);
                 problems.Add($"{SafeText.FileName(path)}：{(e.Error == OpenError.Password ? "有密碼保護，不能合併。" : MainWindow.Explain(e))}");
             }
         }
