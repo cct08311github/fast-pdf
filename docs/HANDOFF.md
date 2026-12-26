@@ -1,8 +1,8 @@
 # FastPdf 交接
 
-**接力棒：** 可接手。上一棒：Claude（2026-12-24）。工作分支：尚未建立。
+**接力棒：** 進行中。Codex 於 2026-12-26 16:35（UTC+8）接手 [#18](https://github.com/cct08311github/fast-pdf/issues/18)，工作分支為 `codex/18-tool-requests`。上一棒為 Claude（2026-12-24）。
 
-最後更新：2026-12-24，Claude。接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。
+最後更新於 2026-12-26，Codex。接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。
 
 ## 現況
 
