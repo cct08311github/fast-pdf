@@ -53,6 +53,37 @@ public sealed class ToolRequestTests
         Assert.Equal(files, open.Files.Select(place => place.Path));
     }
 
+    [Fact]
+    public async Task A_local_startup_file_is_not_also_queued_and_every_other_open_is_delivered_once()
+    {
+        var plain = new OpenAction([new(First.Path)]);
+        foreach (var (action, local) in new[]
+        {
+            (plain, true), (plain, false),
+            (new OpenAction([new Place(First.Path, Page: 2)]), true),
+            (new OpenAction([new Place(First.Path)], Temporary: true), true),
+            (new OpenAction([new Place(First.Path), new Place(Second.Path)]), true)
+        })
+        {
+            var receiver = new ToolRequests();
+            var (answer, first) = receiver.PrepareStart(action, _ => local);
+            Assert.Equal(Code.Taken, answer.Code);
+            receiver.Stop();
+            var queued = new List<RequestAction>();
+            await foreach (var pending in receiver.ReadAllAsync()) queued.Add(pending);
+            if (local && ReferenceEquals(action, plain))
+            {
+                Assert.Equal(First.Path, first);
+                Assert.Empty(queued);
+            }
+            else
+            {
+                Assert.Null(first);
+                Assert.Same(action, Assert.Single(queued));
+            }
+        }
+    }
+
     [Theory]
     [InlineData(Delivery.Answered, false)]
     [InlineData(Delivery.NoAnswer, false)]

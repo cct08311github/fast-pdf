@@ -24,15 +24,14 @@ internal sealed partial class SingleInstance : IDisposable
                 var (request, result) = StandardRequest.Read(FastProgram.FastPdf, Requests.Offers);
                 if (request is null) return result;
                 input = request;
-                // Reserve the first request before other callers can reach the server. A local startup
-                // file goes straight to OpenStartTabs, never through the queue as a second open.
-                if (input.Action is OpenAction { Temporary: false, Files: [{ Page: null } file] } && RequestConnections.IsLocal(file.Path))
-                    FirstLocalFile = file.Path;
-                else if (Requests.Enqueue(input.Action).Code != Code.Taken)
+                // Reserve the first request before other callers can reach the server.
+                var (answer, first) = Requests.PrepareStart(input.Action, RequestConnections.IsLocal);
+                if (answer.Code != Code.Taken)
                 {
-                    input.Reply(new Answer(Code.Busy));
+                    input.Reply(answer);
                     return 0;
                 }
+                FirstLocalFile = first;
             }
 
             _server = new PipeServer(FastProgram.FastPdf, Requests);

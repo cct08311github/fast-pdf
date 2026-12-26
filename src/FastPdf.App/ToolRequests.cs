@@ -22,7 +22,13 @@ internal sealed class ToolRequests : IReceiver
 
     public ValueTask<Answer> Take(RequestAction action) => new(Enqueue(action));
 
-    public Answer Enqueue(RequestAction action)
+    /// <summary>Use the early drawing path or the queue, never both for the same request.</summary>
+    internal (Answer Answer, string? FirstFile) PrepareStart(RequestAction action, Func<string, bool> isLocal) =>
+        action is OpenAction { Temporary: false, Files: [{ Page: null } file] } && isLocal(file.Path)
+            ? (new Answer(Code.Taken), file.Path)
+            : (Enqueue(action), null);
+
+    private Answer Enqueue(RequestAction action)
     {
         var queued = action is ShowAction show ? _show.Writer.TryWrite(show) : _pending.Writer.TryWrite(action);
         return new(queued ? Code.Taken : Code.Busy);

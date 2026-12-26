@@ -206,7 +206,7 @@ internal sealed partial class MainWindow : Window
             await Task.WhenAny(_firstPage.Task, Task.Delay(500));
         if (_windowClosed) return;
         SaveState();
-        StartInbox(Path.Combine(AppState.Folder, "inbox.txt"));
+        EnsureInbox();
         _ = Task.Run(Attachments.RemoveOld);
         _ = Task.Run(PdfDocument.RemoveOldTemporaryFiles);
     }
