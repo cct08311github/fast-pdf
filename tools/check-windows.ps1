@@ -81,6 +81,7 @@ function Measure-Start([string]$Name) {
     }
     $used = @(Select-String 'early page used' -LiteralPath "$Results/startup-$Name.log").Count
     "$Name candidate used the page drawn during startup in $used of $Starts runs." | Tee-Object "$Results/startup.txt" -Append
+    if ($ReferenceProgram -and $used -eq 0) { throw "The $Name comparison never used the page drawn during startup." }
 }
 
 $printer = Get-Printer -ErrorAction SilentlyContinue | Where-Object Name -eq 'Microsoft Print to PDF'
