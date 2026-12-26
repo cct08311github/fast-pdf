@@ -60,6 +60,13 @@ public sealed class ProblemLogTests : IDisposable
         Assert.Equal("FastPdf.Work.Run", ProblemLog.FrameName("at FastPdf.Work.Run(Int32 argument) in private.cs:line 5"));
         Assert.Equal("FastPdf.Work.Run", ProblemLog.FrameName("於 FastPdf.Work.Run(Int32 argument)"));
         Assert.Equal("FastPdf.Work.Run", ProblemLog.FrameName("在 FastPdf.Work.Run()"));
+        Assert.Equal("FastPdf.Work.Run", ProblemLog.FrameName("위치: FastPdf.Work.Run()"));
+        Assert.Equal("FastPdf.Work.Run", ProblemLog.FrameName("konum: FastPdf.Work.Run()"));
+        Assert.Equal("FastPdf.Work.Run", ProblemLog.FrameName(new string('a', 32) + " FastPdf.Work.Run()"));
+        Assert.Null(ProblemLog.FrameName(new string('a', 33) + " FastPdf.Work.Run()"));
+        Assert.Null(ProblemLog.FrameName(" FastPdf.Work.Run()"));
+        Assert.Null(ProblemLog.FrameName("D: private.pdf(3)"));
+        Assert.Null(ProblemLog.FrameName("at:: FastPdf.Work.Run()"));
         Assert.Equal("FastPdf.Work.Run", ProblemLog.FrameName("FastPdf.Work.Run()"));
         Assert.Null(ProblemLog.FrameName("at List<String, Int32>.Add()"));
         Assert.Null(ProblemLog.FrameName("at D:\\private folder\\file.pdf(3)"));
@@ -103,6 +110,26 @@ public sealed class ProblemLogTests : IDisposable
         Assert.DoesNotContain("private-value", record);
         log.Fatal(new AggregateException(expected));
         Assert.Contains("kind=Fatal", File.ReadAllLines(Current)[1]);
+    }
+
+    [Fact]
+    public void Handled_groups_keep_one_real_failure_or_an_empty_group_without_free_text()
+    {
+        var log = new ProblemLog(_folder);
+        var empty = new AggregateException("private-group");
+        log.Handled(ProblemStage.Command, empty);
+        log.Handled(ProblemStage.Open, new AggregateException(new TaskCanceledException(), empty));
+        var cancelled = new AggregateException(new TaskCanceledException());
+        for (var i = 0; i < 12; i++) cancelled = new AggregateException(cancelled, cancelled);
+        log.Handled(ProblemStage.Background, cancelled);
+        log.Handled(ProblemStage.Save, new AggregateException(cancelled, empty,
+            new AggregateException(new IOException("private-value"), new InvalidOperationException())));
+        var lines = File.ReadAllLines(Current);
+        Assert.Equal(3, lines.Length);
+        Assert.Contains("kind=Handled stage=Command type=AggregateException", lines[0]);
+        Assert.Contains("kind=Handled stage=Open type=AggregateException", lines[1]);
+        Assert.Contains("kind=Handled stage=Save type=IOException", lines[2]);
+        Assert.All(lines, line => Assert.DoesNotContain("private", line, StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]

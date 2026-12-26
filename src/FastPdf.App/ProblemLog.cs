@@ -61,6 +61,27 @@ internal sealed partial class ProblemLog(string folder)
     private static bool Expected(Exception error) =>
         error is OperationCanceledException or PdfOpenException { Error: OpenError.Password };
 
+    // Keep one cause per event. Flatten would discard empty groups, which are not cancellations.
+    private static Exception? FirstFailure(Exception error)
+    {
+        if (error is not AggregateException group) return Expected(error) ? null : error;
+        AggregateException? empty = null;
+        var groups = new Queue<AggregateException>();
+        var visited = new HashSet<AggregateException>(ReferenceEqualityComparer.Instance);
+        groups.Enqueue(group);
+        while (groups.TryDequeue(out var current))
+        {
+            if (!visited.Add(current)) continue; // A task failure may be shared by several groups.
+            if (current.InnerExceptions.Count == 0) empty ??= current;
+            foreach (var cause in current.InnerExceptions)
+            {
+                if (cause is AggregateException nested) groups.Enqueue(nested);
+                else if (!Expected(cause)) return cause;
+            }
+        }
+        return empty;
+    }
+
     internal void Handled(ProblemStage stage, Exception error) => Write("Handled", stage, error);
     internal void Unobserved(AggregateException error) => Write("Unobserved", ProblemStage.Background, error);
 
@@ -163,12 +184,11 @@ internal sealed partial class ProblemLog(string folder)
     {
         try
         {
-            // A task group may contain both ordinary cancellations and a failure. Never filter a fatal event.
+            // Never filter a fatal event, even if the terminating exception represents cancellation.
             if (error is not null && kind != "Fatal")
             {
-                if (error is AggregateException group)
-                    error = group.Flatten().InnerExceptions.FirstOrDefault(problem => !Expected(problem));
-                if (error is null || Expected(error)) return true;
+                error = FirstFailure(error);
+                if (error is null) return true;
             }
             var version = typeof(ProblemLog).Assembly.GetName().Version?.ToString(3) ?? "unknown";
             var line = new StringBuilder(string.Create(CultureInfo.InvariantCulture,
@@ -222,7 +242,14 @@ internal sealed partial class ProblemLog(string folder)
         var name = text[..end];
         var start = name.IndexOf(' ') + 1;
         // The runtime prefix may be localized. Only the method name after it can reach the file.
-        if (start > 0 && (start is < 2 or > 33 || !name[..(start - 1)].All(char.IsLetter))) return null;
+        if (start > 0)
+        {
+            if (start is < 2 or > 33) return null;
+            var prefix = name[..(start - 1)];
+            // Allow a localized label ending in a colon, but never a drive letter.
+            if (prefix.Length >= 3 && prefix.EndsWith(':')) prefix = prefix[..^1];
+            if (!prefix.All(char.IsLetter)) return null;
+        }
         name = name[start..];
         return IsIdentifier(name) ? name : null;
     }
