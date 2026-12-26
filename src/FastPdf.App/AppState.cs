@@ -108,8 +108,8 @@ internal sealed class AppState
 
     private static string Write(PdfColor color) => $"{color.R:X2}{color.G:X2}{color.B:X2}";
 
-    /// <summary>Keep an ordinary tab's prior restore entry if a temporary request reused it, without recording the visit.</summary>
-    internal List<string> Snapshot(IEnumerable<DocTab> tabs, DocTab? current)
+    /// <summary>Capture the current selection and position before a temporary visit changes the view.</summary>
+    internal void RememberSession(IEnumerable<DocTab> tabs, DocTab? current)
     {
         var previous = Tabs.ToHashSet(StringComparer.OrdinalIgnoreCase);
         Tabs = [];
@@ -119,8 +119,13 @@ internal sealed class AppState
             Tabs.Add(tab.Path);
             Remember(tab);
         }
-        var selected = current is { Temporary: false } ? current.Path : CurrentTab;
+        var selected = current is { Temporary: false, NeedsConnectionCheck: false } ? current.Path : CurrentTab;
         CurrentTab = selected is not null && Tabs.Contains(selected, StringComparer.OrdinalIgnoreCase) ? selected : null;
+    }
+
+    internal List<string> Snapshot(IEnumerable<DocTab> tabs, DocTab? current)
+    {
+        RememberSession(tabs, current);
         var lines = new List<string> { $"author\t{Author}", $"panel\t{(PanelOpen ? 1 : 0)}" };
         lines.AddRange(Colors.Select(c => $"color\t{c.Key}\t{Write(c.Value)}"));
         lines.Add(string.Create(CultureInfo.InvariantCulture, $"text\t{Text.Size:0.#}\t{Write(Text.Color)}\t{(Text.Bold ? 1 : 0)}"));

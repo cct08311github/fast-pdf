@@ -21,7 +21,7 @@ public static class RequestClient
         if (!GetTokenInformation(user.AccessToken, 18, out var elevation, 4, out _) || elevation is not (1 or 3))
             throw new InvalidOperationException("Requests require a token that is not elevated by UAC.");
 
-        void Run(string argument, Action<Process> check)
+        void Run(string argument, Action<Process> check, int expectedExit = 0)
         {
             var redirect = argument.Length != 0;
             using var process = Process.Start(new ProcessStartInfo(program, argument)
@@ -33,7 +33,7 @@ public static class RequestClient
             {
                 check(process);
                 if (!process.WaitForExit(8000)) throw new TimeoutException($"{argument} did not exit.");
-                if (process.ExitCode != 0) throw new InvalidOperationException($"{argument} exited with {process.ExitCode}.");
+                if (process.ExitCode != expectedExit) throw new InvalidOperationException($"{argument} exited with {process.ExitCode}.");
             }
             finally
             {
@@ -56,6 +56,8 @@ public static class RequestClient
 
         void Send(string action, object fields, int code = 0) =>
             Run("--request", p => Request(p, action, fields, code));
+        foreach (var invalid in new[] { "--request extra", "--capabilities extra" })
+            Run(invalid, p => p.StandardInput.Close(), 2);
         Run("--request", p => Reply(p, Array.Empty<byte>(), "", 1));
         Run("--request", p => Reply(p, new byte[] { 0xff }, "", 1));
         Run("--request", p => Reply(p, new byte[1048577], "", 2));
@@ -114,6 +116,21 @@ public static class RequestClient
         {
             var main = Rendered(p, kept, 3);
             CheckState();
+            // The sender must get its reply before the viewer has an answer to the confirmation.
+            Send("open", new { files = Enumerable.Repeat(new { path = temporary }, 101).ToArray(), temporary = true });
+            const string question = "開啟多份文件";
+            Wait(p, question, () => Window(p, question) != IntPtr.Zero && !IsWindowEnabled(main));
+            Send("find", new { text = "queued" });
+            Send("show", new { });
+            if (Window(p, "搜尋資料夾") != IntPtr.Zero || IsWindowEnabled(main))
+                throw new InvalidDataException("A request bypassed the confirmation.");
+            Post(p, Window(p, question), 0x10);
+            Wait(p, "queued find", () => Window(p, "搜尋資料夾") != IntPtr.Zero && IsWindowEnabled(main));
+            Post(p, Window(p, "搜尋資料夾"), 0x10);
+            Wait(p, "close queued find", () => Window(p, "搜尋資料夾") == IntPtr.Zero);
+            if (Window(p, Path.GetFileName(kept) + " - FastPdf") != main)
+                throw new InvalidDataException("Declining the request changed the selected tab.");
+            Console.WriteLine("Prompt, cancellation and queued request passed.");
             void Tool(string action, object fields, string title)
             {
                 Send(action, fields);

@@ -50,11 +50,8 @@ internal sealed partial class MainWindow
     private static void BringForward(Window window)
     {
         if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
-        while (window.OwnedWindows.LastOrDefault(w => w.IsVisible && w.IsDialog) is { } dialog)
-        {
-            window = dialog;
-            if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
-        }
+        if (PendingDialog(window) is { } dialog) window = dialog;
+        if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
         window.Activate();
     }
 

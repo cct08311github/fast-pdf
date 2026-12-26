@@ -30,6 +30,33 @@ public sealed class PageRangeTests
         Assert.Equal("5 1-3 3 2 9-10", string.Join(' ', PageRanges.Join([5, 1, 2, 3, 3, 2, 9, 10])));
 }
 
+public sealed class MergeInputTests
+{
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task Permission_is_checked_at_each_open_and_before_the_page_tool_reopens_files(int stopAt)
+    {
+        var inputs = new[] { "A.pdf", "B.pdf" }.Select(name => Path.Combine(AppContext.BaseDirectory, "fixtures", name)).ToArray();
+        var output = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.pdf");
+        var calls = new List<string[]>();
+        Task Check(string[] paths)
+        {
+            calls.Add(paths);
+            if (calls.Count == stopAt) throw new OperationCanceledException();
+            return Task.CompletedTask;
+        }
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            new PageTools("missing.exe").MergeAsync(inputs, output, false, TestContext.Current.CancellationToken, Check));
+        Assert.Equal(stopAt, calls.Count);
+        Assert.Equal([inputs[0]], calls[0]);
+        if (stopAt >= 2) Assert.Equal([inputs[1]], calls[1]);
+        if (stopAt == 3) Assert.Equal(inputs, calls[2]);
+        Assert.False(File.Exists(output));
+    }
+}
+
 /// <summary>These need qpdf: set FASTPDF_TEST_QPDF to its full path.</summary>
 public sealed class PageToolsTests : IDisposable
 {

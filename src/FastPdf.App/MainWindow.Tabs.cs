@@ -119,6 +119,8 @@ internal sealed partial class MainWindow
     /// <summary>Use the existing document, including its edits. The first occurrence of a file sets its page.</summary>
     internal DocTab OpenRequested(Fast.Protocol.OpenAction request)
     {
+        // Scrolling and switching tabs do not write state immediately.
+        _state.RememberSession(_tabs, _current);
         // Paths have already been checked. Index them once, since one request can name thousands of files.
         var tabs = new Dictionary<string, DocTab>(StringComparer.OrdinalIgnoreCase);
         foreach (var tab in _tabs) tabs.TryAdd(tab.Path, tab);
@@ -214,22 +216,22 @@ internal sealed partial class MainWindow
         LastFirstPageMs = null;
         try
         {
-            // Never retain an old drive mapping or a server's connection status across a delayed open or retry.
-            if (tab.NeedsConnectionCheck || loading is null && !RequestConnections.IsLocal(tab.Path))
-            {
-                if (!IsVisible) await WaitUntilShown();
-                if (!CanAskFor(tab) || !await MayConnectAsync(this, [tab.Path], () => CanAskFor(tab)))
-                {
-                    tab.NeedsConnectionCheck = true;
-                    tab.Problem = "尚未連線至檔案伺服器。要開啟這份文件，請按「再試一次」。";
-                    return;
-                }
-                tab.NeedsConnectionCheck = false;
-            }
             PdfDocument document;
             string? password = null;
             for (var attempt = 0; ; attempt++)
             {
+                // A delayed load or password retry may now point at a different server.
+                if (tab.NeedsConnectionCheck || loading is null && !RequestConnections.IsLocal(tab.Path))
+                {
+                    if (!IsVisible) await WaitUntilShown();
+                    if (!CanAskFor(tab) || !await MayConnectAsync(this, [tab.Path], () => CanAskFor(tab)))
+                    {
+                        tab.NeedsConnectionCheck = true;
+                        tab.Problem = "尚未連線至檔案伺服器。要開啟這份文件，請按「再試一次」。";
+                        return;
+                    }
+                    tab.NeedsConnectionCheck = false;
+                }
                 try
                 {
                     document = await (loading ?? PdfDocument.OpenAsync(tab.Path, password));

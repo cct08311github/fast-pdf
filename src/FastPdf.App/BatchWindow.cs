@@ -206,8 +206,7 @@ internal sealed class BatchWindow : ToolWindow
             return;
         }
         var files = Files.ToArray();
-        if (!await MainWindow.MayConnectAsync(this, files, () => !ct.IsCancellationRequested && Files.SequenceEqual(files))) return;
-        var start = await MainWindow.FolderOfAsync(this, files[0]);
+        var start = RequestConnections.IsLocal(files[0]) ? await MainWindow.FolderOfAsync(this, files[0]) : null;
         var picked = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "新檔案要放在哪裡", SuggestedStartLocation = start });
         if (picked.Count == 0 || picked[0].TryGetLocalPath() is not { } folder || !Files.SequenceEqual(files)) return;
         await RunAsync(work, folder, ct);
@@ -240,7 +239,7 @@ internal sealed class BatchWindow : ToolWindow
                 rows[i].Status = status;
                 Tell($"處理中，第 {i + 1} / {rows.Length} 個檔案");
                 if (status.State == BatchState.Working) _list.ScrollIntoView(i);
-            }, ct);
+            }, ct, CheckInputs(ct));
             Tell(Summary());
         }
         finally { _side.IsEnabled = _work.IsEnabled = _look.IsEnabled = _deep.IsEnabled = true; }

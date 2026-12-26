@@ -183,6 +183,7 @@ internal sealed class CompareWindow : Window
         if (paths.Count >= 2)
         {
             // The one that was changed first is the old version, as long as nobody says otherwise.
+            if (!await MainWindow.MayConnectAsync(this, [.. paths.Take(2)], () => !_closed)) return;
             var two = await Task.Run(() => paths.Take(2).OrderBy(p => File.Exists(p) ? File.GetLastWriteTimeUtc(p) : DateTime.MaxValue).ToArray());
             await LoadAsync(two[0], two[1]);
             return;
@@ -267,6 +268,7 @@ internal sealed class CompareWindow : Window
                 var role = pane == _old ? "舊版" : "新版";
                 password = await Dialogs.AskPasswordAsync(this, $"「{role}」{SafeText.FileName(path)}", again);
                 if (_closed || password is null) return null;
+                if (!RequestConnections.IsLocal(path) && !await MainWindow.MayConnectAsync(this, [path], () => !_closed)) return null;
             }
         }
     }

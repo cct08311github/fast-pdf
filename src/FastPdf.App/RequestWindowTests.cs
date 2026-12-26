@@ -74,8 +74,11 @@ internal static class RequestWindowTests
         {
             await Until(() => compare.OwnedWindows.Any(w => w.IsVisible && w.GetVisualDescendants().OfType<SelectableTextBlock>()
                 .Any(t => t.Text?.StartsWith($"「{role}」", StringComparison.Ordinal) == true)), $"Missing or out-of-order {role} password dialog.");
-            Expect(compare.OwnedWindows.Count == 1 && compare.Files == (file, file), "A password prompt overlapped another or changed the inputs.");
-            compare.OwnedWindows.Single().Close();
+            var prompt = compare.OwnedWindows.Single();
+            await window.HandleRequestAsync(new ShowAction());
+            Expect(MainWindow.PendingDialog(window) == prompt && compare.OwnedWindows.Count == 1 && compare.Files == (file, file),
+                "A password prompt was hidden, overlapped another or changed the inputs.");
+            prompt.Close();
         }
         await opening.WaitAsync(TimeSpan.FromSeconds(10));
         Expect(compare.OwnedWindows.Count == 0 && compare.Files == (file, file) && compare.Views is (null, null), "Cancellation lost a file or opened a protected document.");

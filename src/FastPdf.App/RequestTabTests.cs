@@ -63,16 +63,19 @@ internal sealed partial class MainWindow
             // A temporary visit to an existing document must not reload it, save edits or change its prior history.
             tab = window.OpenRequested(new OpenAction([new(first, Page: 2)]));
             await CheckPageAsync(tab, 1);
-            state.Snapshot([original, tab], original);
-            var prior = state.Find(first);
+            var prior = tab.View!.State;
             var document = tab.Document!;
             await document.AddNoteAsync(0, (300, 250), "selftest", AppState.Palette[0].Color, "selftest");
             var same = window.OpenRequested(new OpenAction([new(first, Page: 1)], Temporary: true));
             Expect(same == tab && same.Document == document && same.IsModified && same.View?.CurrentPage == 0,
                 "Reusing a tab lost the pending edit or the requested page.");
-            state.Snapshot([original, same], same);
-            Expect(state.CurrentTab == original.Path && state.Tabs.Contains(first) && prior.Position > 0.5 && state.Find(first) == prior,
+            var session = window._state;
+            session.Snapshot(window._tabs, same);
+            Expect(session.CurrentTab == first && session.Tabs.Contains(first) && prior.Position > 0.5 && session.Find(first) == prior,
                 "A temporary page replaced an existing tab's saved position.");
+            var unconfirmed = new DocTab(last) { NeedsConnectionCheck = true };
+            session.Snapshot([original, same, unconfirmed], unconfirmed);
+            Expect(session.CurrentTab == first && !session.Tabs.Contains(last), "An unconfirmed network tab replaced the previous selection.");
             await document.UndoAsync();
             Expect(!tab.IsModified, "The test edit could not be undone.");
             window.Open(original.Path);

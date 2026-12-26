@@ -5,6 +5,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
 using FastPdf.Engine;
 
 namespace FastPdf.App;
@@ -77,12 +78,26 @@ internal abstract class ToolWindow : Window
     }
 
     /// <summary>Asks where the new file goes. A file that is open in a tab cannot be replaced: the tab would go on showing the old one.</summary>
-    protected async Task<string?> AskOutputAsync(string title, string name, string near)
+    protected async Task<string?> AskOutputAsync(string title, string name, string? near)
     {
         if (await MainWindow.AskNewFileAsync(this, title, name, near) is not { } output) return null;
         if (Owner is not MainWindow main || !main.IsOpen(output)) return output;
         Tell("這個檔案正在頁籤裡開啟，請換一個檔名。");
         return null;
+    }
+
+    /// <summary>Recheck each drive when the job reaches it. Consent is for one server in this job only.</summary>
+    protected Func<string[], Task> CheckInputs(CancellationToken ct)
+    {
+        var confirmed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        return async paths =>
+        {
+            ct.ThrowIfCancellationRequested();
+            if (paths.All(RequestConnections.IsLocal)) return;
+            var allowed = await Dispatcher.UIThread.InvokeAsync(() =>
+                MainWindow.MayConnectAsync(this, paths, () => IsVisible && !ct.IsCancellationRequested, confirmed));
+            if (!allowed) throw new OperationCanceledException(ct);
+        };
     }
 
     protected static Button Small(string text, Action action)
@@ -222,15 +237,16 @@ internal sealed class MergeWindow : ToolWindow
             Tell("要合併的檔案有還沒儲存的修改，請先關閉此視窗並儲存，再合併。");
             return;
         }
-        if (!await MainWindow.MayConnectAsync(this, [.. entries.Select(e => e.Path)], () => !ct.IsCancellationRequested)) return;
-        if (await AskOutputAsync("合併後的檔案", Path.GetFileNameWithoutExtension(entries[0].Path) + "-合併", entries[0].Path) is not { } output) return;
+        // Suggesting a directory can contact the server just by opening the picker.
+        var near = RequestConnections.IsLocal(entries[0].Path) ? entries[0].Path : null;
+        if (await AskOutputAsync("合併後的檔案", Path.GetFileNameWithoutExtension(entries[0].Path) + "-合併", near) is not { } output) return;
         if (entries.Any(e => PageTools.SamePath(e.Path, output)))
         {
             Tell("新檔案不能蓋掉要合併的檔案，請換一個檔名。");
             return;
         }
         Tell("合併中…");
-        await _tools.MergeAsync([.. entries.Select(e => e.Path)], output, overwrite: true, ct);
+        await _tools.MergeAsync([.. entries.Select(e => e.Path)], output, overwrite: true, ct, CheckInputs(ct));
         Finish(output);
     }
 }
