@@ -31,9 +31,9 @@ jobs:
         with:
           global-json-file: global.json
       - run: dotnet restore FastPdf.slnx --locked-mode
-      # Use the win-x64 assets from the solution's locked restore. A second RID-wide restore would also retarget the engine.
+      # The probe sets its own publish RID. A solution-wide -r would also retarget the portable engine.
       - name: Build the isolated diagnostics probe
-        run: dotnet publish tests/DiagnosticProbe -c Release -r win-x64 --no-restore -o artifacts/DiagnosticProbe
+        run: dotnet publish tests/DiagnosticProbe -c Release -p:RestoreLockedMode=true -o artifacts/DiagnosticProbe
       - name: Check the protocol uses its own build settings
         shell: pwsh
         run: |

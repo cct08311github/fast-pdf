@@ -3,6 +3,7 @@
     <OutputType>Exe</OutputType>
     <PublishAot>true</PublishAot>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <PublishRuntimeIdentifier>win-x64</PublishRuntimeIdentifier>
     <ControlFlowGuard>Guard</ControlFlowGuard>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
