@@ -3,6 +3,19 @@ using FastPdf.Engine;
 
 namespace FastPdf.App;
 
+/// <summary>The first tab takes both tasks, or closes the unused document if the drive changed.</summary>
+internal sealed record EarlyLoad(Task<PdfDocument> Document, Task<EarlyPage?> Page)
+{
+    public async Task DiscardAsync()
+    {
+        PdfDocument unused;
+        try { unused = await Document; }
+        catch (PdfOpenException) { return; } // A failed open already closed its source.
+        try { await Page; }
+        finally { await unused.CloseAsync(); }
+    }
+}
+
 /// <summary>
 /// The first file, opened while the window is still being created. The page to show is drawn at the size
 /// it had last time, which is right unless the screen changed; then the page is simply drawn again.
@@ -14,10 +27,10 @@ internal sealed class EarlyPage(PdfDocument document, int page, RenderArea area,
     public RenderArea Area { get; } = area;
     public byte[] Pixels { get; } = pixels;
 
-    public static (Task<PdfDocument> Document, Task<EarlyPage?> Page) Start(string path, ViewSettings? settings, ViewState state)
+    public static EarlyLoad Start(string path, ViewSettings? settings, ViewState state)
     {
         var document = PdfDocument.OpenAsync(path);
-        return (document, DrawAsync(document, settings, state));
+        return new(document, DrawAsync(document, settings, state));
     }
 
     private static async Task<EarlyPage?> DrawAsync(Task<PdfDocument> opening, ViewSettings? settings, ViewState state)

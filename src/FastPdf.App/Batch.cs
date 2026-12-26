@@ -32,7 +32,8 @@ internal static class Batch
     };
 
     /// <summary>Works on one file after another. A problem with one does not stop the rest.</summary>
-    public static async Task RunAsync(IReadOnlyList<string> files, BatchWork work, WatermarkSettings watermark, string folder, Action<int, BatchStatus> tell, CancellationToken ct)
+    public static async Task RunAsync(IReadOnlyList<string> files, BatchWork work, WatermarkSettings watermark, string folder,
+        Action<int, BatchStatus> tell, CancellationToken ct, Func<string[], Task> checkInputs)
     {
         // Read once, so that a missing picture is noticed before the first file.
         var marks = work == BatchWork.Watermark ? await Task.Run(() => Watermarks.Prepare(watermark), ct) : null;
@@ -45,6 +46,7 @@ internal static class Batch
             string? draft = null;
             try
             {
+                await checkInputs([files[i]]);
                 var document = await PdfDocument.OpenAsync(files[i], prefetch: false);
                 string text;
                 try

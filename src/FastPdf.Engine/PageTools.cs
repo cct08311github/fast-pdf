@@ -22,13 +22,17 @@ public sealed class PageTools(Qpdf qpdf)
     public bool IsInstalled => qpdf.IsInstalled;
 
     /// <summary>Joins whole files. Bookmarks come from the first one.</summary>
-    public async Task MergeAsync(IReadOnlyList<string> files, string output, bool overwrite, CancellationToken ct = default)
+    public async Task MergeAsync(IReadOnlyList<string> files, string output, bool overwrite, CancellationToken ct = default,
+        Func<string[], Task>? checkInputs = null)
     {
         if (files.Count < 2) throw new ArgumentException("At least two files are needed.", nameof(files));
         if (files.Any(f => SamePath(f, output))) throw new PageToolException(PageToolError.ReplacesSource, "The new file cannot replace one of its sources.");
         var pages = 0;
         foreach (var file in files)
         {
+            ct.ThrowIfCancellationRequested();
+            if (checkInputs is not null) await checkInputs([file]).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
             var source = await PdfDocument.OpenAsync(file, prefetch: false).ConfigureAwait(false);
             pages += source.PageCount;
             var blocked = source.IsEncrypted;
@@ -38,6 +42,9 @@ public sealed class PageTools(Qpdf qpdf)
         List<string> arguments = [Path.GetFullPath(files[0]), "--pages", "."];
         arguments.AddRange(files.Skip(1).Select(Path.GetFullPath));
         arguments.Add("--");
+        // The separate page tool reopens the sources after the validation pass.
+        if (checkInputs is not null) await checkInputs([.. files]).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
         await RunAsync(arguments, null, output, overwrite, pages, encrypted: false, ct).ConfigureAwait(false);
     }
 
@@ -94,6 +101,8 @@ public sealed class PageTools(Qpdf qpdf)
         {
             await qpdf.RunAsync([.. arguments, temp], password, ct).ConfigureAwait(false);
             await CheckAsync(temp, password, pages, encrypted).ConfigureAwait(false);
+            // Validation can take time. Once replacement starts it must finish or roll back.
+            ct.ThrowIfCancellationRequested();
             await PdfDocument.PutInPlaceAsync(temp, output, overwrite).ConfigureAwait(false);
         }
         finally

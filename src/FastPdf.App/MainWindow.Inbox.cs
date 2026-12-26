@@ -12,6 +12,12 @@ internal sealed partial class MainWindow
 
     public InboxWatcher? Inbox { get; private set; }
 
+    // The user can choose the inbox from the menu while the first page is still loading.
+    private void EnsureInbox()
+    {
+        if (Inbox is null && _options.SelfTestFolder is null) StartInbox(Path.Combine(AppState.Folder, "inbox.txt"));
+    }
+
     private Button InboxButton()
     {
         _inboxButton = new Button { Classes = { "bar" }, Content = Look.Face(Look.InboxIcon, _inboxCount), IsVisible = false };
@@ -26,7 +32,7 @@ internal sealed partial class MainWindow
         Inbox.Changed += SyncInbox;
         Inbox.Arrived += names => Notify(names.Count == 1 ? $"收件匣有新文件：{SafeText.FileName(names[0])}" : $"收件匣有 {names.Count} 份新文件");
         SyncInbox();
-        foreach (var tab in _tabs) if (tab.Document is not null) _ = Inbox.SeenAsync(tab.Path);
+        foreach (var tab in _tabs) if (tab.Document is not null && !tab.Temporary) _ = Inbox.SeenAsync(tab.Path);
         _ = Inbox.LookAsync();
     }
 
@@ -46,6 +52,7 @@ internal sealed partial class MainWindow
             open.Activate();
             return Task.CompletedTask;
         }
+        EnsureInbox();
         if (Inbox is null) return Task.CompletedTask;
         var window = _inboxWindow = new InboxWindow(Inbox);
         window.Chosen += path => _ = RunSafely(() => OpenNewestAsync(path));

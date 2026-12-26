@@ -59,18 +59,15 @@ public sealed partial class PdfDocument
         {
             await CheckUnitsAsync(input, ct).ConfigureAwait(false);
             var layer = $"{output}.text";
-            var options = $"{output}.args";
             try
             {
                 await File.WriteAllBytesAsync(layer, TextLayer.Write(sorted.Select(p => (PageSizes[p.Page], p.Lines)).ToArray()), ct).ConfigureAwait(false);
                 var to = string.Join(',', PageRanges.Join(sorted.Select(p => p.Page + 1).ToArray()));
-                await File.WriteAllLinesAsync(options, ["--overlay", layer, $"--to={to}", "--"], new UTF8Encoding(false), ct).ConfigureAwait(false);
-                await qpdf.RunAsync([input, $"@{options}", output], _password, ct).ConfigureAwait(false);
+                await qpdf.RunAsync([input, "--overlay", layer, $"--to={to}", "--", output], _password, ct).ConfigureAwait(false);
             }
             finally
             {
                 TryDelete(layer);
-                TryDelete(options);
             }
         }, null, ct).ConfigureAwait(false);
     }

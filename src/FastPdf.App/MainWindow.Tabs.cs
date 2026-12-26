@@ -15,7 +15,8 @@ internal sealed partial class MainWindow
     private readonly List<DocTab> _tabs = [];
     private DocTab? _current;
     private bool _closeConfirmed;
-    private bool _startupLogged;
+    private bool _windowClosed;
+    private readonly TaskCompletionSource _firstPage = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public DocTab? CurrentTab => _current;
     public PdfView? CurrentView => _current?.View;
@@ -40,29 +41,44 @@ internal sealed partial class MainWindow
     private void OpenStartTabs()
     {
         if (_options.SelfTestFolder is null)
-            foreach (var path in _state.Tabs) AddTab(path);
+            foreach (var path in _state.Tabs) AddTab(path).Restored = true;
         var first = _options.StartFile is { } file ? Find(file) ?? AddTab(file) : null;
         if (_options.SelfTestFolder is null)
             foreach (var path in _options.Files.Skip(1))
                 if (Find(path) is null) AddTab(path);
-        Show(first ?? _tabs.FirstOrDefault(), _options.FirstDocument);
-        // Not worth holding back the first page for.
-        Dispatcher.UIThread.Post(SaveState, DispatcherPriority.Background);
+        // Do not keep the document and the pinned first-page pixels alive through the application options.
+        var preload = _options.Preload;
+        _options.Preload = null;
+        if (preload is null) _firstPage.TrySetResult();
+        Show(first, preload);
     }
 
     /// <summary>Closes the tabs of last time whose files have been deleted, moved or renamed since.</summary>
     private async Task CloseMissingAsync()
     {
-        var candidates = _state.Tabs.Except(_options.Files, StringComparer.OrdinalIgnoreCase).ToArray();
+        var candidates = _state.Tabs.Except(_options.Files, StringComparer.OrdinalIgnoreCase).Where(RequestConnections.IsLocal).ToArray();
         var closed = 0;
         await foreach (var answer in MissingFiles.FindAsync(candidates))
         {
-            // The current one last, so that no other missing file is shown in between.
-            var tabs = (await answer).Select(Find).OfType<DocTab>().Where(t => t.Document is null).OrderBy(t => t == _current).ToArray();
-            foreach (var tab in tabs) await CloseTabAsync(tab);
-            closed += tabs.Length;
-            if (tabs.Length > 0) Notify(closed == 1 ? $"已關閉「{tabs[0].Name}」的頁籤，因為檔案已經不存在" : $"已關閉 {closed} 個頁籤，因為檔案已經不存在");
+            var tabs = await RemoveMissingAsync(await answer);
+            if (_windowClosed) return;
+            closed += tabs.Count;
+            if (tabs.Count > 0) Notify(closed == 1 ? $"已關閉「{tabs[0].Name}」的頁籤，因為檔案已經不存在" : $"已關閉 {closed} 個頁籤，因為檔案已經不存在");
         }
+    }
+
+    private async Task<List<DocTab>> RemoveMissingAsync(IEnumerable<string> paths)
+    {
+        var removed = new List<DocTab>();
+        // An open request or manual selection may have overtaken the check. Never finish an unrelated edit.
+        foreach (var tab in paths.Select(Find).OfType<DocTab>().OrderBy(t => t == _current))
+        {
+            if (_windowClosed || _closing is not null || _editing is not null || _changing.CurrentCount == 0) break;
+            if (!tab.Restored || tab.IsLoading || tab.Document is not null) continue;
+            await CloseTabAsync(tab);
+            if (!_tabs.Contains(tab)) removed.Add(tab);
+        }
+        return removed;
     }
 
     private DocTab? Find(string path) => _tabs.Find(t => PageTools.SamePath(t.Path, path));
@@ -76,6 +92,7 @@ internal sealed partial class MainWindow
         foreach (var path in paths.Select(Path.GetFullPath).ToArray())
         {
             var tab = Find(path) ?? AddTab(path);
+            tab.Restored = false;
             first ??= tab;
         }
         if (first is null) return;
@@ -114,37 +131,62 @@ internal sealed partial class MainWindow
         SaveState();
     }
 
-    public void OpenFromOtherInstance(string[] paths) => Dispatcher.UIThread.Post(() =>
+    /// <summary>Use the existing document, including its edits. The first occurrence of a file sets its page.</summary>
+    internal DocTab OpenRequested(Fast.Protocol.OpenAction request)
     {
-        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-        Activate();
-        _ = RunSafely(() =>
+        // Scrolling and switching tabs do not write state immediately.
+        _state.RememberSession(_tabs, _current);
+        // Paths have already been checked. Index them once, since one request can name thousands of files.
+        var tabs = new Dictionary<string, DocTab>(StringComparer.OrdinalIgnoreCase);
+        foreach (var tab in _tabs) tabs.TryAdd(tab.Path, tab);
+        foreach (var file in request.Files.DistinctBy(f => f.Path, StringComparer.OrdinalIgnoreCase))
         {
-            OpenFiles(paths);
-            return Task.CompletedTask;
-        });
-    });
+            if (!tabs.TryGetValue(file.Path, out var tab)) tabs[file.Path] = tab = AddTab(file.Path, request.Temporary);
+            else
+            {
+                if (request.Temporary) tab.Temporary = true;
+                // Only a new request retries an unavailable file or a cancelled password or connection.
+                if (tab is { Document: null, IsLoading: false }) tab.Problem = null;
+            }
+            tab.Restored = false;
+            if (file.Page is { } number) tab.RequestPage(number);
+        }
+        var first = tabs[request.Files[0].Path];
+        Show(first);
+        SaveState();
+        return first;
+    }
 
-    private DocTab AddTab(string path)
+    private DocTab AddTab(string path, bool temporary = false)
     {
-        var tab = new DocTab(path) { Start = _state.Find(path) };
+        var tab = new DocTab(path)
+        {
+            Start = temporary ? default : _state.Find(path),
+            Temporary = temporary,
+            NeedsConnectionCheck = !RequestConnections.IsLocal(path),
+        };
         tab.Header.Text = tab.Name;
-        tab.Header.Selected += () => Show(tab);
+        tab.Header.Selected += () => SelectTab(tab);
         tab.Header.CloseRequested += () => _ = RunSafely(() => CloseTabAsync(tab));
         _tabs.Add(tab);
         _strip.Children.Add(tab.Header);
         return tab;
     }
 
-    private void Show(DocTab? tab, Task<PdfDocument>? loading = null)
+    private void SelectTab(DocTab tab)
+    {
+        tab.Restored = false;
+        Show(tab);
+    }
+
+    private void Show(DocTab? tab, EarlyLoad? loading = null)
     {
         if (_current != tab || tab is null) _ = RunSafely(() => FinishEditorAsync());
         // A stamp for chosen pages belongs to the document it was chosen for. With no document there is no edit tool.
         if (_editTool != EditTool.None && (tab is null || _current != tab && _stamp is { Reach: StampReach.SamePlace })) SetEditTool(EditTool.None);
         _current = tab;
         foreach (var t in _tabs) t.Header.IsSelected = t == tab;
-        _host.Child = tab is null ? null : (Control?)tab.View ?? Waiting(tab);
-        _empty.IsVisible = tab is null;
+        _host.Child = tab is null ? EmptyScreen() : (Control?)tab.View ?? Waiting(tab);
         Title = tab is null ? "FastPdf" : $"{tab.Name} - FastPdf";
         _side.Child = null;
         if (tab?.View is not null)
@@ -163,7 +205,7 @@ internal sealed partial class MainWindow
         SyncBars();
         tab?.Header.BringIntoView();
         tab?.View?.Focus();
-        if (tab is { Document: null, IsLoading: false, Problem: null }) _ = RunSafely(() => LoadAsync(tab, loading));
+        if (tab is { Document: null, IsLoading: false, Problem: null }) tab.Loading = RunSafely(() => LoadAsync(tab, loading));
     }
 
     /// <summary>What stands in for a document that is not there yet, or could not be opened.</summary>
@@ -180,14 +222,14 @@ internal sealed partial class MainWindow
         panel.Children.Add(new TextBlock { Text = $"無法開啟 {tab.Name}", FontSize = 16, TextWrapping = TextWrapping.Wrap, MaxWidth = 560 });
         panel.Children.Add(new TextBlock { Text = tab.Problem, TextWrapping = TextWrapping.Wrap, MaxWidth = 560, Foreground = Look.QuietInk });
         var again = new Button { Classes = { "primary" }, Content = "再試一次", MinWidth = 90, HorizontalContentAlignment = HorizontalAlignment.Center };
-        again.Click += (_, _) => { tab.Problem = null; Show(tab); };
+        again.Click += (_, _) => { tab.Problem = null; SelectTab(tab); };
         var close = new Button { Classes = { "quiet" }, Content = "關閉頁籤", MinWidth = 90, HorizontalContentAlignment = HorizontalAlignment.Center };
         close.Click += (_, _) => _ = RunSafely(() => CloseTabAsync(tab));
         panel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { again, close } });
         return panel;
     }
 
-    private async Task LoadAsync(DocTab tab, Task<PdfDocument>? loading)
+    private async Task LoadAsync(DocTab tab, EarlyLoad? loading)
     {
         var fromStart = loading is not null;
         tab.IsLoading = true;
@@ -195,21 +237,42 @@ internal sealed partial class MainWindow
         LastFirstPageMs = null;
         try
         {
+            // The drive was local at launch but no longer is. Do not show the old file, even after consent.
+            if (loading is not null && tab.NeedsConnectionCheck)
+            {
+                _firstPage.TrySetResult();
+                await loading.DiscardAsync();
+                loading = null;
+                fromStart = false;
+            }
             PdfDocument document;
             string? password = null;
             for (var attempt = 0; ; attempt++)
             {
+                // A delayed load or password retry may now point at a different server.
+                if (tab.NeedsConnectionCheck || loading is null && !RequestConnections.IsLocal(tab.Path))
+                {
+                    if (!IsVisible) await WaitUntilShown();
+                    if (!CanAskFor(tab) || !await MayConnectAsync(this, [tab.Path], () => CanAskFor(tab)))
+                    {
+                        tab.NeedsConnectionCheck = true;
+                        tab.Problem = "尚未連線至檔案伺服器。要開啟這份文件，請按「再試一次」。";
+                        return;
+                    }
+                    tab.NeedsConnectionCheck = false;
+                }
                 try
                 {
-                    document = await (loading ?? PdfDocument.OpenAsync(tab.Path, password));
+                    document = await (loading?.Document ?? PdfDocument.OpenAsync(tab.Path, password));
                     break;
                 }
                 catch (PdfOpenException e) when (e.Error == OpenError.Password)
                 {
                     loading = null;
                     if (!IsVisible) await WaitUntilShown();
-                    password = await Dialogs.AskPasswordAsync(this, tab.Name, attempt > 0);
-                    if (password is null)
+                    await WaitToReceiveAsync();
+                    password = CanAskFor(tab) ? await Dialogs.AskPasswordAsync(this, tab.Name, attempt > 0) : null;
+                    if (password is null || !CanAskFor(tab))
                     {
                         tab.Problem = "需要密碼才能開啟。";
                         return;
@@ -217,15 +280,15 @@ internal sealed partial class MainWindow
                     tab.Clock.Restart();
                 }
             }
-            if (!_tabs.Contains(tab))
+            if (fromStart) Timing.Stage("document open");
+            // The first page is nearly ready by now. A page that takes long must not hold back the window.
+            if (loading is not null) await Task.WhenAny(loading.Page, Task.Delay(300));
+            if (_windowClosed || !_tabs.Contains(tab))
             {
                 await document.CloseAsync();
                 return;
             }
-            if (fromStart) Timing.Stage("document open");
-            // The first page is nearly ready by now. A page that takes long must not hold back the window.
-            if (fromStart && _options.FirstPage is { } drawing) await Task.WhenAny(drawing, Task.Delay(300));
-            var early = _options.FirstPage is { IsCompletedSuccessfully: true, Result: { } page } && page.Document == document ? page : null;
+            var early = loading?.Page is { IsCompletedSuccessfully: true, Result: { } page } && page.Document == document ? page : null;
             Connect(tab, document, early, fromStart && password is null);
         }
         catch (PdfOpenException e)
@@ -240,20 +303,30 @@ internal sealed partial class MainWindow
         finally
         {
             tab.IsLoading = false;
-            if (_current == tab)
+            if (!_windowClosed && _current == tab)
             {
                 Show(tab);
                 if (tab is { View: not null, WhenOpen: { } next }) next();
             }
             tab.WhenOpen = null;
-            if (tab.Document is not null) _ = Inbox?.SeenAsync(tab.Path);
+            if (tab.Document is not null && !tab.Temporary) _ = Inbox?.SeenAsync(tab.Path);
         }
     }
 
+    private bool CanAskFor(DocTab tab) => !_windowClosed && IsVisible && _current == tab && _tabs.Contains(tab);
+
     private Task WaitUntilShown()
     {
-        var shown = new TaskCompletionSource();
-        Opened += (_, _) => shown.TrySetResult();
+        if (_windowClosed) return Task.CompletedTask;
+        var shown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Ready(object? sender, EventArgs args)
+        {
+            Opened -= Ready;
+            Closed -= Ready;
+            shown.TrySetResult();
+        }
+        Opened += Ready;
+        Closed += Ready;
         return shown.Task;
     }
 
@@ -270,7 +343,7 @@ internal sealed partial class MainWindow
     private void Connect(DocTab tab, PdfDocument document, EarlyPage? early, bool fromStart)
     {
         document.TintFields = document.CanFillForm;
-        var view = new PdfView(document, early, tab.Start);
+        var view = new PdfView(document, early, tab.StartFor(document.PageCount));
         view.Marks = tab.Marks;
         tab.SetDocument(document, view);
         view.ViewChanged += () =>
@@ -296,9 +369,9 @@ internal sealed partial class MainWindow
         view.ContextRequested += (_, e) => { ShowViewMenu(tab); e.Handled = true; };
         view.FirstPageShown += () =>
         {
-            var start = fromStart && !_startupLogged;
+            var start = fromStart && !_firstPage.Task.IsCompleted;
             var ms = start ? Timing.SinceProcessStart : tab.Clock.Elapsed.TotalMilliseconds;
-            if (fromStart) _startupLogged = true;
+            if (fromStart) _firstPage.TrySetResult();
             LastFirstPageMs = ms;
             Timing.Log($"{(start ? "start" : "open")} to first page {ms:F0} ms ({document.PageCount} pages, {document.Source.Length / 1048576.0:F1} MB)");
             if (Timing.TakeStages() is { Length: > 0 } stages) Timing.Log($"start-up stages (ms): {stages}");
@@ -360,19 +433,11 @@ internal sealed partial class MainWindow
 
     private void OpenSearch() => SetPanel(true, PanelSection.Search);
 
-    private void MoveTab(int step) => Show(_tabs[(_tabs.IndexOf(_current!) + step + _tabs.Count) % _tabs.Count]);
-
-    private void Remember(DocTab tab)
-    {
-        if (tab.View is { } view && !Attachments.IsCopy(tab.Path)) _state.Remember(tab.Path, view.State);
-    }
+    private void MoveTab(int step) => SelectTab(_tabs[(_tabs.IndexOf(_current!) + step + _tabs.Count) % _tabs.Count]);
 
     private void SaveState()
     {
-        if (_options.SelfTestFolder is not null) return;
-        foreach (var tab in _tabs) Remember(tab);
-        // Copies of attachments are gone the next time.
-        _state.Save(_tabs.Select(t => t.Path).Where(p => !Attachments.IsCopy(p)), _current?.Path);
+        if (_options.SelfTestFolder is null) _state.Save(_tabs, _current);
     }
 
     public async Task CloseTabAsync(DocTab tab)
@@ -380,7 +445,7 @@ internal sealed partial class MainWindow
         if (!await MayCloseAsync(() => _tabs.Where(t => t == tab))) return;
         var index = _tabs.IndexOf(tab);
         if (index < 0) return;
-        Remember(tab);
+        _state.Remember(tab);
         _tabs.RemoveAt(index);
         _strip.Children.RemoveAt(index);
         if (_current == tab) Show(_tabs.Count > 0 ? _tabs[Math.Min(index, _tabs.Count - 1)] : null);
@@ -388,7 +453,7 @@ internal sealed partial class MainWindow
         if (tab.Document is { } document) await document.CloseAsync();
     }
 
-    private bool _isClosing;
+    private TaskCompletionSource? _closing;
 
     /// <summary>
     /// True when the tabs may close. The user can go on working while a file is written, so after that everything is
@@ -397,10 +462,14 @@ internal sealed partial class MainWindow
     private async Task<bool> MayCloseAsync(Func<IEnumerable<DocTab>> closing)
     {
         // Closing twice while a file is written would ask the same question twice.
-        if (_isClosing) return false;
-        _isClosing = true;
+        if (_closing is not null) return false;
+        var finished = _closing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         try { return await FinishAllAsync(closing); }
-        finally { _isClosing = false; }
+        finally
+        {
+            _closing = null;
+            finished.SetResult();
+        }
     }
 
     private async Task<bool> FinishAllAsync(Func<IEnumerable<DocTab>> closing)
@@ -443,6 +512,7 @@ internal sealed partial class MainWindow
 
     protected override void OnClosed(EventArgs e)
     {
+        _windowClosed = true;
         base.OnClosed(e);
         if (_options.SelfTestFolder is null) Attachments.RemoveMine();
     }

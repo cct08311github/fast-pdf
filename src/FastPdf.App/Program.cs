@@ -5,7 +5,6 @@ using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
-using FastPdf.Engine;
 
 namespace FastPdf.App;
 
@@ -13,8 +12,7 @@ namespace FastPdf.App;
 internal sealed record StartOptions(string[] Files, string? SelfTestFolder)
 {
     /// <summary>The first file starts loading before the window exists, to save time.</summary>
-    public Task<PdfDocument>? FirstDocument { get; init; }
-    public Task<EarlyPage?>? FirstPage { get; init; }
+    public EarlyLoad? Preload { get; set; }
     public ViewSettings? Settings { get; init; }
 
     /// <summary>The document to show first.</summary>
@@ -36,18 +34,28 @@ internal static partial class Program
         Timing.MarkStart();
         var refused = OperatingSystem.IsWindows() ? ProcessHardening.Apply() : [];
         if (OperatingSystem.IsWindows() && PreviewPane.RunCommand(args) is { } result) return result;
-        var options = StartOptions.Parse(args);
-        using var instance = options.SelfTestFolder is null ? SingleInstance.TryBecomeFirst(options.Files) : null;
-        if (instance is null && options.SelfTestFolder is null) return 0;
+        // These are commands, never file names. --request must have exclusive use of the standard handles.
+        if (args is ["--capabilities" or "--request", _, ..]) return 2;
+        if (args is ["--capabilities"])
+        {
+            using var output = Console.OpenStandardOutput();
+            output.Write(System.Text.Encoding.UTF8.GetBytes(ToolRequests.Capabilities()));
+            return 0;
+        }
+        var requested = args is ["--request"];
+        if (requested && !OperatingSystem.IsWindows()) return 2;
+        var options = requested ? new StartOptions([], null) : StartOptions.Parse(args);
+        using var instance = options.SelfTestFolder is null && OperatingSystem.IsWindows() ? new SingleInstance() : null;
+        if (OperatingSystem.IsWindows() && instance?.Start(options.Files, requested) is { } exit) return exit;
 
         if (refused.Count > 0) Timing.Log($"protections refused by Windows: {string.Join(", ", refused)}");
         var state = options.SelfTestFolder is null ? AppState.Load() : new AppState();
-        options = options with { Settings = ViewSettings.Load(), StartFile = options.Files.FirstOrDefault() ?? state.StartTab };
-        if (options.StartFile is { } file)
-        {
-            var (document, page) = EarlyPage.Start(file, options.Settings, state.Find(file));
-            options = options with { FirstDocument = document, FirstPage = page };
-        }
+        // Exclude a requested startup file from the check for missing tabs just like a double-clicked file.
+        if (instance?.FirstLocalFile is { } initial) options = options with { Files = [initial] };
+        var start = options.Files.FirstOrDefault() ?? (requested ? null : state.StartTab);
+        options = options with { Settings = ViewSettings.Load(), StartFile = start };
+        if (start is { } file && RequestConnections.IsLocal(file))
+            options.Preload = EarlyPage.Start(file, options.Settings, state.Find(file));
         return AppBuilder.Configure(() => new FastPdfApp(options, state, instance))
             .UsePlatformDetect()
             .With(WindowsDrawing())
@@ -117,7 +125,11 @@ internal sealed class FastPdfApp(StartOptions options, AppState state, SingleIns
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             var window = new MainWindow(options, state);
-            instance?.Listen(window.OpenFromOtherInstance);
+            if (instance is not null)
+            {
+                window.Opened += (_, _) => _ = window.ReceiveAsync(instance.Requests);
+                window.Closed += (_, _) => instance.Requests.Stop();
+            }
             desktop.MainWindow = window;
             Timing.Stage("window built");
         }

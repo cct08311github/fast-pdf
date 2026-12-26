@@ -35,7 +35,6 @@ internal sealed partial class MainWindow : Window
     private readonly Border _colorDot = new() { Width = 16, Height = 16, CornerRadius = new CornerRadius(8), BorderBrush = Look.PageEdge, BorderThickness = new Thickness(1) };
     private readonly StackPanel _viewTools;
     private readonly Border _notice;
-    private readonly Control _empty;
     private readonly DispatcherTimer _noticeTimer = new() { Interval = TimeSpan.FromSeconds(4) };
     private bool _syncing;
 
@@ -149,14 +148,12 @@ internal sealed partial class MainWindow : Window
             Child = Row(_status, _cancelWork),
         };
         _noticeTimer.Tick += (_, _) => { _noticeTimer.Stop(); _notice.IsVisible = _printing is not null; };
-        _empty = EmptyScreen();
-
         _body = new Grid { RowDefinitions = new("*,Auto"), ColumnDefinitions = new("Auto,*,Auto"), Background = Look.Desk, ClipToBounds = true };
         Grid.SetRowSpan(_side, 2);
-        foreach (var control in new Control[] { _empty, _host, _horizontal, _notice }) Grid.SetColumn(control, 1);
+        foreach (var control in new Control[] { _host, _horizontal, _notice }) Grid.SetColumn(control, 1);
         Grid.SetColumn(_vertical, 2);
         Grid.SetRow(_horizontal, 1);
-        _body.Children.AddRange([_side, _empty, _host, _vertical, _horizontal, _notice]);
+        _body.Children.AddRange([_side, _host, _vertical, _horizontal, _notice]);
 
         var root = new DockPanel();
         var inbox = InboxButton();
@@ -195,12 +192,23 @@ internal sealed partial class MainWindow : Window
             else
             {
                 _ = RunSafely(CloseMissingAsync);
-                Dispatcher.UIThread.Post(() => StartInbox(Path.Combine(AppState.Folder, "inbox.txt")), DispatcherPriority.Background);
-                _ = Task.Run(Attachments.RemoveOld);
-                _ = Task.Run(PdfDocument.RemoveOldTemporaryFiles);
+                Dispatcher.UIThread.Post(() => _ = RunSafely(StartBackgroundWorkAsync), DispatcherPriority.Background);
             }
         };
         OpenStartTabs();
+    }
+
+    private async Task StartBackgroundWorkAsync()
+    {
+        // Leave the disk and UI thread to the first page. A password prompt, failed load or change of
+        // tab must not prevent session saving or the inbox from starting.
+        if (!_firstPage.Task.IsCompleted)
+            await Task.WhenAny(_firstPage.Task, Task.Delay(500));
+        if (_windowClosed) return;
+        SaveState();
+        EnsureInbox();
+        _ = Task.Run(Attachments.RemoveOld);
+        _ = Task.Run(PdfDocument.RemoveOldTemporaryFiles);
     }
 
     // Building blocks of the window

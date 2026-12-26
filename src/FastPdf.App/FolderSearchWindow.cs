@@ -36,6 +36,7 @@ internal sealed class FolderSearchWindow : Window
 
     public IReadOnlyList<Row> Rows => _rows;
     public string Status => _status.Text ?? "";
+    internal (string Folder, string Text) Input => (_folder.Text ?? "", _text.Text ?? "");
 
     public FolderSearchWindow(string? folder, string text)
     {
@@ -134,6 +135,7 @@ internal sealed class FolderSearchWindow : Window
     {
         // The search before still lists what it could not read.
         await before;
+        if (!await MainWindow.MayConnectAsync(this, [root], () => !ct.IsCancellationRequested)) return;
         _rows.Clear();
         (_root, _query) = (root, text);
         var problems = new List<FileSearch>();

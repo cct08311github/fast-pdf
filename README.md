@@ -5,6 +5,12 @@ Windows 用的快速 PDF 閱讀與編輯工具：多頁籤、搜尋（含整個�
 - 下載：[Releases](https://github.com/cct08311github/fast-pdf/releases) 的 `FastPdf-<版本>-win-x64.zip`，解壓縮後執行 `FastPdf.exe`。操作方式見 [使用說明](tools/使用說明.txt)。
 - 規格與架構：https://claude.ai/artifact/W4JG7nAM3vxYoqCBHddY3X
 
+## 從其他 Fast 工具開啟文件（1.8.0 起）
+
+支援互開的 Fast 工具可以把 PDF 帶到指定頁面、並排顯示兩個版本，或預填合併、轉 Word、批次處理與資料夾搜尋。比對差異、合併、轉檔、搜尋和儲存都由使用者啟動。已開啟的工具視窗若有不同的內容，會保留原來的工作。
+
+提供的操作為 `open`、`compare`、`merge`、`word`、`batch`、`find` 和 `show`。`find` 只預填搜尋視窗，FastPdf 不提供回傳搜尋結果的 `search`。開發時可用 `--capabilities` 檢查功能，`--request` 與具名管道的格式及相容性規則見 [Fast 共用協定](https://github.com/cct08311github/fast-common/blob/721c7cd3b522998f06b1bd09e222fada591d35af/protocol/SPEC.md)。
+
 ## 專案內容
 
 | 位置 | 內容 |
@@ -12,10 +18,12 @@ Windows 用的快速 PDF 閱讀與編輯工具：多頁籤、搜尋（含整個�
 | `src/FastPdf.Engine` | 唯一呼叫 PDFium 的部分：單一執行緒、依優先順序排隊；另以獨立程序呼叫 qpdf 處理頁面與內容 |
 | `src/FastPdf.Ocr` | 在本機辨識掃描頁的文字：找出文字行、辨識、排出閱讀順序 |
 | `src/FastPdf.App` | Avalonia 視窗、列印、頁籤還原、單一執行個體 |
+| `fast-common/protocol/csharp` | 以 Git 子模組固定版本的 Fast.Protocol，負責工具間的請求與回覆 |
 | `src/FastPdf.Preview` | 檔案總管與 Outlook 的預覽元件，由 Windows 載入，只讀不寫 |
 | `tests/FastPdf.Tests` | 引擎與頁面工具的測試，含損壞檔案 |
 | `tools/pack.ps1` | 在 Windows 上建置程式資料夾與下載用的 zip |
 | `tools/check-windows.ps1` | 在 Windows 上實際操作程式、截圖並量時間 |
+| `tools/check-requests.ps1` | 在全新的 Windows Actions 執行環境操作打包後的程式，檢查請求與頁籤還原 |
 | `tools/check-preview.ps1` | 在 Windows 上以 64 位元、32 位元的測試視窗與檔案總管檢查預覽，包括整台電腦的登記 |
 | `tools/make-empty-font.py` | 產生辨識文字用的空白字型 |
 | `tools/make-compare.py` | 產生比對測試用的虛構文件 |
@@ -23,16 +31,24 @@ Windows 用的快速 PDF 閱讀與編輯工具：多頁籤、搜尋（含整個�
 
 ## 建置與測試
 
-需要 .NET SDK 10.0.1xx。Native AOT 必須在 Windows 上建置（需要 Visual Studio 的 C++ 工具）：
+請使用 `global.json` 指定的 .NET SDK。先在專案根目錄取得子模組，再還原套件。
+
+```
+git submodule update --init --checkout fast-common
+dotnet restore FastPdf.slnx --locked-mode
+dotnet build FastPdf.slnx --no-restore -c Release
+```
+
+Native AOT 必須在 Windows 上建置，需要 Visual Studio 的 C++ 工具。操作檢查會截取桌面、登記及移除預覽與檔案關聯，並反覆重建測試使用者的設定。只在全新的拋棄式 Windows 虛擬機或 GitHub Actions 執行。若已有 FastPdf 設定或程式正在執行，檢查會停止。
 
 ```
 ./tools/pack.ps1
-./tools/check-windows.ps1 -Program artifacts/FastPdf/FastPdf.exe -Results artifacts/results
+./tools/check-windows.ps1 -Isolated -Program artifacts/FastPdf/FastPdf.exe -Results artifacts/results
 ```
 
 `dotnet test --project tests/FastPdf.Tests` 執行測試。頁面工具與編輯的測試需要環境變數 `FASTPDF_TEST_QPDF` 指向 qpdf 執行檔，文字辨識的測試另外需要 `FASTPDF_TEST_OCR` 指向模型資料夾（`tools/pack.ps1` 產生的 `artifacts/FastPdf/ocr`）。沒有設定時會略過。
 
-每個 pull request 由 GitHub Actions 建置並檢查，成品在該次執行頁面的 `FastPdf-win-x64`。
+每個 pull request 由 GitHub Actions 建置並檢查。檢查會在同一台 Windows 主機交替啟動 1.7.1 與候選版，分別量測一般與顯示卡繪製模式開啟 300 頁文件的時間。每個版本、每種模式各量 21 次。原始時間、中位數與候選版首頁預讀使用次數在 `check-results` 的 `startup.txt`，測試用成品在 `FastPdf-win-x64`。
 
 ## 發佈新版
 
@@ -45,7 +61,8 @@ Windows 用的快速 PDF 閱讀與編輯工具：多頁籤、搜尋（含整個�
 - 修改內文與圖片時只改動該處的內容，並比對前後畫面；其他地方有變化就不套用。
 - 「遮蓋再重打」與刪除文字不是機密清除：遮住的內容仍在檔案裡。
 - 「清除機密資料」一律寫成新檔，預設整份轉成圖片。取消勾選時，有標示的頁面先塗黑再轉成圖片，其他頁面複製到空白檔案，只帶過頁面真正用到的圖片、字型與元件，再清掉附件、屬性、照片的拍攝資訊與隱藏資料；無法確認的頁面也轉成圖片。新檔要重新打開檢查通過才會保留。沒有標示的頁面，其中看不見的文字不會清除，共用的字型也可能看得出清除的部分用過哪些字，除非全部轉成圖片。
-- 程式不連網路。連結要使用者確認後才交給瀏覽器開啟，PDF 內的其他動作不會執行。
+- PDF 的處理都在本機完成。讀取網路共用資料夾時 Windows 可能會自動登入。其他工具帶入的路徑若無法確認伺服器正在使用，會先詢問。連結要使用者確認後才交給瀏覽器開啟，PDF 內的其他動作不會執行。
+- 以 `temporary` 開啟不新增歷史或下次還原的項目。同一文件若已有一般頁籤，會保留原本的還原資料與未儲存的修改。這個選項不會刪除來源檔案或清除先前的紀錄。
 - PDFium 不含 JavaScript 與 XFA；表單可以填寫，但不會執行其中的計算。
 - 程式庫只從程式資料夾與 System32 載入，不從 PDF 所在的資料夾載入。
 - 文字辨識在本機執行，頁面內容不會離開電腦。它的程式庫只從程式的 `ocr` 資料夾以完整路徑載入。

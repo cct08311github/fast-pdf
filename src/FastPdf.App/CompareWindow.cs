@@ -37,6 +37,7 @@ internal sealed class CompareWindow : Window
     private readonly ListBox _list;
     private readonly Border _side;
     private readonly HashSet<ComparePane> _loading = [];
+    private Task _promptTurn = Task.CompletedTask;
 
     private ComparePane _leader;
     private bool _following;
@@ -47,6 +48,8 @@ internal sealed class CompareWindow : Window
     private bool _closed;
 
     public ComparisonResult? Result { get; private set; }
+    internal (string? Old, string? New) Files => (_old.Path, _new.Path);
+    internal bool IsComparing => _running is not null;
     public (PdfView? Old, PdfView? New) Views => (_old.View, _new.View);
     public string Summary => _summary.Text ?? "";
 
@@ -141,10 +144,16 @@ internal sealed class CompareWindow : Window
     // Files
 
     /// <summary>What an empty side shows: a button, and the documents that are open anyway.</summary>
-    private Control Choices(ComparePane pane, string? problem)
+    private Control Choices(ComparePane pane, string? problem, string? retry = null)
     {
         var panel = new StackPanel { Spacing = 8, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 380, Margin = new Thickness(16) };
         if (problem is not null) panel.Children.Add(new TextBlock { Text = problem, TextWrapping = TextWrapping.Wrap });
+        if (retry is not null)
+        {
+            var again = new Button { Classes = { "quiet" }, Content = "再試一次", HorizontalAlignment = HorizontalAlignment.Center };
+            again.Click += (_, _) => _ = LoadAsync(pane, retry);
+            panel.Children.Add(again);
+        }
         var pick = new Button { Classes = { "primary" }, Content = pane == _old ? "選擇舊版 PDF…" : "選擇新版 PDF…", HorizontalAlignment = HorizontalAlignment.Center, Padding = new Thickness(16, 7) };
         pick.Click += (_, _) => _ = PickAsync(pane);
         panel.Children.Add(pick);
@@ -174,9 +183,16 @@ internal sealed class CompareWindow : Window
         if (paths.Count >= 2)
         {
             // The one that was changed first is the old version, as long as nobody says otherwise.
-            var two = await Task.Run(() => paths.Take(2).OrderBy(p => File.Exists(p) ? File.GetLastWriteTimeUtc(p) : DateTime.MaxValue).ToArray());
-            await LoadAsync(_old, two[0]);
-            await LoadAsync(_new, two[1]);
+            var confirmed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var two = new List<(string Path, DateTime Time)>();
+            foreach (var path in paths.Take(2))
+            {
+                if (!await MainWindow.MayConnectAsync(this, [path], () => !_closed, confirmed)) return;
+                var time = await Task.Run(() => File.Exists(path) ? File.GetLastWriteTimeUtc(path) : DateTime.MaxValue);
+                two.Add((path, time));
+            }
+            var ordered = two.OrderBy(item => item.Time).ToArray();
+            await LoadAsync(ordered[0].Path, ordered[1].Path, confirmed);
             return;
         }
         var pane = _old.Document is null ? _old : _new.Document is null ? _new
@@ -184,54 +200,137 @@ internal sealed class CompareWindow : Window
         if (pane is not null) await LoadAsync(pane, paths[0]);
     }
 
-    /// <summary>Opens a file on one side. Any comparison is over then.</summary>
-    public async Task LoadAsync(ComparePane pane, string path)
+    /// <summary>Replace one side and clear the comparison only after its new file opens.</summary>
+    public async Task LoadAsync(ComparePane pane, string path, HashSet<string>? confirmed = null)
     {
-        if (!_loading.Add(pane)) return;
+        if (_closed || !_loading.Add(pane)) return;
+        // Reserve the order before either read finishes. Only prompts have to wait.
+        var before = _promptTurn;
+        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _promptTurn = Task.WhenAll(before, opened.Task);
         PdfDocument? document = null;
         string? problem = null;
         try
         {
-            await StopAsync();
-            if (pane.Show(path, null, new TextBlock { Text = "開啟中…", Foreground = Look.QuietInk, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }) is { } old) await old.CloseAsync();
+            if (pane.Document is null)
+                pane.Show(path, null, new TextBlock { Text = "開啟中…", Foreground = Look.QuietInk, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
             Update();
-            document = await OpenAsync(path);
-            if (document is null) problem = "需要密碼才能開啟。";
+            if (pane.Document is not null && _running is null) _status.Text = $"開啟中… {SafeText.FileName(path)}";
+            (document, problem) = await OpenAsync(pane, path, before, confirmed);
+            if (document is not null && !_closed) await StopAsync();
         }
         catch (Exception e) when (e is PdfOpenException or IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             problem = $"無法開啟 {SafeText.FileName(path)}。{Problems.Explain(e)}";
         }
-        finally { _loading.Remove(pane); }
+        finally
+        {
+            _loading.Remove(pane);
+            opened.SetResult();
+        }
         if (_closed)
         {
             if (document is not null) await document.CloseAsync();
             return;
         }
-        pane.Show(document is null ? null : path, document, document is null ? Choices(pane, problem) : null);
-        // The other side offers the files that are left.
+        if (document is null && pane.Document is not null)
+        {
+            Update();
+            _status.Text = problem;
+            return;
+        }
+        var old = pane.Show(path, document, document is null ? Choices(pane, problem, path) : null);
+        // Update an empty side, never an input that the user can retry.
         var other = pane == _old ? _new : _old;
-        if (other.Document is null && !_loading.Contains(other)) other.Show(null, null, Choices(other, null));
+        if (other.Path is null && !_loading.Contains(other)) other.Show(null, null, Choices(other, null));
         _ahead = 0;
         Update();
         if (document is null) return;
         pane.View!.Focus();
+        if (old is not null) await old.CloseAsync();
+        if (_closed || pane.Document != document) return;
+        await ReadSizesAsync(pane);
+    }
+
+    private static async Task ReadSizesAsync(ComparePane pane)
+    {
+        if (pane.Document is not { } document) return;
         try { if (await document.LoadPageSizesAsync() && pane.Document == document) pane.View!.PageSizesChanged(); }
         catch (OperationCanceledException) { }
     }
 
-    public Task LoadAsync(string old, string @new) => Task.WhenAll(LoadAsync(_old, old), LoadAsync(_new, @new));
+    public async Task LoadAsync(string old, string @new, HashSet<string>? confirmed = null)
+    {
+        if (_closed || _loading.Count > 0) return;
+        confirmed ??= new(StringComparer.OrdinalIgnoreCase);
+        if (_old.Document is null && _new.Document is null)
+        {
+            // Both names are visible and each side can be retried independently in a new window.
+            await Task.WhenAll(LoadAsync(_old, old, confirmed), LoadAsync(_new, @new, confirmed));
+            return;
+        }
 
-    private async Task<PdfDocument?> OpenAsync(string path)
+        // Replacing an existing pair is all or nothing. Keep both views and their differences until
+        // both files are ready. A cancellation on either side leaves the original pair untouched.
+        _loading.UnionWith([_old, _new]);
+        Update();
+        if (_running is null) _status.Text = "正在開啟兩份文件…";
+        PdfDocument? left = null, right = null;
+        string? problem = null;
+        var path = old;
+        try
+        {
+            (left, problem) = await OpenAsync(_old, path, Task.CompletedTask, confirmed);
+            if (_closed || left is null) return;
+            path = @new;
+            (right, problem) = await OpenAsync(_new, path, Task.CompletedTask, confirmed);
+            if (_closed || right is null) return;
+            await StopAsync();
+            if (_closed) return;
+            left = _old.Show(old, left, null);
+            right = _new.Show(@new, right, null);
+            _ahead = 0;
+            _new.View!.Focus();
+        }
+        catch (Exception e) when (e is PdfOpenException or IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            problem = Problems.Explain(e);
+        }
+        finally
+        {
+            // These are either the two replaced documents or the unused inputs.
+            if (left is not null) await left.CloseAsync();
+            if (right is not null) await right.CloseAsync();
+            _loading.Clear();
+            if (!_closed)
+            {
+                Update();
+                if (problem is not null) _status.Text = $"未更換檔案。{SafeText.FileName(path)}：{problem}";
+            }
+        }
+        if (!_closed && problem is null) await Task.WhenAll(ReadSizesAsync(_old), ReadSizesAsync(_new));
+    }
+
+    private async Task<(PdfDocument? Document, string? Problem)> OpenAsync(ComparePane pane, string path,
+        Task before, HashSet<string>? confirmed)
     {
         string? password = null;
         for (var again = false; ; again = true)
         {
-            try { return await PdfDocument.OpenAsync(path, password); }
+            if (!RequestConnections.IsLocal(path))
+            {
+                await before;
+                if (_closed || !await MainWindow.MayConnectAsync(this, [path], () => !_closed, confirmed))
+                    return (null, "尚未連線至檔案伺服器。");
+            }
+            try { return (await PdfDocument.OpenAsync(path, password), null); }
             catch (PdfOpenException e) when (e.Error == OpenError.Password && !_closed)
             {
-                password = await Dialogs.AskPasswordAsync(this, SafeText.FileName(path), again);
-                if (password is null) return null;
+                await before;
+                if (_closed || !IsVisible) return (null, null);
+                var role = pane == _old ? "舊版" : "新版";
+                password = await Dialogs.AskPasswordAsync(this, $"「{role}」{SafeText.FileName(path)}", again);
+                if (_closed || password is null) return (null, "需要密碼才能開啟。");
             }
         }
     }
@@ -250,8 +349,8 @@ internal sealed class CompareWindow : Window
             _old.Show(newPath, @new, null);
         }
         finally { _loading.Clear(); }
-        if (_old.Document is null) _old.Show(null, null, Choices(_old, null));
-        if (_new.Document is null) _new.Show(null, null, Choices(_new, null));
+        if (_old.Document is null) _old.Show(_old.Path, null, Choices(_old, null, _old.Path));
+        if (_new.Document is null) _new.Show(_new.Path, null, Choices(_new, null, _new.Path));
         _ahead = 0;
         Update();
     }
@@ -259,8 +358,8 @@ internal sealed class CompareWindow : Window
     private void Update()
     {
         var both = _old.Document is not null && _new.Document is not null;
-        _go.IsEnabled = both;
-        _go.Content = _running is null ? "找出差異" : "停止";
+        _go.IsEnabled = both && (_loading.Count == 0 || _running is not null);
+        _go.Content = IsComparing ? "停止" : "找出差異";
         _swap.IsEnabled = _loading.Count == 0 && (_old.Document ?? _new.Document) is not null && _running is null;
         _previous.IsEnabled = _next.IsEnabled = _rows.Count > 0;
         if (_running is not null) return;
@@ -325,7 +424,7 @@ internal sealed class CompareWindow : Window
 
     public async Task CompareAsync()
     {
-        if (_running is not null || _old.Document is null || _new.Document is null) return;
+        if (_loading.Count != 0 || _running is not null || _old.Document is null || _new.Document is null) return;
         await StopAsync();
         if (_old.Document is not { } old || _new.Document is not { } @new || _running is not null || _closed) return;
         using var stop = _running = new CancellationTokenSource();

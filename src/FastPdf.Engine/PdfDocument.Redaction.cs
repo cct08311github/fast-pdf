@@ -166,7 +166,7 @@ public sealed partial class PdfDocument
         ILookup<int, PageRect> marked, Func<byte[], int, int, byte[]?>? jpeg, IProgress<int>? progress, CancellationToken ct)
     {
         var name = TemporaryPath();
-        var (kept, cleaned, painted, options) = ($"{name}.kept", $"{name}.cleaned", $"{name}.painted", $"{name}.args");
+        var (kept, cleaned, painted) = ($"{name}.kept", $"{name}.cleaned", $"{name}.painted");
         try
         {
             using (var file = new PictureFile(painted))
@@ -208,13 +208,13 @@ public sealed partial class PdfDocument
                 page += count;
             }
             lines.Add("--");
-            await File.WriteAllLinesAsync(options, lines, new System.Text.UTF8Encoding(false), ct).ConfigureAwait(false);
-            await qpdf.RunAsync([$"@{options}", output], null, ct).ConfigureAwait(false);
+            lines.Add(output);
+            await qpdf.RunAsync(lines, null, ct).ConfigureAwait(false);
             return [];
         }
         finally
         {
-            foreach (var file in new[] { kept, cleaned, painted, options }) TryDelete(file);
+            foreach (var file in new[] { kept, cleaned, painted }) TryDelete(file);
         }
     }
 

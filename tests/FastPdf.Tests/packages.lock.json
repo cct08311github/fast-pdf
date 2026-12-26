@@ -160,6 +160,9 @@
           "xunit.v3.runner.common": "[4.0.4]"
         }
       },
+      "fast.protocol": {
+        "type": "Project"
+      },
       "fastpdf.engine": {
         "type": "Project",
         "dependencies": {

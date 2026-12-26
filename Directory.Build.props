@@ -13,6 +13,6 @@
     <NuGetAudit>true</NuGetAudit>
     <NuGetAuditMode>all</NuGetAuditMode>
     <NuGetAuditLevel>low</NuGetAuditLevel>
-    <Version>1.7.1</Version>
+    <Version>1.8.0</Version>
   </PropertyGroup>
 </Project>

@@ -42,10 +42,11 @@ internal sealed class AppState
 
     public ViewState Find(string path) => _seen.FindLast(s => PageTools.SamePath(s.Path, path)).State;
 
-    public void Remember(string path, ViewState state)
+    public void Remember(DocTab tab)
     {
-        _seen.RemoveAll(s => string.Equals(s.Path, path, StringComparison.OrdinalIgnoreCase));
-        _seen.Add((path, state));
+        if (tab.Temporary || tab.View is not { } view || Attachments.IsCopy(tab.Path)) return;
+        _seen.RemoveAll(s => string.Equals(s.Path, tab.Path, StringComparison.OrdinalIgnoreCase));
+        _seen.Add((tab.Path, view.State));
         if (_seen.Count > MaxSeen) _seen.RemoveAt(0);
     }
 
@@ -107,18 +108,38 @@ internal sealed class AppState
 
     private static string Write(PdfColor color) => $"{color.R:X2}{color.G:X2}{color.B:X2}";
 
-    public void Save(IEnumerable<string> tabs, string? current)
+    /// <summary>Capture the current selection and position before a temporary visit changes the view.</summary>
+    internal void RememberSession(IEnumerable<DocTab> tabs, DocTab? current)
     {
-        Tabs = [.. tabs];
-        CurrentTab = current;
+        var previous = Tabs.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Tabs = [];
+        foreach (var tab in tabs)
+        {
+            if (Attachments.IsCopy(tab.Path) || (tab.Temporary || tab.NeedsConnectionCheck) && !previous.Contains(tab.Path)) continue;
+            Tabs.Add(tab.Path);
+            Remember(tab);
+        }
+        var selected = current is { Temporary: false, NeedsConnectionCheck: false } ? current.Path : CurrentTab;
+        CurrentTab = selected is not null && Tabs.Contains(selected, StringComparer.OrdinalIgnoreCase) ? selected : null;
+    }
+
+    internal List<string> Snapshot(IEnumerable<DocTab> tabs, DocTab? current)
+    {
+        RememberSession(tabs, current);
         var lines = new List<string> { $"author\t{Author}", $"panel\t{(PanelOpen ? 1 : 0)}" };
         lines.AddRange(Colors.Select(c => $"color\t{c.Key}\t{Write(c.Value)}"));
         lines.Add(string.Create(CultureInfo.InvariantCulture, $"text\t{Text.Size:0.#}\t{Write(Text.Color)}\t{(Text.Bold ? 1 : 0)}"));
         var w = Watermark;
         lines.Add(string.Create(CultureInfo.InvariantCulture, $"watermark\t{(w.UseImage ? 1 : 0)}\t{w.Size:0.###}\t{w.Opacity:0.###}\t{w.Angle:0.#}\t{Write(w.Color)}\t{w.Place}\t{(w.Under ? 1 : 0)}\t{SafeText.Line(w.Text)}\t{w.ImagePath}"));
         lines.AddRange(Tabs.Select(t => $"tab\t{t}"));
-        if (current is not null) lines.Add($"current\t{current}");
+        if (CurrentTab is not null) lines.Add($"current\t{CurrentTab}");
         lines.AddRange(_seen.Select(s => string.Create(CultureInfo.InvariantCulture, $"seen\t{s.State.Position:0.####}\t{s.State.Zoom:0.####}\t{s.State.Turns}\t{s.Path}")));
+        return lines;
+    }
+
+    public void Save(IEnumerable<DocTab> tabs, DocTab? current)
+    {
+        var lines = Snapshot(tabs, current);
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);

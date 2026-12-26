@@ -5,6 +5,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
 using FastPdf.Engine;
 
 namespace FastPdf.App;
@@ -15,6 +16,7 @@ internal abstract class ToolWindow : Window
     private readonly TextBlock _message = new() { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button _go, _cancel;
     private CancellationTokenSource? _running;
+    internal bool IsRunning => _running is not null;
 
     protected ToolWindow(string title, string go)
     {
@@ -26,7 +28,7 @@ internal abstract class ToolWindow : Window
         _cancel = new Button { Classes = { "quiet" }, Content = "取消", MinWidth = 80, HorizontalContentAlignment = HorizontalAlignment.Center };
         _go.Click += async (_, _) =>
         {
-            if (_running is not null) return;
+            if (IsRunning) return;
             using var stop = _running = new CancellationTokenSource();
             _go.IsEnabled = false;
             try { await RunAsync(stop.Token); }
@@ -76,12 +78,26 @@ internal abstract class ToolWindow : Window
     }
 
     /// <summary>Asks where the new file goes. A file that is open in a tab cannot be replaced: the tab would go on showing the old one.</summary>
-    protected async Task<string?> AskOutputAsync(string title, string name, string near)
+    protected async Task<string?> AskOutputAsync(string title, string name, string? near)
     {
         if (await MainWindow.AskNewFileAsync(this, title, name, near) is not { } output) return null;
         if (Owner is not MainWindow main || !main.IsOpen(output)) return output;
         Tell("這個檔案正在頁籤裡開啟，請換一個檔名。");
         return null;
+    }
+
+    /// <summary>Recheck each drive when the job reaches it. Consent is for one server in this job only.</summary>
+    protected Func<string[], Task> CheckInputs(CancellationToken ct)
+    {
+        var confirmed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        return async paths =>
+        {
+            ct.ThrowIfCancellationRequested();
+            if (paths.All(RequestConnections.IsLocal)) return;
+            var allowed = await Dispatcher.UIThread.InvokeAsync(() =>
+                MainWindow.MayConnectAsync(this, paths, () => IsVisible && !ct.IsCancellationRequested, confirmed));
+            if (!allowed) throw new OperationCanceledException(ct);
+        };
     }
 
     protected static Button Small(string text, Action action)
@@ -95,23 +111,37 @@ internal abstract class ToolWindow : Window
 /// <summary>Joins several files into a new one.</summary>
 internal sealed class MergeWindow : ToolWindow
 {
-    private sealed record Entry(string Path, int Pages);
+    // Two occurrences of a file are separate entries, even when one of them is moved or removed.
+    private sealed class Entry(string path, int? pages)
+    {
+        public string Path { get; } = path;
+        public int? Pages { get; } = pages;
+    }
 
     private readonly PageTools _tools;
     private readonly ObservableCollection<Entry> _entries = [];
     private readonly ListBox _list;
 
-    public MergeWindow(PageTools tools, string[] start) : base("合併 PDF", "合併並另存…")
+    internal IEnumerable<string> Files => _entries.Select(entry => entry.Path);
+
+    public MergeWindow(PageTools tools, string[] start, bool pathsOnly = false) : base("合併 PDF", "合併並另存…")
     {
         _tools = tools;
         Width = 620;
         Height = 440;
+        if (pathsOnly)
+        {
+            // Do not open a request's files just to fill in the list. PageTools checks them before joining.
+            foreach (var path in start) _entries.Add(new Entry(path, null));
+            Tell(Total());
+        }
+        else Opened += (_, _) => _ = AddAsync(start);
         _list = SidePanel.Rows<Entry>(_entries, e => new DockPanel
         {
             Margin = new Thickness(-4, -3),
             Children =
             {
-                Docked(new TextBlock { Text = $"{e.Pages} 頁", Foreground = Look.QuietInk, Margin = new Thickness(10, 0, 0, 0) }),
+                Docked(new TextBlock { Text = e.Pages is { } pages ? $"{pages} 頁" : "", Foreground = Look.QuietInk, Margin = new Thickness(10, 0, 0, 0) }),
                 new TextBlock { Text = SafeText.FileName(e.Path), TextTrimming = TextTrimming.CharacterEllipsis, [ToolTip.TipProperty] = e.Path },
             },
         });
@@ -124,7 +154,8 @@ internal sealed class MergeWindow : ToolWindow
         DockPanel.SetDock(side, Dock.Right);
         var help = new TextBlock
         {
-            Text = "由上到下依序合併成一個新檔案，原檔不會改變。可以把檔案或郵件附件拖進來。新檔只保留第一個檔案的目錄。",
+            Text = "由上到下依序合併成一個新檔案，原檔不會改變。可以把檔案或郵件附件拖進來。新檔只保留第一個檔案的目錄。"
+                + (pathsOnly ? "按下合併並選好存放位置後，才會讀取帶入的檔案。" : ""),
             TextWrapping = TextWrapping.Wrap, Foreground = Look.QuietInk, Margin = new Thickness(0, 0, 0, 10),
         };
         DockPanel.SetDock(help, Dock.Top);
@@ -136,7 +167,6 @@ internal sealed class MergeWindow : ToolWindow
             await AddAsync(dropped.Paths);
             if (dropped.Problem is { } problem) Tell(problem);
         });
-        Opened += (_, _) => _ = AddAsync(start);
     }
 
     private static Control Docked(Control control)
@@ -171,7 +201,12 @@ internal sealed class MergeWindow : ToolWindow
         Tell(problems.Count > 0 ? string.Join('\n', problems.Take(4)) : Total());
     }
 
-    private string Total() => _entries.Count == 0 ? "" : $"{_entries.Count} 個檔案，共 {_entries.Sum(e => e.Pages)} 頁";
+    private string Total()
+    {
+        if (_entries.Count == 0) return "";
+        var files = $"{_entries.Count} 個檔案";
+        return _entries.Any(e => e.Pages is null) ? files : $"{files}，共 {_entries.Sum(e => e.Pages)} 頁";
+    }
 
     private void Move(int step)
     {
@@ -197,14 +232,20 @@ internal sealed class MergeWindow : ToolWindow
             Tell("請至少加入兩個檔案。");
             return;
         }
-        if (await AskOutputAsync("合併後的檔案", Path.GetFileNameWithoutExtension(entries[0].Path) + "-合併", entries[0].Path) is not { } output) return;
+        if (Owner is MainWindow main && entries.Any(e => main.HasUnsavedChanges(e.Path)))
+        {
+            Tell("要合併的檔案有還沒儲存的修改，請先關閉此視窗並儲存，再合併。");
+            return;
+        }
+        var near = entries[0].Path;
+        if (await AskOutputAsync("合併後的檔案", Path.GetFileNameWithoutExtension(near) + "-合併", near) is not { } output) return;
         if (entries.Any(e => PageTools.SamePath(e.Path, output)))
         {
             Tell("新檔案不能蓋掉要合併的檔案，請換一個檔名。");
             return;
         }
         Tell("合併中…");
-        await _tools.MergeAsync([.. entries.Select(e => e.Path)], output, overwrite: true, ct);
+        await _tools.MergeAsync([.. entries.Select(e => e.Path)], output, overwrite: true, ct, CheckInputs(ct));
         Finish(output);
     }
 }

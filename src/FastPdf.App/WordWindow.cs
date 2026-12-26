@@ -17,6 +17,7 @@ internal sealed class WordWindow : ToolWindow
     private static readonly FilePickerFileType WordFiles = new("Word 文件") { Patterns = ["*.docx"] };
 
     private readonly PdfDocument _document;
+    internal PdfDocument Document => _document;
     private readonly int _page;
     private readonly RadioButton _all = new() { Content = "全部頁面", IsChecked = true, GroupName = "pages" }, _this, _some = new() { Content = "指定頁面", GroupName = "pages" };
     private readonly TextBox _pages = new() { PlaceholderText = "例如 1-3, 5, 8-", MinHeight = 32, Margin = new Thickness(28, 0, 0, 6) };
