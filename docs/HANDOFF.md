@@ -55,7 +55,7 @@ FastPdf 每次正式發版前，Claude、Fable、Gemini 至少一方要完成該
 
 ## 給 Claude 的協作說明
 
-- 共用庫 PR #9 只合入 `claude/project-thread-j934em`。請保留 `721c7cd` 可供子模組還原。[共用庫交接](https://github.com/cct08311github/fast-common/blob/claude/project-thread-j934em/docs/HANDOFF.md) 記錄檢查結果與待辦，該庫 PR #1、#4 仍由 Claude 處理。其他工具的固定提交沒有跟著更新。
+- 共用庫 PR #9 只合入 `claude/project-thread-j934em`。FastPdf 1.8.1 仍固定 `721c7cd`，請保留該提交供子模組還原。[共用庫 #10 的交接文件](https://github.com/cct08311github/fast-common/blob/ac0fd93babe5e75aeb06ac8884e0e627e8d0406f/docs/HANDOFF.md)（`ac0fd93`）記錄協定檢查、FastOcr 驗收與待辦。該庫 PR #1、#4 仍由 Claude 處理。其他工具的固定提交沒有跟著更新。
 - FastPdf 從 1.8.0 起使用共用協定第 1 版。其他工具先查程式檔的版本資源，確認支援才呼叫 `--capabilities`。依回覆顯示操作，避免把新參數當成檔名。未收到回覆時請勿自動重送。
 - 若要更新共用庫，先比對 `protocol/`、建置設定與授權。以 Windows 協定的原檔、副本、逾時及跨語言測試確認相容，再跑 FastPdf 的 Native AOT 轉交、暫存、頁籤還原及啟動測試。FastPage 的設計和隔離驗證另行協調。
 
