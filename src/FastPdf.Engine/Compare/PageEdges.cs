@@ -52,15 +52,24 @@ internal static class PageEdges
                 return partner.Any(k => left.SkipLast(1).All(l => oldAt[(l.Page + 1, side)].Contains(k))
                     && right.SkipLast(1).All(l => newAt[(l.Page + 1, side)].Contains(k)));
             }
+            // Allow a numbered run to grow before a cover. Both unnumbered margins
+            // and every internal gap must be preserved. Losing a label is a real change.
+            if (counter >= 0 && PageOnly(left[0].Words, counter)
+                && left[0].Page == right[0].Page && old.Pages.Count - left[^1].Page == @new.Pages.Count - right[^1].Page
+                && Gaps(left).SequenceEqual(Gaps(right))) return true;
             if (!Contiguous(left) || !Contiguous(right)) return false;
-            if (counter >= 0 && PageOnly(left[0].Words, counter)) return true;
 
             // Chapter boundaries can move. The words carrying this title must still be
             // the same, in order, even if they crossed a page break. In doubt keep the row.
             var was = left.SelectMany(l => Body(old.Pages[l.Page], old.Sizes[l.Page]));
             var now = right.SelectMany(l => Body(@new.Pages[l.Page], @new.Sizes[l.Page]));
-            return was.Any() && was.SequenceEqual(now);
+            return was.Any(word => word != null) && was.SequenceEqual(now);
 
+            static IEnumerable<(int, int)> Gaps(List<Line> lines)
+            {
+                for (var i = 1; i < lines.Count; i++)
+                    if (lines[i].Page != lines[i - 1].Page + 1) yield return (lines[i - 1].Page, lines[i].Page);
+            }
             static bool Contiguous(List<Line> lines) => lines.Count == lines[^1].Page - lines[0].Page + 1;
             static bool Alternates(List<Line> lines) => lines.Count >= 2 && lines.Select((l, i) => l.Page - i * 2).All(p => p == lines[0].Page);
             static bool PageOnly(string[] words, int i)
@@ -75,15 +84,22 @@ internal static class PageEdges
             }
         }
 
-        static IEnumerable<string> Body(PageWords page, PageSize size)
+        static IEnumerable<string?> Body(PageWords page, PageSize size)
         {
+            var empty = true;
             for (var i = 0; i < page.Lines.Count; i++)
             {
                 var line = page.Lines[i];
                 if (line.Bottom / size.Height is < EdgePart or > 1 - EdgePart) continue;
                 var end = i + 1 < page.Lines.Count ? page.Lines[i + 1].First : page.Words.Count;
-                for (var j = line.First; j < end; j++) yield return page.Words[j].Text;
+                for (var j = line.First; j < end; j++)
+                {
+                    empty = false;
+                    yield return page.Words[j].Text;
+                }
             }
+            // An image or blank page must not silently disappear when we concatenate the words.
+            if (empty) yield return null;
         }
     }
 

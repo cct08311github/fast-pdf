@@ -591,6 +591,39 @@ public sealed class CompareTests(ITestOutputHelper output)
         Assert.All(first.Skip.Concat(second.Skip).Concat(reverse.Skip).Concat(original.Skip), skip => Assert.True(skip[^1]));
     }
 
+    [Theory]
+    [InlineData("Page ")]
+    [InlineData("Internal Page ")]
+    public async Task A_missing_last_label_is_not_just_renumbering(string prefix)
+    {
+        (string, string)[] a = [("A", prefix + "1"), ("B", prefix + "2"), ("C", prefix + "3"), ("D", prefix + "4")];
+        var b = a.ToArray();
+        b[3] = ("D", "");
+        Assert.Contains((await CompareEdges(32, a, b)).Differences, d => d.OldText.Contains("4") && d.Old.Any(p => p.Page == 3));
+        Assert.Contains((await CompareEdges(32, b, a)).Differences, d => d.NewText.Contains("4") && d.New.Any(p => p.Page == 3));
+    }
+
+    [Theory]
+    [InlineData("Total 10")]
+    [InlineData("Report")]
+    public async Task A_page_without_body_text_can_lose_a_value(string edge)
+    {
+        (string, string)[] a = [("A", edge), ("B", edge), ("", edge), ("End", "")];
+        var b = a.ToArray();
+        b[2] = ("", "");
+        Assert.Contains((await CompareEdges(32, a, b)).Differences, d => d.OldText.Contains(edge) && d.Old.Any(p => p.Page == 2));
+        Assert.Contains((await CompareEdges(32, b, a)).Differences, d => d.NewText.Contains(edge) && d.New.Any(p => p.Page == 2));
+    }
+
+    [Fact]
+    public async Task A_shared_unnumbered_insert_does_not_put_counters_into_the_body()
+    {
+        (string, string)[] a = [("A", "Page 1"), ("B", "Page 2"), ("Plate", ""), ("C D", "Page 4"), ("End", "Page 5")];
+        (string, string)[] b = [("A", "Page 1"), ("B", "Page 2"), ("Plate", ""), ("C", "Page 4"), ("D", "Page 5"), ("End", "Page 6")];
+        Assert.Empty((await CompareEdges(32, a, b)).Differences);
+        Assert.Empty((await CompareEdges(32, b, a)).Differences);
+    }
+
     [Fact]
     public void Changing_the_offset_of_unlabeled_numbers_is_a_difference()
     {
