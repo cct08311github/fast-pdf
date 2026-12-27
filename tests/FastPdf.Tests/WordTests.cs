@@ -582,6 +582,38 @@ public sealed class WordTests
         Assert.Equal<string[][]>([["Item", "Count"], ["Alpha", "12"], ["Subtotal", "12"], ["Beta", "34"]], Cells(table));
     }
 
+    [Theory]
+    [InlineData(1, 260, 1)]
+    [InlineData(1, 500, 1)]
+    [InlineData(2, 260, 0)]
+    [InlineData(2, 500, 0)]
+    [InlineData(3, 0, 3)]
+    [InlineData(4, 0, 1)]
+    public void Running_text_stays_outside_the_body_table(int sample, int end, int expected)
+    {
+        // 1: a rule above a title, 2: a title spanning columns, 3: a second
+        // copy of the page number outside the grid, 4: an unboxed wide counter.
+        List<Rule> rules = [];
+        void H(int y) => rules.Add(new(40, y, 550, y, 1, default));
+        void V(int x, int a, int b) => rules.Add(new(x, a, x, b, 1, default));
+        if (sample <= 2) { H(60); H(end); V(40, 60, end); V(550, 60, end); }
+        if (sample == 1) { H(30); H(90); V(300, 60, end); }
+        if (sample == 2) { H(80); H(130); V(300, 80, end); }
+        if (sample == 3) { H(20); H(50); H(80); V(200, 20, 80); }
+        List<Segment> Text(int n) => sample switch
+        {
+            1 => [Label("Head", 60, 50), Label(n == 1 ? "Alpha" : "Beta", 60, 79)],
+            2 => [Label("Group", 60, 74), Label("Values", 60, 115)],
+            3 => [Label(n == 1 ? "1" : "2", 60, 11), Label("Title", 60, 38), Label(n == 1 ? "Page 1" : "Page 2", 60, 68)],
+            _ => [Label(n == 1 ? "第１頁" : "第２頁", 60, 55)]
+        };
+        var page = new PageLayout(new PageSize(612, 792), [], rules, [], [], [], 0);
+        List<Segment>[] text = [Text(1), Text(2)];
+        var parts = Repeating.Take([page, page], text);
+        Assert.Equal(expected, parts[0].Header.Count);
+        Assert.Equal(expected, parts[1].Header.Count);
+    }
+
     [Fact]
     public void Different_full_width_amounts_in_the_margin_are_not_page_numbers()
     {

@@ -50,7 +50,8 @@ internal static partial class Repeating
                 // Only from the edge inwards, so that text of the page itself is never taken from the middle.
                 var running = boxes[i] is { } key && repeated.Contains(key);
                 var found = candidates[i].TakeWhile(l => running && grids[i].Contains(l)
-                    || counts[Key(l)] >= needed && (!running || exact.Contains(l.Text)) && !InGrid(pages[i], l, segments[i])).ToList();
+                    || counts[Key(l)] >= needed && (!running || exact.Contains(l.Text)
+                        || l == candidates[i][0] && SamePage(l, grids[i])) && !InGrid(pages[i], l, segments[i])).ToList();
                 if (!top) found.Reverse();
                 var taken = found.SelectMany(l => l.Parts).ToHashSet();
                 segments[i].RemoveAll(taken.Contains);
@@ -60,7 +61,22 @@ internal static partial class Repeating
         return result;
 
         // Support wide digits in explicit page labels without generalizing unrelated amounts.
-        static string Key(TextLine line) => $"{Number.Replace(line.Text, m => m.Value.All(char.IsAsciiDigit) ? "#" : m.Value)}|{line.Baseline / 6:0}";
+        static string Key(TextLine line)
+        {
+            var label = PageLabel.Match(line.Text);
+            var counter = label.Groups[1].Success ? label.Groups[1] : label.Groups[2];
+            var key = Number.Replace(line.Text, m => m.Value.All(char.IsAsciiDigit)
+                || counter.Success && counter.Index == m.Index ? "#" : m.Value);
+            return $"{key}|{line.Baseline / 6:0}";
+        }
+
+        // Only an outer number repeating the explicit counter in the box is corroborated.
+        static bool SamePage(TextLine line, List<TextLine> grid)
+        {
+            var label = PageLabel.Match(string.Join('\t', grid.Select(l => l.Text)));
+            var digits = label.Groups[1].Success ? label.Groups[1] : label.Groups[2];
+            return digits.Success && Digits(line.Text.Trim()) == Digits(digits.Value);
+        }
     }
 
     [GeneratedRegex(@"(?:^|[\t (（])(?:(?:Page|頁次|页次|頁碼|页码)(?:[ \t]+|[ \t]*[:：][ \t]*)([0-9０-９]+)|第[ \t]*([0-9０-９]+)[ \t]*[頁页])(?=$|[\t ,，/／)）共])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
@@ -125,13 +141,24 @@ internal static partial class Repeating
             // Match only walls touching this divider and spanning the baseline.
             var walls = new HashSet<double>();
             var adjacent = new List<double>();
+            var separateSide = false;
+            var continuousSide = false;
+            var innerColumn = false;
             foreach (var r in page.Rules)
             {
                 if (r.IsLevel || r.X1 < divider.X1 - near || r.X1 > divider.X2 + near
                     || r.Y1 > divider.Y1 + near || r.Y2 < divider.Y1 - near) continue;
-                if ((r.X1 <= divider.X1 + near || r.X1 >= divider.X2 - near) && r.Y2 - r.Y1 > 300) continue;
-                if (r.Y1 < line.Baseline && r.Y2 > line.Baseline) walls.Add(r.X1);
-                if (direction < 0 ? r.Y1 < divider.Y1 - near : r.Y2 > divider.Y1 + near) adjacent.Add(r.X1);
+                var here = r.Y1 < line.Baseline && r.Y2 > line.Baseline;
+                var next = direction < 0 ? r.Y1 < divider.Y1 - near : r.Y2 > divider.Y1 + near;
+                if (r.X1 <= divider.X1 + near || r.X1 >= divider.X2 - near)
+                {
+                    separateSide |= next && !here;
+                    continuousSide |= next && here && r.Y2 - r.Y1 <= page.Size.Height * 0.74;
+                    if (r.Y2 - r.Y1 > 300) continue;
+                }
+                else innerColumn |= next;
+                if (here) walls.Add(r.X1);
+                if (next) adjacent.Add(r.X1);
             }
             if (walls.Count > 0)
             {
@@ -145,7 +172,11 @@ internal static partial class Repeating
                 }
                 return false;
             }
+            // A spanning title can share a tall table's sides without a column of
+            // its own. A side starting at the divider instead separates the rows.
             if (outer is not { } border || !Aligned(border)) return false;
+            if (continuousSide && innerColumn) return true;
+            if (separateSide) return false;
             var height = Math.Abs(border.Y1 - divider.Y1);
             if (height is < 3 or > 300) return false;
             var gap = double.PositiveInfinity;
