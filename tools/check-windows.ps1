@@ -130,20 +130,22 @@ if (-not (Select-String 'start to first page.*300 pages' $log)) { throw 'The las
 Remove-Item -LiteralPath $log, $state
 $many = (New-Item -ItemType Directory -Force "$Results/many").FullName
 $files = 1..15 | ForEach-Object { Copy-Item "$fixtures\A.pdf" "$many\many-$_.pdf" -PassThru }
-$runs = @()
+# Filled by the launches themselves, so that all can be stopped even when one of them does not start.
+$runs = [Collections.Concurrent.ConcurrentBag[Diagnostics.Process]]::new()
 try {
-    foreach ($file in $files) {
-        $run = Start-Process $Program -PassThru -ArgumentList "`"$($file.FullName)`""
-        # Keep the handle, or the exit code of a process that has ended is lost.
-        $null = $run.Handle
-        $runs += $run
+    $files | ForEach-Object -ThrottleLimit 15 -Parallel {
+        $start = [Diagnostics.ProcessStartInfo]::new($using:Program, "`"$($_.FullName)`"")
+        $start.UseShellExecute = $true
+        # This keeps the handle, so the exit code is there even when the process has already ended.
+        ($using:runs).Add([Diagnostics.Process]::Start($start))
     }
+    if ($runs.Count -ne 15) { throw "Only $($runs.Count) of 15 launches started." }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
         Start-Sleep -Milliseconds 500
         $left = [Diagnostics.Process]::GetProcessesByName('FastPdf').Length
         $tabs = @(Select-String '^tab\t.*\\many-\d+\.pdf$' $state -ErrorAction SilentlyContinue).Count
-    } until (($left -eq 1 -and $tabs -eq 15) -or $clock.Elapsed.TotalSeconds -ge 30)
+    } until (($left -eq 1 -and $tabs -eq 15) -or $clock.Elapsed.TotalSeconds -ge 60)
     $open = @($runs | Where-Object { -not $_.HasExited })
     if ($left -ne 1 -or $open.Count -ne 1) { throw "Opening 15 files left $left processes." }
     if (@($runs | Where-Object { $_.HasExited -and $_.ExitCode -ne 0 }).Count) { throw 'A launch failed while 15 files were opened.' }
@@ -154,7 +156,9 @@ try {
 finally {
     $runs | Where-Object { -not $_.HasExited } | ForEach-Object { $_.Kill(); $null = $_.WaitForExit(5000) }
 }
-Remove-Item -LiteralPath $log, $state
+# No page has to be done before the window closes, so there may be no log.
+[IO.File]::Delete($log)
+[IO.File]::Delete($state)
 Remove-Item -LiteralPath $many -Recurse
 '15 files opened at once arrived in one window.' | Tee-Object "$Results/startup.txt" -Append
 

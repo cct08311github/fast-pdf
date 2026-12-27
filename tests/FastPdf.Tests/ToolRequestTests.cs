@@ -203,13 +203,16 @@ public sealed class ToolRequestTests
         // Another launch may be taking the pipe at this moment.
         Assert.Equal((Handover.Taken, 2, 1, 100L), HandOver([new(Delivery.NotRunning), Taken]));
         Assert.Equal((Handover.Owner, 2, 2, 100L), HandOver([new(Delivery.NotRunning)], ownAt: 2));
-        Assert.Equal((Handover.NoAnswer, 2, 1, 100L), HandOver([new(Delivery.NotRunning), new(Delivery.NoAnswer)]));
+        Assert.Equal((Handover.NoAnswer, 2, 2, 200L), HandOver([new(Delivery.NotRunning), new(Delivery.NoAnswer)]));
         Assert.Equal((Handover.OwnWindow, 11, 11, 1000L), HandOver([new(Delivery.NotRunning)]));
-        Assert.Equal((Handover.NoAnswer, 1, 0, 0L), HandOver([new(Delivery.NoAnswer)]));
-        Assert.Equal((Handover.NoAnswer, 2, 1, 100L), HandOver([Busy, new(Delivery.NoAnswer)]));
+        Assert.Equal((Handover.NoAnswer, 1, 1, 100L), HandOver([new(Delivery.NoAnswer)]));
+        Assert.Equal((Handover.NoAnswer, 2, 2, 200L), HandOver([Busy, new(Delivery.NoAnswer)]));
+        // The other window has closed meanwhile.
+        Assert.Equal((Handover.Owner, 1, 1, 100L), HandOver([new(Delivery.NoAnswer)], ownAt: 1));
+        Assert.Equal((Handover.Owner, 1, 1, 0L), HandOver([new(Delivery.Invalid, new(Code.TooLarge))], ownAt: 1));
         Assert.Equal((Handover.Refused, 1, 0, 0L), HandOver([new(Delivery.Answered, new(Code.Action))]));
         foreach (var delivery in new[] { Delivery.Invalid, Delivery.NotAllowed, Delivery.NotSent })
-            Assert.Equal((Handover.SecondWindow, 1, 0, 0L), HandOver([new(delivery, delivery == Delivery.Invalid ? new(Code.TooLarge) : null)]));
+            Assert.Equal((Handover.SecondWindow, 1, 1, 0L), HandOver([new(delivery, delivery == Delivery.Invalid ? new(Code.TooLarge) : null)]));
     }
 
     [Theory]

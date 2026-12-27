@@ -200,7 +200,7 @@ internal sealed partial class MainWindow
                 open();
                 Expect(!visit.Temporary && session.Snapshot(window._tabs, visit).Contains($"tab\t{last}"),
                     "A file the user opened stayed temporary.");
-                await (visit.Loading ?? Task.CompletedTask).WaitAsync(TimeSpan.FromSeconds(10));
+                await CheckPageAsync(visit, 0);
                 window.Open(original.Path);
                 await window.CloseTabAsync(visit);
             }

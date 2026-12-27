@@ -98,6 +98,7 @@ internal sealed class ToolRequests : IReceiver
     /// What an ordinary launch does when it could not make the pipe. A busy window accepted nothing, so it is asked
     /// again for a few seconds; it may also have closed by then, and this launch takes its place. When there is no
     /// window but the pipe cannot be made, another launch may be taking it, so that one is asked for a moment.
+    /// A pipe that can be made after all means the other window has closed.
     /// </summary>
     /// <param name="own">Tries to make the pipe.</param>
     /// <param name="ask">Sends a new request.</param>
@@ -117,8 +118,13 @@ internal sealed class ToolRequests : IReceiver
                 sleep(100);
                 continue;
             }
-            if (MayOpenHere(reply.Delivery)) return Handover.SecondWindow;
-            if (reply.Delivery == Delivery.NoAnswer) return Handover.NoAnswer;
+            if (MayOpenHere(reply.Delivery)) return own() ? Handover.Owner : Handover.SecondWindow;
+            if (reply.Delivery == Delivery.NoAnswer)
+            {
+                // With the pipe free, the window that may have had the request has closed: the file cannot open twice.
+                sleep(100);
+                return own() ? Handover.Owner : Handover.NoAnswer;
+            }
             if (reply.Answer?.Code == Code.Taken) return Handover.Taken;
             if (reply.Answer?.Code != Code.Busy || now() >= until) return Handover.Refused;
             sleep(100);
@@ -143,6 +149,6 @@ internal enum Handover
 
     Refused,
 
-    /// <summary>The request may have arrived. Do not send it again or open it here.</summary>
+    /// <summary>The request may have arrived and the pipe is still taken. Do not send it again or open it here.</summary>
     NoAnswer,
 }
