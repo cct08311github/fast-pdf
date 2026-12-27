@@ -171,8 +171,13 @@ public sealed class EngineTests : IDisposable
         using var stop = new CancellationTokenSource();
         try
         {
-            var low = Enumerable.Range(0, 20).Select(RenderNeighbor).ToArray();
-            stop.Cancel();
+            // Queue and cancel on the worker so even the first page cannot finish before cancellation.
+            var low = await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () =>
+            {
+                var tasks = Enumerable.Range(0, 20).Select(RenderNeighbor).ToArray();
+                stop.Cancel();
+                return tasks;
+            });
             var visible = Render(doc, 100);
             await Task.WhenAll(low.Select((task, i) => i % 2 == 0
                 ? Assert.ThrowsAnyAsync<OperationCanceledException>(() => task)
