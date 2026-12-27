@@ -199,6 +199,18 @@ public sealed class CompareTests(ITestOutputHelper output)
         Assert.Equal([("10", first, 0, 0), ("11", last, 1, 1)], result.Differences.Select(d => (d.OldText, d.NewText, d.Old[0].Page, d.New[0].Page)));
     }
 
+    [Theory]
+    [InlineData("Total 10", "", DifferenceKind.Removed)]
+    [InlineData("", "Total 10", DifferenceKind.Added)]
+    public async Task A_total_missing_from_just_one_page_is_not_skipped(string oldLast, string newLast, DifferenceKind kind)
+    {
+        var result = await CompareEdges(32, "Total 10", oldLast, "Total 10", newLast);
+        var change = Assert.Single(result.Differences);
+        Assert.Equal(kind, change.Kind);
+        Assert.Equal((oldLast, newLast), (change.OldText, change.NewText));
+        Assert.Equal((1, 1), (Assert.Single(change.Old).Page, Assert.Single(change.New).Page));
+    }
+
     [Fact]
     public async Task A_fixed_value_beside_a_page_number_is_reported_once()
     {

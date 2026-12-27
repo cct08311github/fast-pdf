@@ -28,7 +28,7 @@ internal static class PageEdges
         var (before, after) = (a.ToLookup(l => l.Kind), b.ToLookup(l => l.Kind));
         var known = new Dictionary<string, int>();
         foreach (var kind in before.Select(g => g.Key).Union(after.Select(g => g.Key)))
-            if (Counter([.. before[kind]], [.. after[kind]]) is { } counter) known.Add(kind, counter);
+            if (Counter([.. before[kind]], [.. after[kind]], old.Pages.Count, @new.Pages.Count) is { } counter) known.Add(kind, counter);
         return (Take(old.Pages, a, known), Take(@new.Pages, b, known));
     }
 
@@ -60,11 +60,14 @@ internal static class PageEdges
     /// Index of the page number, or -1 for a fixed line. Keep a line in the text (null) if any other value varies
     /// in either document. Comparing such lines just once would lose both the place and the order of the values.
     /// </summary>
-    private static int? Counter(List<Line> a, List<Line> b)
+    private static int? Counter(List<Line> a, List<Line> b, int oldPages, int newPages)
     {
         if (!Repeats(a) && !Repeats(b)) return null;
         // Never fold two occurrences on a single page into one, even if the other document repeats normally.
         if (a.DistinctBy(l => l.Page).Count() != a.Count || b.DistinctBy(l => l.Page).Count() != b.Count) return null;
+        // A missing occurrence is a change. Only ignore shifts in page numbering for an edge on every page.
+        if (a.Count > 0 && b.Count > 0 && (a.Count != oldPages || b.Count != newPages)
+            && !a.Select(l => l.Page).SequenceEqual(b.Select(l => l.Page))) return null;
         var words = (a.FirstOrDefault() ?? b[0]).Words;
         var counter = -1;
         for (var i = 0; i < words.Length; i++)
