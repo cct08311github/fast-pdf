@@ -18,6 +18,8 @@
 - 已用 Git 子模組固定 `fast-common` 的 [`721c7cd`](https://github.com/cct08311github/fast-common/commit/721c7cd3b522998f06b1bd09e222fada591d35af)。先執行 `git submodule update --init --checkout fast-common`，再依 README 還原。Windows 建置檢查子模組自己的建置設定，並將授權文字放入下載檔。
 - 開發 1.8.0 時，1.7.1 的 Windows 記錄是 274 項通過。非 Windows 環境曾遇到原生程式中斷。改用同版 PDFium、固定順序循序測試，基準版的 274 項和工作分支的對應結果一致，包含 3 項字型與文字選取差異和 124 項略過。新增 29 項通過、2 項需要 qpdf。正式結果以 Windows 完整測試為準。
 
+- [#26](https://github.com/cct08311github/fast-pdf/issues/26) 的 `codex/26-render-buffer-lifetime` 只調整繪製佇列測試。由同一工作執行緒排入背景工作並發出取消要求後才開始繪製。每個背景工作結束前都保留像素陣列，並等候取消、完成與可見頁繪製後才關閉文件。macOS arm64 指定測試連跑 12 次通過。Debug、Release 各完整跑兩輪，均完成 321 項，每輪 192 通過、3 失敗、126 略過，與 1.8.1 基準逐項一致。
+
 ## 1.8.0 的 Windows 驗收紀錄
 
 每輪在同一台 Windows Server 2025 主機交替開啟同一份 300 頁文件。表中時間為從啟動到第一頁顯示的中位數，單位為毫秒，左側是 1.7.1，右側是候選版。每輪只在同一列內比較。各輪引擎與頁面工具測試均無失敗或略過。
