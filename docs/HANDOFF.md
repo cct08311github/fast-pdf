@@ -1,6 +1,6 @@
 # FastPdf 交接
 
-**接力棒：** 進行中。Claude（2026-12-27 22:26 UTC+8）在 `claude/project-thread-1xgwqz` 整合 1.8.2（[#22](https://github.com/cct08311github/fast-pdf/issues/22)）。
+**接力棒：** 可接手。Claude 於 2026-12-27 23:30（UTC+8）完成 1.8.2（[#22](https://github.com/cct08311github/fast-pdf/issues/22)）的整合、修正、Fable 審查與 Windows 檢查，都在 `claude/project-thread-1xgwqz`。從「下一步」第 2、3 步接著做：先換 fast-common，再送 ai-review。
 
 接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。以前的測試、驗收與審查紀錄在 [history.md](history.md)。
 
@@ -15,8 +15,8 @@
 
 ## 下一步
 
-1. Windows 檢查全部通過。
-2. 完整審查，含安全審查。1.7.1（`fcb9a16`）全部程式由 Fable 與 Gemini 審過，1.8.0 與 1.8.1 只有 Gemini 審過。依 `AGENTS.md`，1.8.2 以 ai-review 技能審完並通過為準，合併的審查收據也由它產生，尚未送審。Fable 另外審過 `fcb9a16` 之後的差異，修正部分複查中。等換好 fast-common、程式不再變動後再送審，避免重複。進度與結果記在 [reviews/1.8.2.md](reviews/1.8.2.md)。
+1. `f0090fe` 的 Windows 檢查已全部通過（手動執行，沒有 PR，所以沒做和 1.8.1 的啟動時間比較）。目前刻意沒開 PR：審查關卡要求先有收據。
+2. 完整審查，含安全審查。1.7.1（`fcb9a16`）全部程式由 Fable 與 Gemini 審過，1.8.0 與 1.8.1 只有 Gemini 審過。依 `AGENTS.md`，1.8.2 以 ai-review 技能審完並通過為準，合併的審查收據也由它產生，尚未送審。Fable 另外審過 `fcb9a16` 之後的差異，修正也複查過。等換好 fast-common、程式不再變動後再送審，避免重複。進度與結果記在 [reviews/1.8.2.md](reviews/1.8.2.md)。
 3. fast-common 審過的最終提交定案後，把子模組從 `721c7cd` 換過去（至少 `cc4c323`）。舊提交會讓工具間的互相呼叫在某些情況下失效，要重開程式才恢復。C# 專案的鎖定還原規則有變，見該庫 `docs/HANDOFF.md`。換完要重跑 Windows 檢查，並審查那段差異。
 4. 取得使用者同意後才合併到 `main`。合併就會自動發佈 1.8.2，發佈後核對 ZIP、SHA-256 與來源證明，再關閉 #22、#29、#31、#32。
 
