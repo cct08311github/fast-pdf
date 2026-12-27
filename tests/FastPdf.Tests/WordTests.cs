@@ -457,6 +457,521 @@ public sealed class WordTests
             string.Concat(r.Cells.SelectMany(c => c.Text).Select(p => p.Text))));
     }
 
+    private static async Task<XElement> TableAcrossPages(params (string Left, string Right, string Font)[][] pages) =>
+        Assert.Single(await TablesAt(500, pages));
+
+    private static Task<List<XElement>> TablesAt(int bottom, params (string Left, string Right, string Font)[][] pages) =>
+        TablesAt([.. Enumerable.Repeat(bottom, pages.Length)], pages);
+
+    private static async Task<List<XElement>> TablesAt(int[] bottoms, params (string Left, string Right, string Font)[][] pages)
+    {
+        static byte[] Bytes(string s) => System.Text.Encoding.Latin1.GetBytes(s);
+        var kids = string.Join(' ', pages.Select((_, i) => $"{7 + 2 * i} 0 R"));
+        var objects = new SortedDictionary<int, byte[]>
+        {
+            [1] = Bytes("<< /Type /Catalog /Pages 2 0 R >>"),
+            [2] = Bytes($"<< /Type /Pages /Count {pages.Length} /Kids [{kids}] >>"),
+            [3] = Bytes("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"),
+            [4] = Bytes("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"),
+            [5] = Bytes("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /ToUnicode 6 0 R >>"),
+            // In font C the two codes A and B stand for 甲 and 乙.
+            [6] = MadeFile.Stream("", Bytes("begincmap 1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfchar <41> <7532> <42> <4E59> endbfchar endcmap")),
+        };
+        for (var i = 0; i < pages.Length; i++)
+        {
+            var page = 7 + 2 * i;
+            var rows = pages[i];
+            var bottom = bottoms[i];
+            var top = bottom + 50 * rows.Length;
+            var divider = rows[0].Font == "M" ? top - 50 : top;
+            var content = $"1 w 72 {bottom} 320 {top - bottom} re S 232 {bottom} m 232 {divider} l S\n";
+            for (var r = 0; r < rows.Length; r++)
+            {
+                var y = top - 50 * r;
+                var (left, right, font) = rows[r];
+                if (r > 0) content += $"72 {y} m 392 {y} l S\n";
+                // G represents a larger grouping title above the column labels.
+                var size = font == "G" ? 15 : 12;
+                if (font is "G" or "M") font = "B";
+                content += $"BT /{font} {size} Tf 96 {y - 25} Td ({left}) Tj ET\nBT /{font} {size} Tf 256 {y - 25} Td ({right}) Tj ET\n";
+            }
+            objects[page] = Bytes($"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F 3 0 R /B 4 0 R /C 5 0 R >> >> /Contents {page + 1} 0 R >>");
+            objects[page + 1] = MadeFile.Stream("", Bytes(content));
+        }
+        var source = new MemorySource();
+        source.Write(MadeFile.Pdf(objects));
+        var doc = await PdfDocument.OpenAsync(source);
+        try
+        {
+            var word = await Convert(doc);
+            Assert.Equal(pages.Length, word.Summary.Pages);
+            Assert.Empty(word.Summary.DamagedPages);
+            Assert.Empty(word.Summary.PicturePages);
+            return word.Tables.ToList();
+        }
+        finally { await doc.CloseAsync(); }
+    }
+
+    [Theory]
+    [InlineData(630)]
+    [InlineData(30)]
+    public async Task Repeated_grid_rows_at_the_page_edges_stay_in_the_table(int bottom)
+    {
+        var table = Assert.Single(await TablesAt(bottom,
+            [("123", "456", "F"), ("789", "012", "F")],
+            [("123", "456", "F"), ("790", "013", "F")]));
+        Assert.Equal<string[][]>([["123", "456"], ["789", "012"], ["123", "456"], ["790", "013"]], Cells(table));
+        Assert.Empty(table.Descendants(W + "tblHeader"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_framed_running_head_is_not_a_row_in_a_table(bool wholePage)
+    {
+        var bottom = wholePage ? 760 : 72;
+        List<Rule> rules = [new(40, 22, 550, 22, 1, default), new(40, 72, 550, 72, 1, default),
+            new(40, 22, 40, bottom, 1, default), new(550, 22, 550, bottom, 1, default)];
+        if (wholePage) rules.Add(new(40, bottom, 550, bottom, 1, default));
+        else rules.Add(new(300, 22, 300, 72, 1, default));
+        var page = new PageLayout(new PageSize(612, 792), [], rules, [], [], [], 0);
+        static List<Segment> Text(string page) => [Label("Title", 60, 50), Label(page, 340, 50), Label("Body", 60, 260)];
+        List<Segment>[] text = [Text("Page 1"), Text("Page 2")];
+        var parts = Repeating.Take([page, page], text);
+        Assert.All(parts, p => Assert.Single(p.Header));
+        Assert.All(text, t => Assert.Equal("Body", Assert.Single(t).Text));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_grid_without_outer_sides_still_has_rows(bool divider)
+    {
+        List<Rule> rules = [new(40, 36, 550, 36, 1, default), new(40, 85, 550, 85, 1, default),
+            new(40, 134, 550, 134, 1, default)];
+        if (divider) rules.Add(new(300, 36, 300, 134, 1, default));
+        var page = new PageLayout(new PageSize(612, 792), [], rules, [], [], [], 0);
+        static List<Segment> Text(string value) => [Label("Item", 60, 57), Label("12", 340, 57), Label(value, 60, 115)];
+        List<Segment>[] text = [Text("Alpha"), Text("Beta")];
+        var parts = Repeating.Take([page, page], text);
+        Assert.All(parts, p => Assert.Empty(p.Header));
+        Assert.All(text, t => Assert.Equal(3, t.Count));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("%")]
+    [InlineData("#")]
+    public async Task A_heading_can_have_a_blank_or_symbol_beside_a_label(string left)
+    {
+        var table = await TableAcrossPages(
+            [(left, "Count", "B"), ("Alpha", "12", "F")],
+            [(left, "Count", "B"), ("Beta", "34", "F")]);
+        Assert.Equal<string[][]>([[left, "Count"], ["Alpha", "12"], ["Beta", "34"]], Cells(table));
+        Assert.Single(table.Descendants(W + "tblHeader"));
+    }
+
+    [Fact]
+    public async Task A_blank_row_does_not_connect_two_short_tables()
+    {
+        var tables = await TablesAt(500,
+            [("", "", "B"), ("Alpha", "12", "F")],
+            [("", "", "B"), ("Beta", "34", "F")]);
+        Assert.Equal(2, tables.Count);
+        Assert.All(tables, t => Assert.Empty(t.Descendants(W + "tblHeader")));
+    }
+
+    [Fact]
+    public async Task A_change_of_heading_at_a_page_break_starts_a_new_table()
+    {
+        var tables = await TablesAt([30, 630],
+            [("Item", "Count", "B"), ("Alpha", "12", "F")],
+            [("Name", "Price", "B"), ("Alpha", "12", "F")]);
+        Assert.Equal(2, tables.Count);
+    }
+
+    [Fact]
+    public async Task A_matching_bold_record_is_not_a_second_heading()
+    {
+        var table = await TableAcrossPages(
+            [("Item", "Status", "B"), ("Alpha", "Open", "B"), ("Delta", "Closed", "F")],
+            [("Item", "Status", "B"), ("Alpha", "Open", "B"), ("Beta", "Closed", "F")]);
+        Assert.Equal<string[][]>([["Item", "Status"], ["Alpha", "Open"], ["Delta", "Closed"], ["Alpha", "Open"], ["Beta", "Closed"]], Cells(table));
+        Assert.Single(table.Descendants(W + "tblHeader"));
+    }
+
+    [Theory]
+    [InlineData(40, true)]
+    [InlineData(40, false)]
+    [InlineData(72, true)]
+    [InlineData(72, false)]
+    public void A_separate_grid_near_the_page_frame_does_not_take_the_running_text(int left, bool top)
+    {
+        List<Rule> rules = [new(40, 22, 550, 22, 1, default), new(40, 72, 550, 72, 1, default),
+            new(40, 22, 40, 770, 1, default), new(550, 22, 550, 770, 1, default), new(40, 770, 550, 770, 1, default)];
+        var y = top ? 150 : 680;
+        rules.AddRange([new(left, y, 550, y, 1, default), new(left, y + 20, 550, y + 20, 1, default),
+            new(250, y, 250, y + 20, 1, default)]);
+        var page = new PageLayout(new PageSize(612, 792), [], rules, [], [], [], 0);
+        List<Segment> Text(string value) => [Label("Page", 90, top ? 50 : 755), Label(value, 90, y + 12)];
+        List<Segment>[] text = [Text("Alpha"), Text("Beta")];
+        var parts = Repeating.Take([page, page], text);
+        Assert.All(parts, p => Assert.Single(top ? p.Header : p.Footer));
+        Assert.Equal(["Alpha", "Beta"], text.Select(t => Assert.Single(t).Text));
+    }
+
+    [Fact]
+    public void The_first_row_can_have_no_top_border()
+    {
+        List<Rule> rules = [new(40, 85, 550, 85, 1, default), new(40, 134, 550, 134, 1, default),
+            new(40, 36, 40, 134, 1, default), new(300, 36, 300, 134, 1, default), new(550, 36, 550, 134, 1, default)];
+        var page = new PageLayout(new PageSize(612, 792), [], rules, [], [], [], 0);
+        static List<Segment> Text(string value) => [Label("Item", 60, 57), Label("12", 340, 57), Label(value, 60, 115)];
+        List<Segment>[] text = [Text("Alpha"), Text("Beta")];
+        Assert.All(Repeating.Take([page, page], text), p => Assert.Empty(p.Header));
+        Assert.All(text, t => Assert.Equal(3, t.Count));
+    }
+
+    [Fact]
+    public async Task A_bold_group_label_can_start_the_continuation()
+    {
+        var table = Assert.Single(await TablesAt([30, 630],
+            [("Item", "Count", "B"), ("Alpha", "12", "F")],
+            [("Region B", "", "B"), ("Beta", "34", "F")]));
+        Assert.Equal<string[][]>([["Item", "Count"], ["Alpha", "12"], ["Region B", ""], ["Beta", "34"]], Cells(table));
+    }
+
+    [Fact]
+    public async Task A_larger_title_does_not_make_a_matching_bold_record_a_heading()
+    {
+        var table = await TableAcrossPages(
+            [("Item", "Status", "G"), ("Alpha", "Open", "B"), ("Delta", "Closed", "F")],
+            [("Item", "Status", "G"), ("Alpha", "Open", "B"), ("Beta", "Closed", "F")]);
+        Assert.Single(table.Descendants(W + "tblHeader"));
+        Assert.Equal(2, Cells(table).Count(row => row.SequenceEqual(["Alpha", "Open"])));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true, "第 {0} 頁，共 10 頁")]
+    [InlineData(false, true, "第{0}頁/共10頁")]
+    [InlineData(true, true, "Page {0}/10")]
+    [InlineData(false, true, "Page: {0}")]
+    [InlineData(true, true, "頁次 {0}/10")]
+    [InlineData(false, true, "Page {0}", true)]
+    [InlineData(true, true, "第{0}頁共10頁")]
+    [InlineData(false, true, "（第{0}頁）")]
+    [InlineData(false, true, "第{0}頁", false, false, true)]
+    [InlineData(true, true, "Page {0}", false, true)]
+    [InlineData(false, true, "Page {0}", false, true)]
+    public void A_compact_numbered_header_or_footer_is_not_a_table_of_values(bool top, bool numbered, string format = "Page {0}",
+        bool frame = false, bool close = false, bool fullWidth = false)
+    {
+        var y = top ? 20 : 700;
+        List<Rule> rules = [new(40, y, 550, y, 1, default), new(40, y + 30, 550, y + 30, 1, default),
+            new(40, y + 60, 550, y + 60, 1, default), new(40, y, 40, y + 60, 1, default),
+            new(200, y, 200, y + 60, 1, default), new(360, y, 360, y + 60, 1, default), new(550, y, 550, y + 60, 1, default)];
+        if (frame) rules.AddRange([new(20, 10, 20, 782, 1, default), new(590, 10, 590, 782, 1, default)]);
+        var page = new PageLayout(new PageSize(612, 792), [], rules, [], [], [], 0);
+        List<Segment> Text(int n) => [Label("Title", 60, y + 18), Label("Edition", 220, y + 18), Label("Note", 380, y + 18),
+            Label("Book", 60, y + 48), Label("Part", 220, y + 48),
+            Label(string.Format(System.Globalization.CultureInfo.InvariantCulture, numbered ? format : "Total {0}",
+                fullWidth ? ((char)('０' + n)).ToString() : n.ToString(System.Globalization.CultureInfo.InvariantCulture)), 380, y + 48),
+            Label(n == 1 ? "Body" : "More", 60, close ? top ? 95 : 692 : 350)];
+        List<Segment>[] text = [Text(1), Text(2)];
+        var parts = Repeating.Take([page, page], text);
+        Assert.All(parts, p => Assert.Equal(numbered ? 2 : 0, (top ? p.Header : p.Footer).Count));
+        Assert.All(text, t => Assert.Equal(numbered ? 1 : 7, t.Count));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(0.01)]
+    [InlineData(1)]
+    public void A_grid_drawn_cell_by_cell_can_have_rows_of_different_heights(double shift)
+    {
+        List<Rule> rules = [];
+        foreach (var left in new[] { 40, 260 })
+            foreach (var (y, height) in new[] { (70, 20), (90, 50) })
+            {
+                var x = y == 70 ? left : left + shift;
+                rules.AddRange([new(x, y, x + 220, y, 1, default), new(x, y + height, x + 220, y + height, 1, default),
+                    new(x, y, x, y + height, 1, default), new(x + 220, y, x + 220, y + height, 1, default)]);
+            }
+        var page = new PageLayout(new PageSize(612, 792), [], rules, [], [], [], 0);
+        static List<Segment> Text(string label) => [Label("Item", 60, 85), Label("12", 300, 85), Label(label, 60, 114)];
+        List<Segment>[] text = [Text("Alpha"), Text("Beta")];
+        Assert.All(Repeating.Take([page, page], text), p => Assert.Empty(p.Header));
+        Assert.All(text, t => Assert.Equal(3, t.Count));
+    }
+
+    [Fact]
+    public void Text_between_a_closed_frame_and_a_separate_table_is_body_text()
+    {
+        List<Rule> rules = [new(40, 22, 550, 22, 1, default), new(40, 72, 550, 72, 1, default),
+            new(40, 22, 40, 72, 1, default), new(550, 22, 550, 72, 1, default), new(40, 150, 550, 150, 1, default)];
+        var page = new PageLayout(new PageSize(612, 792), [], rules, [], [], [], 0);
+        static List<Segment> Text(string value) => [Label("Title", 90, 50), Label(value, 90, 100)];
+        List<Segment>[] text = [Text("Alpha"), Text("Beta")];
+        Assert.All(Repeating.Take([page, page], text), p => Assert.Single(p.Header));
+        Assert.Equal(["Alpha", "Beta"], text.Select(t => Assert.Single(t).Text));
+    }
+
+    [Fact]
+    public async Task A_heading_can_be_followed_by_a_group_or_a_final_bold_total()
+    {
+        var table = await TableAcrossPages(
+            [("Item", "Count", "B"), ("Region A", "", "B"), ("Alpha", "12", "F")],
+            [("Item", "Count", "B"), ("Region B", "", "B"), ("Beta", "34", "F")]);
+        Assert.Single(table.Descendants(W + "tblHeader"));
+        Assert.Equal<string[][]>([["Item", "Count"], ["Region A", ""], ["Alpha", "12"], ["Region B", ""], ["Beta", "34"]], Cells(table));
+        table = await TableAcrossPages(
+            [("Item", "Count", "B"), ("Alpha", "12", "F")],
+            [("Item", "Count", "B"), ("Total", "12", "B")]);
+        Assert.Single(table.Descendants(W + "tblHeader"));
+        Assert.Equal<string[][]>([["Item", "Count"], ["Alpha", "12"], ["Total", "12"]], Cells(table));
+    }
+
+    [Fact]
+    public async Task Different_years_in_bold_titles_keep_tables_separate_without_dropping_them()
+    {
+        var tables = await TablesAt([30, 630],
+            [("Year 2024", "Count", "B"), ("Alpha", "12", "F")],
+            [("Year 2025", "Count", "B"), ("Beta", "34", "F")]);
+        Assert.Equal(2, tables.Count);
+        Assert.Equal(["Year 2024", "Year 2025"], tables.Select(t => Cells(t)[0][0]));
+    }
+
+    [Fact]
+    public async Task A_subtotal_at_the_start_of_a_page_does_not_start_another_table()
+    {
+        var table = Assert.Single(await TablesAt([30, 630],
+            [("Item", "Count", "B"), ("Alpha", "12", "F")],
+            [("Subtotal", "12", "B"), ("Beta", "34", "F")]));
+        Assert.Equal<string[][]>([["Item", "Count"], ["Alpha", "12"], ["Subtotal", "12"], ["Beta", "34"]], Cells(table));
+    }
+
+    [Theory]
+    [InlineData(1, 260, 1)]
+    [InlineData(1, 500, 1)]
+    [InlineData(2, 260, 0)]
+    [InlineData(2, 500, 0)]
+    [InlineData(3, 0, 3)]
+    [InlineData(4, 0, 1)]
+    public void Running_text_stays_outside_the_body_table(int sample, int end, int expected)
+    {
+        // 1: a rule above a title, 2: a title spanning columns, 3: a second
+        // copy of the page number outside the grid, 4: an unboxed wide counter.
+        List<Rule> rules = [];
+        void H(int y) => rules.Add(new(40, y, 550, y, 1, default));
+        void V(int x, int a, int b) => rules.Add(new(x, a, x, b, 1, default));
+        if (sample <= 2) { H(60); H(end); V(40, 60, end); V(550, 60, end); }
+        if (sample == 1) { H(30); H(90); V(300, 60, end); }
+        if (sample == 2) { H(80); H(130); V(300, 80, end); }
+        if (sample == 3) { H(20); H(50); H(80); V(200, 20, 80); }
+        List<Segment> Text(int n) => sample switch
+        {
+            1 => [Label("Head", 60, 50), Label(n == 1 ? "Alpha" : "Beta", 60, 79)],
+            2 => [Label("Group", 60, 74), Label("Values", 60, 115)],
+            3 => [Label(n == 1 ? "1" : "2", 60, 11), Label("Title", 60, 38), Label(n == 1 ? "Page 1" : "Page 2", 60, 68)],
+            _ => [Label(n == 1 ? "第１頁" : "第２頁", 60, 55)]
+        };
+        var page = new PageLayout(new PageSize(612, 792), [], rules, [], [], [], 0);
+        List<Segment>[] text = [Text(1), Text(2)];
+        var parts = Repeating.Take([page, page], text);
+        Assert.Equal(expected, parts[0].Header.Count);
+        Assert.Equal(expected, parts[1].Header.Count);
+    }
+
+    [Fact]
+    public void Different_full_width_amounts_in_the_margin_are_not_page_numbers()
+    {
+        var page = new PageLayout(new PageSize(612, 792), [], [], [], [], [], 0);
+        List<Segment>[] text = [[Label("Total １０", 60, 65)], [Label("Total ９９", 60, 65)]];
+        Assert.All(Repeating.Take([page, page], text), p => Assert.Empty(p.Header));
+        Assert.Equal(["Total １０", "Total ９９"], text.Select(t => Assert.Single(t).Text));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    public void Only_the_numbered_grid_and_its_running_text_are_taken(int placement)
+    {
+        var top = placement is not (2 or 3);
+        var y = top ? 20 : 700;
+        List<Rule> rules = [new(40, y, 550, y, 1, default), new(40, y + 30, 550, y + 30, 1, default),
+            new(40, y + 60, 550, y + 60, 1, default), new(200, y, 200, y + 60, 1, default)];
+        if (placement < 4)
+        {
+            int border = top ? 92 : 696;
+            rules.AddRange([new(40, border, 550, border, 1, default),
+                new(200, Math.Min(border, 400), 200, Math.Max(border, 400), 1, default)]);
+        }
+        var page = new PageLayout(new PageSize(612, 792), [], rules, [], [], [], 0);
+        List<Segment> Text(int n) => [Label("Title", 60, y + 18), Label("Edition", 220, y + 18),
+            Label("Note", 60, y + 48), Label("Page " + n, 220, y + 48),
+            Label(placement < 4 ? "Row " + n : "Book", 70, placement switch { 0 => 112, 1 => 99, 2 => 670, 3 => 691, 4 => 12, _ => 96 }),
+            Label("Body", 60, 350)];
+        List<Segment>[] text = [Text(1), Text(2)];
+        var parts = Repeating.Take([page, page], text);
+        Assert.All(parts, p => Assert.Equal(placement < 4 ? 2 : 3, (top ? p.Header : p.Footer).Count));
+        Assert.All(text, t => Assert.Equal(placement < 4 ? 2 : 1, t.Count));
+        if (placement < 4) Assert.All(text, t => Assert.Contains(t, s => s.Text.StartsWith("Row ", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task A_grid_can_continue_at_the_top_without_repeating_the_first_row()
+    {
+        var table = Assert.Single(await TablesAt([30, 630],
+            [("Alpha", "12", "F"), ("Beta", "34", "F")],
+            [("Delta", "56", "F"), ("Total", "102", "B")]));
+        Assert.Equal<string[][]>([["Alpha", "12"], ["Beta", "34"], ["Delta", "56"], ["Total", "102"]], Cells(table));
+    }
+
+    [Fact]
+    public async Task The_last_row_of_a_single_page_grid_is_not_a_footer()
+    {
+        var table = Assert.Single(await TablesAt(30,
+            [("Alpha", "12", "F"), ("Beta", "34", "F"), ("Total", "46", "F")]));
+        Assert.Equal<string[][]>([["Alpha", "12"], ["Beta", "34"], ["Total", "46"]], Cells(table));
+    }
+
+    [Theory]
+    [InlineData(500)]
+    [InlineData(30)]
+    public async Task Short_tables_with_different_headings_are_independent(int bottom)
+    {
+        var tables = await TablesAt(bottom,
+            [("Item", "Count", "B"), ("Alpha", "12", "F")],
+            [("Name", "Price", "B"), ("Alpha", "12", "F")]);
+        Assert.Collection(tables,
+            first => Assert.Equal<string[][]>([["Item", "Count"], ["Alpha", "12"]], Cells(first)),
+            second => Assert.Equal<string[][]>([["Name", "Price"], ["Alpha", "12"]], Cells(second)));
+    }
+
+    [Theory]
+    [InlineData("123", "456", "F", "123", "456")]
+    [InlineData("123", "456", "B", "123", "456")]
+    [InlineData("A123", "B456", "B", "A123", "B456")]
+    [InlineData("A²", "B³", "B", "A²", "B³")]
+    [InlineData("Alpha", "456", "B", "Alpha", "456")]
+    [InlineData("Alpha", "Beta", "F", "Alpha", "Beta")]
+    [InlineData("A", "B", "C", "甲", "乙")]
+    public async Task Equal_first_rows_are_kept_as_data(string left, string right, string font, string first, string second)
+    {
+        var table = await TableAcrossPages(
+            [(left, right, font), ("789", "012", "F")],
+            [(left, right, font), ("790", "012", "F")]);
+        Assert.Equal<string[][]>([[first, second], ["789", "012"], [first, second], ["790", "012"]], Cells(table));
+        Assert.Empty(table.Descendants(W + "tblHeader"));
+    }
+
+    [Fact]
+    public async Task A_table_continues_through_a_page_with_only_repeated_data()
+    {
+        var table = await TableAcrossPages(
+            [("123", "456", "F"), ("789", "012", "F")],
+            [("123", "456", "F"), ("789", "012", "F")],
+            [("123", "456", "F"), ("790", "012", "F")]);
+        Assert.Equal<string[][]>([["123", "456"], ["789", "012"], ["123", "456"], ["789", "012"], ["123", "456"], ["790", "012"]], Cells(table));
+        Assert.Empty(table.Descendants(W + "tblHeader"));
+    }
+
+    [Fact]
+    public async Task Only_the_distinct_bold_heading_is_repeated_by_Word()
+    {
+        var table = await TableAcrossPages(
+            [("Item", "Count", "B"), ("Alpha", "12", "F"), ("Beta", "34", "F")],
+            [("Item", "Count", "B"), ("Alpha", "12", "F"), ("Gamma", "56", "F")]);
+        Assert.Equal<string[][]>([["Item", "Count"], ["Alpha", "12"], ["Beta", "34"], ["Alpha", "12"], ["Gamma", "56"]], Cells(table));
+        Assert.Single(table.Descendants(W + "tblHeader"));
+    }
+
+    [Theory]
+    [InlineData("B", "F", "F")]
+    [InlineData("F", "B", "F")]
+    [InlineData("B", "B", "B")]
+    public async Task A_heading_must_stand_out_on_both_pages(string first, string next, string body)
+    {
+        var table = await TableAcrossPages(
+            [("Alpha", "Beta", first), ("Delta", "Gamma", body)],
+            [("Alpha", "Beta", next), ("Gamma", "Delta", body)]);
+        Assert.Equal<string[][]>([["Alpha", "Beta"], ["Delta", "Gamma"], ["Alpha", "Beta"], ["Gamma", "Delta"]], Cells(table));
+        Assert.Empty(table.Descendants(W + "tblHeader"));
+    }
+
+    [Fact]
+    public async Task Rows_of_the_same_weight_and_size_need_more_evidence_to_be_a_grouped_heading()
+    {
+        (string, string, string)[] rows = [("Group", "Totals", "B"), ("Item", "Count", "B"), ("Alpha", "12", "F")];
+        var table = await TableAcrossPages(rows, rows, rows);
+        Assert.Single(table.Descendants(W + "tblHeader"));
+        Assert.Equal<string[][]>([["Group", "Totals"], ["Item", "Count"], ["Alpha", "12"],
+            ["Item", "Count"], ["Alpha", "12"], ["Item", "Count"], ["Alpha", "12"]], Cells(table));
+    }
+
+    [Fact]
+    public async Task A_two_row_heading_keeps_identical_rows_of_data_on_three_pages()
+    {
+        (string, string, string)[] rows = [("Group Totals", "", "M"), ("Item", "Count", "B"), ("Alpha", "12", "F")];
+        var table = await TableAcrossPages(rows, rows, rows);
+        Assert.Equal<string[][]>([["Group Totals"], ["Item", "Count"], ["Alpha", "12"], ["Alpha", "12"], ["Alpha", "12"]], Cells(table));
+        Assert.Equal([true, true, false, false, false], table.Elements(W + "tr").Select(r => r.Descendants(W + "tblHeader").Any()));
+    }
+
+    [Fact]
+    public async Task A_confirmed_heading_above_a_bold_total_is_not_added_to_the_data()
+    {
+        var table = await TableAcrossPages(
+            [("Item", "Count", "B"), ("Alpha", "12", "F")],
+            [("Item", "Count", "B"), ("Beta", "34", "F")],
+            [("Item", "Count", "B"), ("Total", "46", "B")]);
+        Assert.Equal<string[][]>([["Item", "Count"], ["Alpha", "12"], ["Beta", "34"], ["Total", "46"]], Cells(table));
+        Assert.Single(table.Descendants(W + "tblHeader"));
+    }
+
+    [Fact]
+    public async Task A_partial_match_cannot_shorten_an_established_heading()
+    {
+        (string, string, string)[] rows = [("Group Totals", "", "M"), ("Item", "Count", "B"), ("Alpha", "12", "F")];
+        var table = await TableAcrossPages(rows, rows, [("Group Totals", "", "M"), ("Beta", "34", "F")]);
+        Assert.Equal<string[][]>([["Group Totals"], ["Item", "Count"], ["Alpha", "12"], ["Alpha", "12"], ["Group Totals"], ["Beta", "34"]], Cells(table));
+        Assert.Equal([true, true, false, false, false, false], table.Elements(W + "tr").Select(r => r.Descendants(W + "tblHeader").Any()));
+    }
+
+    [Theory]
+    [InlineData(false, 1, 3)]
+    [InlineData(true, 0, 4)]
+    public void Plain_spaces_in_bold_labels_do_not_change_the_heading_but_a_vertical_merge_does(bool merged, int heads, int rows)
+    {
+        static Run Part(string text, bool bold) => new(text, new TextLook("Test", 12, bold, false, default), null, null, false);
+        static Cell Content(bool starts, bool continues, params Run[] runs) => new()
+        {
+            Column = 0, StartsMerge = starts, ContinuesAbove = continues, Span = 2, Text = [new Paragraph { Area = default, Runs = [.. runs] }]
+        };
+        Table Make() => new()
+        {
+            Area = default, Widths = [80, 80],
+            Rows = [(20, [Content(merged, false, Part("品", true), Part(" ", false), Part("名", true))]),
+                    (20, [Content(false, merged, Part("甲", false))])]
+        };
+        static WordPage Page(Table t) => new()
+        {
+            Size = new PageSize(595, 842), Bands = [new Band { Left = 0, Right = 160, Top = 0, Columns = [[t]] }]
+        };
+        var table = Make();
+        Flow.Connect([Page(table), Page(Make())]);
+        Assert.Equal(heads, table.HeadRows);
+        Assert.Equal(rows, table.Rows.Count);
+    }
+
     [Fact]
     public async Task Table_with_lines_keeps_its_merged_cells()
     {
