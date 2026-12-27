@@ -16,7 +16,11 @@ for code in range(0x80, 0x10000):
     if folded != char and len(folded) <= 8 and "\x00" not in folded:
         pairs.append(char + folded)
 
-escaped = "".join(f"\\u{ord(c):04X}" for c in "\x00".join(pairs))
+# C# consumes exactly four digits after \u. A replacement can be outside the BMP.
+escaped = "".join(
+    f"\\u{code:04X}" if code <= 0xFFFF else f"\\U{code:08X}"
+    for code in map(ord, "\x00".join(pairs))
+)
 path = pathlib.Path(__file__).parent.parent / "src/FastPdf.Engine/FoldingTable.cs"
 path.write_text(
     "// Written by tools/make-folding.py. Do not edit by hand.\n"

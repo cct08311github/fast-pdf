@@ -1,5 +1,6 @@
 using System.Text;
 using FastPdf.Engine;
+using FastPdf.Engine.Compare;
 using Xunit;
 
 namespace FastPdf.Tests;
@@ -26,15 +27,89 @@ public sealed class OddFileTests : IDisposable
         return PdfDocument.OpenAsync(path);
     }
 
+    private Task<PdfDocument> OpenWithCharacter(string character)
+    {
+        var hex = Convert.ToHexString(Encoding.BigEndianUnicode.GetBytes(character));
+        var map = $"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /A def /CMapType 2 def\n1 begincodespacerange <00> <FF> endcodespacerange\n1 beginbfchar <41> <{hex}> endbfchar\nendcmap end end";
+        return Open("", new() { [6] = Stream("", map) }, "BT /F 18 Tf 20 150 Td (xyA) Tj ET", "/ToUnicode 6 0 R");
+    }
+
     [Fact]
     public async Task A_rare_character_is_found_and_shown_whole()
     {
         const string rare = "\U0002000B";
-        var map = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /A def /CMapType 2 def\n1 begincodespacerange <00> <FF> endcodespacerange\n1 beginbfchar <41> <D840DC0B> endbfchar\nendcmap end end";
-        var doc = await Open("", new() { [6] = Stream("", map) }, "BT /F 18 Tf 20 150 Td (xyA) Tj ET", "/ToUnicode 6 0 R");
+        var doc = await OpenWithCharacter(rare);
         var hit = Assert.Single((await doc.SearchPageAsync(0, $"y{rare}")).Hits);
         Assert.Equal($"y{rare}", hit.Snippet.Substring(hit.MatchStart, hit.MatchLength));
         await doc.CloseAsync();
+    }
+
+    [Theory]
+    [InlineData("\uFA6C", "\U000242EE")]
+    [InlineData("\uFACF", "\U0002284A")]
+    [InlineData("\uFAD0", "\U00022844")]
+    [InlineData("\uFAD1", "\U000233D5")]
+    [InlineData("\uFAD5", "\U00025249")]
+    [InlineData("\uFAD6", "\U00025CD0")]
+    [InlineData("\uFAD7", "\U00027ED3")]
+    public async Task Compatibility_ideographs_match_in_search_and_comparison(string compatibility, string unified)
+    {
+        var first = await OpenWithCharacter(compatibility);
+        PdfDocument? second = null;
+        try
+        {
+            second = await OpenWithCharacter(unified);
+            await Assert.MultipleAsync(
+                () => CheckHit(first, unified, compatibility),
+                () => CheckHit(second, compatibility, unified),
+                async () =>
+                {
+                    var result = await Comparison.RunAsync(first, second, ct: TestContext.Current.CancellationToken);
+                    Assert.True(result.HasText);
+                    Assert.False(result.AsPictures);
+                    Assert.Empty(result.Differences);
+                });
+        }
+        finally
+        {
+            await first.CloseAsync();
+            if (second is not null) await second.CloseAsync();
+        }
+
+        static async Task CheckHit(PdfDocument doc, string query, string original)
+        {
+            var page = await doc.SearchPageAsync(0, query);
+            var hit = Assert.Single(page.Hits);
+            Assert.Equal(original, hit.Snippet.Substring(hit.MatchStart, hit.MatchLength));
+            Assert.Contains(hit.Rects, r => r.Width > 0 && r.Height > 0);
+        }
+    }
+
+    [Fact]
+    public void Compatibility_ideograph_preserves_the_position_of_the_following_character()
+    {
+        const string original = "X\uFAD6y";
+        Assert.Equal("x\U00025CD0y", FoldedText.FoldQuery(original));
+        var comparison = FoldedText.Fold(original.Length, i => original[i], exact: true);
+        Assert.Equal("X\U00025CD0y", comparison.Text);
+        Assert.Equal([0, 1, 1, 2], comparison.Map);
+    }
+
+    [Fact]
+    public async Task A_compatibility_ideograph_adds_no_digit_to_the_folder_search_cache()
+    {
+        var doc = await OpenWithCharacter("\uFAD6");
+        var path = doc.FilePath;
+        await doc.CloseAsync();
+        var search = new FolderSearch();
+        foreach (var query in new[] { "0", "\U00025CD0", "0" })
+        {
+            var files = await search.SearchAsync(query, [path]).ToListAsync();
+            var file = Assert.Single(files);
+            Assert.Null(file.Problem);
+            if (query == "0") Assert.Empty(file.Hits);
+            else Assert.Single(file.Hits);
+        }
     }
 
     [Fact]
