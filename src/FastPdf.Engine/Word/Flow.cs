@@ -94,7 +94,8 @@ internal static class Flow
         var next = two.Rows[0].Cells;
         var matches = SameText(first, next) && first.Any(Filled);
         if (!matches && (!atBottom || two.Area.Y > height * 0.25
-            || two.Rows.Count > 1 && Labels(first) && Labels(next) && HasPlainText(two.Rows[1].Cells)
+            || two.Rows.Count > 1 && Labels(first, allowNumbers: true) && Labels(next, allowNumbers: true)
+                && HasPlainText(two.Rows[1].Cells)
                 && first.Select(Filled).SequenceEqual(next.Select(Filled)))) return false;
         // Matching bold text can be data too. Only a visibly grouped title provides evidence
         // that the labels below it also belong to the heading.
@@ -102,7 +103,9 @@ internal static class Flow
         var headings = 0;
         while (headings < Math.Min(limit, Math.Min(one.Rows.Count, two.Rows.Count) - 1)
             && SameHeading(one.Rows[headings].Cells, two.Rows[headings].Cells)) headings++;
-        if (one.HeadRows == 0 && headings > 0 && HasPlainText(one.Rows[headings].Cells) && HasPlainText(two.Rows[headings].Cells))
+        // A bold group can precede the first regular data row. The continuation may
+        // consist solely of a repeated title and a bold total.
+        if (one.HeadRows == 0 && headings > 0 && one.Rows.Skip(headings).Any(r => HasPlainText(r.Cells)))
         {
             var established = 1;
             while (established < headings && Group(one, established) && Group(two, established)) established++;
@@ -121,7 +124,9 @@ internal static class Flow
 
         static bool SameText(List<Cell> first, List<Cell> next) => first.Count > 0 && first.Count == next.Count && first.Zip(next).All(pair =>
             pair.First.Column == pair.Second.Column && pair.First.Span == pair.Second.Span
-            && pair.First.Text.Select(p => p.Text).SequenceEqual(pair.Second.Text.Select(p => p.Text)));
+            && Text(pair.First) == Text(pair.Second));
+
+        static string Text(Cell cell) => string.Join(' ', cell.Text.Select(p => p.Text.Trim())).Trim();
 
         static bool Filled(Cell cell) => cell.Text.Any(p => !string.IsNullOrWhiteSpace(p.Text));
 
@@ -130,9 +135,9 @@ internal static class Flow
 
         // A blank corner or a % column is common. Require a letter somewhere, no numeric
         // codes (including superscripts) and no cells that continue into the next row.
-        static bool Labels(List<Cell> cells) => !cells.Any(c => c.StartsMerge || c.ContinuesAbove)
+        static bool Labels(List<Cell> cells, bool allowNumbers = false) => !cells.Any(c => c.StartsMerge || c.ContinuesAbove)
             && cells.SelectMany(c => c.Text).Any(p => p.Text.EnumerateRunes().Any(Rune.IsLetter))
             && cells.SelectMany(c => c.Text).SelectMany(p => p.Runs).All(r => string.IsNullOrWhiteSpace(r.Text)
-                || r.Look.Bold && !r.Text.EnumerateRunes().Any(Rune.IsNumber));
+                || r.Look.Bold && (allowNumbers || !r.Text.EnumerateRunes().Any(Rune.IsNumber)));
     }
 }

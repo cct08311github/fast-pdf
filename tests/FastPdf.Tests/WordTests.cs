@@ -479,6 +479,79 @@ public sealed class WordTests
         Assert.Equal(2, Cells(table).Count(row => row.SequenceEqual(["Alpha", "Open"])));
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public void A_compact_numbered_header_or_footer_is_not_a_table_of_values(bool top, bool numbered)
+    {
+        var y = top ? 20 : 700;
+        List<Rule> rules = [new(40, y, 550, y, 1, default), new(40, y + 30, 550, y + 30, 1, default),
+            new(40, y + 60, 550, y + 60, 1, default), new(40, y, 40, y + 60, 1, default),
+            new(200, y, 200, y + 60, 1, default), new(360, y, 360, y + 60, 1, default), new(550, y, 550, y + 60, 1, default)];
+        var page = new PageLayout(new PageSize(612, 792), [], rules, [], [], [], 0);
+        List<Segment> Text(int n) => [Label("Title", 60, y + 18), Label("Edition", 220, y + 18), Label("Note", 380, y + 18),
+            Label("Book", 60, y + 48), Label("Part", 220, y + 48), Label((numbered ? "Page " : "Total ") + n, 380, y + 48),
+            Label("Body", 60, 350)];
+        List<Segment>[] text = [Text(1), Text(2)];
+        var parts = Repeating.Take([page, page], text);
+        Assert.All(parts, p => Assert.Equal(numbered ? 2 : 0, (top ? p.Header : p.Footer).Count));
+        Assert.All(text, t => Assert.Equal(numbered ? 1 : 7, t.Count));
+    }
+
+    [Fact]
+    public void A_grid_drawn_cell_by_cell_can_have_rows_of_different_heights()
+    {
+        List<Rule> rules = [];
+        foreach (var x in new[] { 40, 260 })
+            foreach (var (y, height) in new[] { (70, 20), (90, 50) })
+                rules.AddRange([new(x, y, x + 220, y, 1, default), new(x, y + height, x + 220, y + height, 1, default),
+                    new(x, y, x, y + height, 1, default), new(x + 220, y, x + 220, y + height, 1, default)]);
+        var page = new PageLayout(new PageSize(612, 792), [], rules, [], [], [], 0);
+        static List<Segment> Text(string label) => [Label("Item", 60, 85), Label("12", 300, 85), Label(label, 60, 114)];
+        List<Segment>[] text = [Text("Alpha"), Text("Beta")];
+        Assert.All(Repeating.Take([page, page], text), p => Assert.Empty(p.Header));
+        Assert.All(text, t => Assert.Equal(3, t.Count));
+    }
+
+    [Fact]
+    public void Text_between_a_closed_frame_and_a_separate_table_is_body_text()
+    {
+        List<Rule> rules = [new(40, 22, 550, 22, 1, default), new(40, 72, 550, 72, 1, default),
+            new(40, 22, 40, 72, 1, default), new(550, 22, 550, 72, 1, default), new(40, 150, 550, 150, 1, default)];
+        var page = new PageLayout(new PageSize(612, 792), [], rules, [], [], [], 0);
+        static List<Segment> Text(string value) => [Label("Title", 90, 50), Label(value, 90, 100)];
+        List<Segment>[] text = [Text("Alpha"), Text("Beta")];
+        Assert.All(Repeating.Take([page, page], text), p => Assert.Single(p.Header));
+        Assert.Equal(["Alpha", "Beta"], text.Select(t => Assert.Single(t).Text));
+    }
+
+    [Fact]
+    public async Task A_heading_can_be_followed_by_a_group_or_a_final_bold_total()
+    {
+        var table = await TableAcrossPages(
+            [("Item", "Count", "B"), ("Region A", "", "B"), ("Alpha", "12", "F")],
+            [("Item", "Count", "B"), ("Region B", "", "B"), ("Beta", "34", "F")]);
+        Assert.Single(table.Descendants(W + "tblHeader"));
+        Assert.Equal<string[][]>([["Item", "Count"], ["Region A", ""], ["Alpha", "12"], ["Region B", ""], ["Beta", "34"]], Cells(table));
+        table = await TableAcrossPages(
+            [("Item", "Count", "B"), ("Alpha", "12", "F")],
+            [("Item", "Count", "B"), ("Total", "12", "B")]);
+        Assert.Single(table.Descendants(W + "tblHeader"));
+        Assert.Equal<string[][]>([["Item", "Count"], ["Alpha", "12"], ["Total", "12"]], Cells(table));
+    }
+
+    [Fact]
+    public async Task Different_years_in_bold_titles_keep_tables_separate_without_dropping_them()
+    {
+        var tables = await TablesAt([30, 630],
+            [("Year 2024", "Count", "B"), ("Alpha", "12", "F")],
+            [("Year 2025", "Count", "B"), ("Beta", "34", "F")]);
+        Assert.Equal(2, tables.Count);
+        Assert.Equal(["Year 2024", "Year 2025"], tables.Select(t => Cells(t)[0][0]));
+    }
+
     [Fact]
     public async Task A_grid_can_continue_at_the_top_without_repeating_the_first_row()
     {
