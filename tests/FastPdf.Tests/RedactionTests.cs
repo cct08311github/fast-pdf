@@ -289,6 +289,33 @@ public sealed class RedactionTests : IDisposable
     }
 
     [Fact]
+    public void A_file_that_is_a_link_is_listed_only_when_it_may_be_followed()
+    {
+        Directory.CreateDirectory(At("in"));
+        File.WriteAllText(At("outside.pdf"), "");
+        File.WriteAllText(At("in/a.pdf"), "");
+        File.WriteAllText(At("in/c.pdf"), "");
+        File.CreateSymbolicLink(At("in/b.pdf"), At("outside.pdf"));
+        File.CreateSymbolicLink(At("in/b2-broken.pdf"), At("nowhere.pdf"));
+        string[] all = ["a.pdf", "b.pdf", "b2-broken.pdf", "c.pdf"], links = ["b.pdf", "b2-broken.pdf"];
+        var problems = new List<FileSearch>();
+        var asked = new List<string>();
+        IEnumerable<string?> List(bool? answer) => FolderSearch.ListFiles(At("in"), true, problems, default,
+            answer is { } may ? path => { asked.Add(Path.GetFileName(path)); return may; } : null).Select(Path.GetFileName);
+
+        Assert.Equal(all, List(null));
+        Assert.Equal(all, List(true));
+        Assert.Equal(links, asked);
+        Assert.Empty(problems);
+
+        asked.Clear();
+        Assert.Equal(["a.pdf", "c.pdf"], List(false));
+        Assert.Equal(links, asked);
+        Assert.Equal(links, problems.Select(p => Path.GetFileName(p.Path)));
+        Assert.All(problems, p => Assert.IsType<IOException>(p.Problem));
+    }
+
+    [Fact]
     public async Task A_folder_is_searched_with_its_subfolders()
     {
         Directory.CreateDirectory(At("in/side"));

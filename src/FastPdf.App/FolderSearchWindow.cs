@@ -152,7 +152,7 @@ internal sealed class FolderSearchWindow : Window
         try
         {
             _status.Text = "讀取檔案清單…";
-            var files = await Task.Run(() => FolderSearch.ListFiles(_root, deep, problems, ct), ct);
+            var files = await Task.Run(() => FolderSearch.ListFiles(_root, deep, problems, ct, RequestConnections.IsLocalFile), ct);
             total = files.Count;
             await foreach (var file in _search.SearchAsync(text, files, ct))
             {

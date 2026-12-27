@@ -25,7 +25,12 @@ public sealed class FolderSearch
     private long _remembered;
 
     /// <summary>Lists the PDFs of a folder. Folders that cannot be read go to <paramref name="problems"/>.</summary>
-    public static List<string> ListFiles(string folder, bool deep, List<FileSearch> problems, CancellationToken ct)
+    /// <param name="mayFollow">
+    /// Says whether a file that is a link may be read. One that may not goes to <paramref name="problems"/>. Without it
+    /// links are read like other files.
+    /// </param>
+    public static List<string> ListFiles(string folder, bool deep, List<FileSearch> problems, CancellationToken ct,
+        Func<string, bool>? mayFollow = null)
     {
         var files = new List<string>();
         var folders = new Stack<(string Path, int Depth)>([(Path.GetFullPath(folder), 0)]);
@@ -43,8 +48,13 @@ public sealed class FolderSearch
             try
             {
                 var options = new EnumerationOptions { IgnoreInaccessible = false, AttributesToSkip = 0 };
-                files.AddRange(Directory.EnumerateFiles(next, "*", options)
-                    .Where(f => Path.GetExtension(f).Equals(".pdf", StringComparison.OrdinalIgnoreCase)).Order(StringComparer.CurrentCultureIgnoreCase));
+                foreach (var file in new DirectoryInfo(next).EnumerateFiles("*", options)
+                    .Where(f => Path.GetExtension(f.FullName).Equals(".pdf", StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(f => f.FullName, StringComparer.CurrentCultureIgnoreCase))
+                {
+                    if (mayFollow is null || !IsLink(file) || mayFollow(file.FullName)) files.Add(file.FullName);
+                    else problems.Add(new FileSearch(file.FullName, [], false, 0, 0, new IOException("這個檔案是連結，指向網路或無法確認的位置，沒有搜尋。請直接搜尋那個資料夾。")));
+                }
                 if (!deep) break;
                 // Some servers show a link as an ordinary folder.
                 if (depth == Deepest) throw new IOException("資料夾的層數太多，更深的沒有搜尋。");
@@ -58,6 +68,18 @@ public sealed class FolderSearch
             }
         }
         return files;
+    }
+
+    /// <summary>
+    /// The attributes came with the list, so an ordinary file costs no further look. Files that a cloud drive keeps
+    /// offline and deduplicated files have the attribute too, but lead nowhere else.
+    /// </summary>
+    private static bool IsLink(FileInfo file)
+    {
+        if (!file.Attributes.HasFlag(FileAttributes.ReparsePoint)) return false;
+        try { return file.LinkTarget is not null; }
+        // Where it leads is then unknown, which the caller has to decide about.
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return true; }
     }
 
     /// <summary>Gives a result for every file, in the order of the list. Not for two searches at the same time.</summary>
