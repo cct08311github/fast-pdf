@@ -128,16 +128,22 @@ public sealed class OddFileTests : IDisposable
         try
         {
             second = await OpenWithCharacter("\U00025CD0", "w");
-            var result = await Comparison.RunAsync(first, second, ct: TestContext.Current.CancellationToken);
-            var diff = Assert.Single(result.Differences);
-            Assert.Equal((DifferenceKind.Changed, "z", "w"), (diff.Kind, diff.OldText, diff.NewText));
-            await CheckPosition(first, "z", Assert.Single(diff.Old));
-            await CheckPosition(second, "w", Assert.Single(diff.New));
+            await CheckChange(first, "z", second, "w");
+            await CheckChange(second, "w", first, "z");
         }
         finally
         {
             await first.CloseAsync();
             if (second is not null) await second.CloseAsync();
+        }
+
+        static async Task CheckChange(PdfDocument old, string before, PdfDocument current, string after)
+        {
+            var result = await Comparison.RunAsync(old, current, ct: TestContext.Current.CancellationToken);
+            var diff = Assert.Single(result.Differences);
+            Assert.Equal((DifferenceKind.Changed, before, after), (diff.Kind, diff.OldText, diff.NewText));
+            await CheckPosition(old, before, Assert.Single(diff.Old));
+            await CheckPosition(current, after, Assert.Single(diff.New));
         }
 
         static async Task CheckPosition(PdfDocument doc, string letter, DifferencePlace place)
