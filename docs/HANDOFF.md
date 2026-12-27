@@ -6,7 +6,7 @@
 
 ## 現況
 
-- [#25](https://github.com/cct08311github/fast-pdf/issues/25) 的 `codex/25-word-table-text` 以同一位置判定表格與儲存格的上下界。表外的標題和附註交回段落處理。首輪 9 項新測試在舊程式有 5 項失敗，補足單格、空表與推斷欄位後，新增 13 項及全部 26 項 Word 測試通過。合成 PDF 的內容未變，已核對輸出 DOCX 的段落及表格，未在 Microsoft Word 實機開啟。macOS 分批執行 334 項，205 通過、3 失敗、126 略過。原有 321 項逐項結果與 1.8.1 一致。
+- [#25](https://github.com/cct08311github/fast-pdf/issues/25) 的 `codex/25-word-table-text` 以同一位置判定表格與儲存格的上下界。表外的標題和附註交回段落處理，欄位左右的標籤維持原有的高度重疊判斷。首輪 9 項新測試在舊程式有 5 項失敗，補足單格、偏位標籤、空表、合併儲存格與推斷欄位後，新增 16 項及全部 29 項 Word 測試通過。合成 PDF 的內容未變，已核對輸出 DOCX 的段落及表格，未在 Microsoft Word 實機開啟。macOS 分批執行 337 項，208 通過、3 失敗、126 略過。原有 321 項逐項結果與 1.8.1 一致。
 
 - 1.8.1 從 [1.8.0](https://github.com/cct08311github/fast-pdf/releases/tag/v1.8.0)（`aff9db9`）接續。1.8.0 的工具互開及固定的共用庫提交維持不變。發佈與正式下載核對結果見 [#20](https://github.com/cct08311github/fast-pdf/issues/20)。
 - 遇到錯誤時，使用「⋯」→「時間與錯誤紀錄」查看說明。請只取出 `%LOCALAPPDATA%\FastPdf\errors.log` 及需要時的 `errors.previous.log`，每份上限 256 KiB。一般取消和密碼提示不算錯誤。使用者資料夾還有開檔歷史，不能整個傳送。

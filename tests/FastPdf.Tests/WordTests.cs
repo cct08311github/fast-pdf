@@ -184,10 +184,13 @@ public sealed class WordTests
     private static Segment Label(string text, double x, double baseline) =>
         new([new Glyph(text, x, x + 10, baseline, new TextLook("Helvetica", 10, false, false, default))]);
 
-    [Fact]
-    public void A_box_beside_its_label_is_a_field_not_a_table()
+    [Theory]
+    [InlineData(20, 104, 104)]
+    [InlineData(20, 102, 105)]
+    [InlineData(160, 195, 193)]
+    public void A_box_beside_its_label_is_a_field_not_a_table(double x, double label, double value)
     {
-        var text = new List<Segment> { Label("L", 20, 104), Label("A", 60, 104) };
+        var text = new List<Segment> { Label("L", x, label), Label("A", 60, value) };
         Assert.Null(TableFinder.FromRules(Box(), text, []));
         Assert.Equal(["L", "A"], text.Select(s => s.Text));
     }
@@ -205,8 +208,11 @@ public sealed class WordTests
     [InlineData(3, 2)]
     public void Only_text_inside_a_box_can_establish_a_missing_column(int lines, int columns)
     {
-        // Two columns are inferred from at least three lines. The title must not count as one.
-        var text = new List<Segment> { Label("T", 60, 102), Label("U", 130, 102) };
+        // Neither the title nor the note counts toward the three lines needed to infer columns.
+        var text = new List<Segment>
+        {
+            Label("T", 60, 102), Label("U", 130, 102), Label("N", 60, 195), Label("O", 130, 195),
+        };
         for (var i = 0; i < lines; i++)
         {
             text.Add(Label("L", 60, 120 + 20 * i));
@@ -215,10 +221,27 @@ public sealed class WordTests
         var table = TableFinder.FromRules(Box(), text, []);
         Assert.NotNull(table);
         Assert.Equal(columns, table.Widths.Length);
-        Assert.Equal(["T", "U"], text.Select(s => s.Text));
+        Assert.Equal(["T", "U", "N", "O"], text.Select(s => s.Text));
         var exported = string.Concat(table.Rows.SelectMany(r => r.Cells).SelectMany(c => c.Text).Select(p => p.Text));
         Assert.Equal(lines, exported.Count(c => c == 'L'));
         Assert.Equal(lines, exported.Count(c => c == 'R'));
+    }
+
+    [Fact]
+    public void A_word_at_a_partial_row_divider_stays_in_the_merged_cell_once()
+    {
+        var rules = Box();
+        rules.Add(new(100, 100, 100, 190, 1, default));
+        rules.Add(new(100, 145, 150, 145, 1, default));
+        var text = new List<Segment> { Label("X", 60, 148.5), Label("A", 130, 120), Label("B", 130, 170) };
+        var table = TableFinder.FromRules(rules, text, []);
+        Assert.NotNull(table);
+        Assert.Empty(text);
+        Assert.Equal(2, table.Rows.Count);
+        Assert.True(table.Rows[0].Cells[0].StartsMerge);
+        Assert.True(table.Rows[1].Cells[0].ContinuesAbove);
+        Assert.Empty(table.Rows[1].Cells[0].Text);
+        Assert.Equal(["X", "A", "B"], table.Rows.SelectMany(r => r.Cells).SelectMany(c => c.Text).Select(p => p.Text));
     }
 
     [Fact]

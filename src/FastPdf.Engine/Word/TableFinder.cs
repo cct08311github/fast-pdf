@@ -51,8 +51,10 @@ internal static class TableFinder
 
         var inside = segments.Where(s => s.Middle > xs[0] && s.Middle < xs[^1] && InRows(s, ys[0], ys[^1])).ToList();
         if (inside.Count == 0) return null;
-        // A box with text beside it is a field to fill in, and stays on the line with that text.
-        if (rows * columns == 1 && segments.Any(s => !inside.Contains(s) && InRows(s, ys[0], ys[^1]))) return null;
+        // A field stays on the line with its label. A label to either side can overlap
+        // just part of the field's height without belonging to a row.
+        if (rows * columns == 1 && segments.Any(s => (s.Middle <= xs[0] || s.Middle >= xs[^1]) &&
+            s.Baseline > ys[0] && s.Top < ys[^1])) return null;
         // Places without a line, which only the text shows, also divide cells. Text that crosses one keeps its cells together.
         var (wallShown, lineShown) = ((bool[,])beside.Clone(), (bool[,])above.Clone());
         for (var r = 0; r < rows; r++)
