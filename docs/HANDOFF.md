@@ -1,12 +1,12 @@
 # FastPdf 交接
 
-**接力棒：** 進行中。Codex（2026-12-27 10:05 UTC+8）在 `codex/22-han-folding` 處理 [#22](https://github.com/cct08311github/fast-pdf/issues/22) 的七個相容漢字搜尋與比對修正。從 1.8.1 的 `eed2a58` 開始。
+**接力棒：** 進行中。Codex（2026-12-27 15:38 UTC+8）在 `codex/33-page-range-spacing` 處理 [#33](https://github.com/cct08311github/fast-pdf/issues/33)，頁碼輸入有歧義時避免選取錯誤頁面。以 `e88681a` 為起點，交由 [#22](https://github.com/cct08311github/fast-pdf/issues/22) 整合 1.8.2。
 
 最後更新於 2026-12-27，Codex。接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。
 
 ## 現況
 
-- [#33](https://github.com/cct08311github/fast-pdf/issues/33) 拒絕數字中間的空白與會讓數字合併的隱形記號，只接受分隔符號周圍的留白，保留全形數字與省略首尾的範圍。舊版 9 個案例重現誤選，修正後 27 項頁碼測試通過。macOS 共 353 項，224 通過、3 項既有失敗、126 項略過。Windows 驗收與審查見該票。
+- [#33](https://github.com/cct08311github/fast-pdf/issues/33) 頁碼清單只接受一般或全形數字、原有分隔符號與符號周圍的空白。數字間有空白、隱形記號、上標或圈號時停止解析，不把兩個數字接成另一頁。舊版 9 個案例與初修後 2 個額外案例重現誤選，現有 39 項頁碼測試通過。macOS 共 365 項，236 通過、3 項既有失敗、126 項略過。Windows 驗收與審查見該票。
 
 - [#25](https://github.com/cct08311github/fast-pdf/issues/25) 的 `codex/25-word-table-text` 以同一位置判定表格與儲存格的上下界。表外的標題和附註交回段落處理，欄位左右的標籤維持原有的高度重疊判斷。首輪 9 項新測試在舊程式有 5 項失敗，補足單格、偏位標籤、空表、合併儲存格與推斷欄位後，新增 19 項及全部 32 項 Word 測試通過。合成 PDF 的內容未變，已核對輸出 DOCX 的段落及表格，未在 Microsoft Word 實機開啟。[首輪 Windows 驗收](https://github.com/cct08311github/fast-pdf/actions/runs/52059926004) 337 項全過，32 位元預覽截圖受遮擋。整合 [#27](https://github.com/cct08311github/fast-pdf/pull/27) 並加入 3 項推斷欄列邊界測試後，macOS 單次跑完 340 項，211 通過、3 項既有字型與文字選取差異、126 略過。原有 321 項逐項結果與 1.8.1 一致。最新 Windows 結果見 [PR #28](https://github.com/cct08311github/fast-pdf/pull/28)。
 

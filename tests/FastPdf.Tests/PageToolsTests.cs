@@ -39,7 +39,30 @@ public sealed class PageRangeTests
         Assert.Null(PageRanges.Parse(text, 20));
 
     [Theory]
+    [InlineData(0)]
+    [InlineData(0xFFFE)]
+    [InlineData(0x200B)]
+    [InlineData(0x200C)]
+    [InlineData(0x200D)]
+    [InlineData(0x2060)]
+    public void Invisible_markers_are_not_part_of_a_page_number(int code)
+    {
+        Assert.Null(PageRanges.Parse($"1{(char)code}3", 20));
+        Assert.Null(PageRanges.Parse($"13{(char)code}", 20));
+    }
+
+    [Theory]
+    [InlineData(" - ")]
+    [InlineData("1, - , 3")]
+    [InlineData("1²")]
+    [InlineData("1①")]
+    public void An_empty_range_or_a_decoration_is_not_a_page_number(string text) =>
+        Assert.Null(PageRanges.Parse(text, 20));
+
+    [Theory]
     [InlineData("13", "13")]
+    [InlineData("- 2", "1-2")]
+    [InlineData("１﹣２﹐３､５", "1-2 3 5")]
     [InlineData("  1 - 3,  5 ;  8 - ", "1-3 5 8-20")]
     [InlineData("－２、５；８ ～ １０，１２ -", "1-2 5 8-10 12-20")]
     [InlineData("\t1 \n– 3 ,  5 — 7", "1-3 5-7")]
