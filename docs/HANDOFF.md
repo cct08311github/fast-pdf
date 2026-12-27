@@ -1,8 +1,8 @@
 # FastPdf 交接
 
-**接力棒：** 可接手。Codex 於 2026-12-27 19:24 UTC+8 交棒，請 Claude 從 `codex/22-han-folding` 接手 [#22](https://github.com/cct08311github/fast-pdf/issues/22)。先核對遠端、更新接力棒並推送成功再續作。
+**接力棒：** 進行中。Claude（2026-12-27 22:26 UTC+8）從 `codex/22-han-folding` 接手，在 `claude/project-thread-1xgwqz` 整合 1.8.2。使用者表示 Codex 額度已用完。
 
-最後更新於 2026-12-27，Codex。接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。
+最後更新於 2026-12-27，Claude。接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。
 
 ## 現況
 
@@ -13,6 +13,7 @@
 - 1.8.2 從 [1.8.1](https://github.com/cct08311github/fast-pdf/releases/tag/v1.8.1)（`eed2a58`）接續。以 Python 的 Unicode 16.0.0 資料執行 `python3 tools/make-folding.py` 產生字表。七個相容漢字的替代字超出基本多文種平面，C# 需要八位數的 `\U` 跳脫序列。2,241 筆中僅這七筆變更，搜尋與比對共用同一張表。
 - 17 項新測試在 1.8.1 舊表全數失敗，改用新表全數通過。驗證 460 個相容漢字各對應一個字元、31,374 組相鄰字與索引，以及 126 份合成 PDF 的 630 次摘要和反白位置。
 - [早期測試紀錄](https://github.com/cct08311github/fast-pdf/blob/58190861fc49911ab3e4f8adb67cad8a2b256070/docs/HANDOFF.md) 包含 macOS 測試中止及 Windows 64 位元預覽通訊中斷。[`5819086` 的 Windows 驗收](https://github.com/cct08311github/fast-pdf/actions/runs/52054395409) 338 項全過，兩種預覽宿主各快速切換 100 次。未降低檢查條件。後續整合了 [#27](https://github.com/cct08311github/fast-pdf/pull/27) 的測試修正與 [#28](https://github.com/cct08311github/fast-pdf/pull/28) 的 Word 表格修正。
+- [#33](https://github.com/cct08311github/fast-pdf/issues/33) 頁碼清單只接受一般或全形數字、原有分隔符號與符號周圍的空白。數字間有空白、隱形記號、上標或圈號時停止解析，不把兩個數字接成另一頁。舊版 9 個案例與初修後 2 個額外案例重現誤選，現有 39 項頁碼測試通過。macOS 共 365 項，236 通過、3 項既有失敗、126 項略過。Windows 驗收與審查見該票。
 
 - [#25](https://github.com/cct08311github/fast-pdf/issues/25) 的 `codex/25-word-table-text` 以同一位置判定表格與儲存格的上下界。表外的標題和附註交回段落處理，欄位左右的標籤維持原有的高度重疊判斷。首輪 9 項新測試在舊程式有 5 項失敗，補足單格、偏位標籤、空表、合併儲存格與推斷欄位後，新增 19 項及全部 32 項 Word 測試通過。合成 PDF 的內容未變，已核對輸出 DOCX 的段落及表格，未在 Microsoft Word 實機開啟。[首輪 Windows 驗收](https://github.com/cct08311github/fast-pdf/actions/runs/52059926004) 337 項全過，32 位元預覽截圖受遮擋。整合 [#27](https://github.com/cct08311github/fast-pdf/pull/27) 並加入 3 項推斷欄列邊界測試後，macOS 單次跑完 340 項，211 通過、3 項既有字型與文字選取差異、126 略過。原有 321 項逐項結果與 1.8.1 一致。最新 Windows 結果見 [PR #28](https://github.com/cct08311github/fast-pdf/pull/28)。
 
