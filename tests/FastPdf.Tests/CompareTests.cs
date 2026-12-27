@@ -234,7 +234,35 @@ public sealed class CompareTests(ITestOutputHelper output)
     }
 
     [Theory]
+    [InlineData("Page 1", "Page 2", "Page 1", "Page 1")]
+    [InlineData("Page 1", "Page 2", "Page 2", "Page 1")]
+    [InlineData("Page 1", "Page 2", "Page 1", "Page 99")]
+    [InlineData("1 / A", "2 / A", "1 / A", "2 / A")]
+    [InlineData("1 of 1", "2 of 1", "1 of 1", "2 of 1")]
+    public void Unexpected_counters_are_kept_with_the_page(string a, string b, string c, string d)
+    {
+        var sizes = Enumerable.Repeat(new PageSize(595, 842), 2).ToArray();
+        var old = Pages(["text", a], ["text", b]);
+        var next = Pages(["text", c], ["text", d]);
+        var (first, second) = PageEdges.Find((old, sizes), (next, sizes));
+        Assert.All(first.Skip.Concat(second.Skip), skip => Assert.False(skip[^1]));
+    }
+
+    [Fact]
+    public void A_duplicate_on_one_page_is_not_folded_into_a_single_heading()
+    {
+        var sizes = Enumerable.Repeat(new PageSize(595, 842), 2).ToArray();
+        var old = Pages(["Total 10", "body"], ["Total 10", "body"]);
+        var next = Pages(["Total 10", "Total 10", "body"], ["Total 10", "body"]);
+        var (first, second) = PageEdges.Find((old, sizes), (next, sizes));
+        Assert.All(first.Skip.Concat(second.Skip), skip => Assert.False(skip[0]));
+        Assert.False(second.Skip[0][2]);
+    }
+
+    [Theory]
     [InlineData("1", "2", "#")]
+    [InlineData("1 of 2", "2 of 2", "# of 2")]
+    [InlineData("1 OF 2", "2 OF 2", "# OF 2")]
     [InlineData("第 1 頁", "第 2 頁", "第 # 頁")]
     [InlineData("PAGE 11", "PAGE 12", "PAGE #")]
     [InlineData("1 / 2", "2 / 2", "# / 2")]

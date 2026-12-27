@@ -63,6 +63,8 @@ internal static class PageEdges
     private static int? Counter(List<Line> a, List<Line> b)
     {
         if (!Repeats(a) && !Repeats(b)) return null;
+        // Never fold two occurrences on a single page into one, even if the other document repeats normally.
+        if (a.DistinctBy(l => l.Page).Count() != a.Count || b.DistinctBy(l => l.Page).Count() != b.Count) return null;
         var words = (a.FirstOrDefault() ?? b[0]).Words;
         var counter = -1;
         for (var i = 0; i < words.Length; i++)
@@ -74,8 +76,7 @@ internal static class PageEdges
         return counter;
 
         static bool Fixed(List<Line> lines, int i) => lines.Count < 2 || lines.All(l => l.Words[i] == lines[0].Words[i]);
-        static bool Repeats(List<Line> lines) => lines.Count >= 2 && lines.Count >= 0.4 * (lines[^1].Page - lines[0].Page + 1)
-            && lines.DistinctBy(l => l.Page).Count() == lines.Count;
+        static bool Repeats(List<Line> lines) => lines.Count >= 2 && lines.Count >= 0.4 * (lines[^1].Page - lines[0].Page + 1);
     }
 
     private static bool IsPageNumber(string[] words, int i, List<Line> a, List<Line> b)
@@ -85,20 +86,27 @@ internal static class PageEdges
         if (!labeled)
         {
             // With no label, insist on a page format and the actual page number in both versions.
-            var plain = words.Length == 1 || i == 0 && words is [_, "/" or "of", _] || i == 1 && words is ["-", _, "-"];
+            var fraction = i == 0 && words.Length == 3 && (words[1] == "/" || words[1].Equals("of", StringComparison.OrdinalIgnoreCase))
+                && a.Concat(b).All(l => int.TryParse(l.Words[2], NumberStyles.None, CultureInfo.InvariantCulture, out var total) && total >= Number(l));
+            var plain = words.Length == 1 || fraction || i == 1 && words is ["-", _, "-"];
             return plain && a.Concat(b).All(l => Number(l) == l.Page + 1);
         }
-        // A page may have been removed without renumbering the rest of the document.
-        return a.Concat(b).All(l => Number(l) > 0) && (Counts(a) || Counts(b));
+        // After a deletion the remaining pages can retain their original numbers, in their original order.
+        var (longer, shorter) = a.Count >= b.Count ? (a, b) : (b, a);
+        return Counts(longer) && (Counts(shorter) || Subsequence());
 
         int Number(Line line) => int.TryParse(line.Words[i], NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 0;
-        bool Counts(List<Line> lines)
+        bool Counts(List<Line> lines) => lines.Count >= 2 && Number(lines[0]) > 0
+            && lines.All(l => Number(l) - l.Page == Number(lines[0]) - lines[0].Page);
+        bool Subsequence()
         {
-            if (lines.Count < 2) return false;
-            var right = 0;
-            for (var n = 1; n < lines.Count; n++)
-                if (Number(lines[n]) - Number(lines[n - 1]) == lines[n].Page - lines[n - 1].Page) right++;
-            return right >= 0.7 * (lines.Count - 1);
+            var matched = 0;
+            foreach (var line in longer)
+            {
+                if (matched == shorter.Count) break;
+                if (Number(line) == Number(shorter[matched])) matched++;
+            }
+            return matched == shorter.Count;
         }
     }
 
