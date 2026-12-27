@@ -113,6 +113,12 @@ public static class Comparison
     private static List<(PageEdges.Edge? Old, PageEdges.Edge? New)> PairEdges(List<PageEdges.Edge> old, List<PageEdges.Edge> @new)
     {
         var result = new List<(PageEdges.Edge?, PageEdges.Edge?)>();
+        // These occurrences have already been matched by page. Pairing them again
+        // by text would erase the change in location.
+        foreach (var edge in old.Where(e => e.Moved)) result.Add((edge, null));
+        foreach (var edge in @new.Where(e => e.Moved)) result.Add((null, edge));
+        old = old.Where(e => !e.Moved).ToList();
+        @new = @new.Where(e => !e.Moved).ToList();
         foreach (var top in new[] { true, false })
         {
             var gone = old.Where(o => o.Top == top && !@new.Any(n => Same(o, n))).ToList();

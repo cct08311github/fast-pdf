@@ -624,6 +624,39 @@ public sealed class CompareTests(ITestOutputHelper output)
         Assert.Empty((await CompareEdges(32, b, a)).Differences);
     }
 
+    [Theory]
+    [InlineData("Total 10")]
+    [InlineData("ID 2A")]
+    public async Task A_repeating_value_moving_between_identical_pages_is_a_difference(string title)
+    {
+        (string, string)[] a = [("Body", title), ("Body", title), ("Body", ""), ("Body", "")];
+        var b = a.Reverse().ToArray();
+        var forward = (await CompareEdges(32, a, b)).Differences;
+        var reverse = (await CompareEdges(32, b, a)).Differences;
+        Assert.Equal([0, 1], forward.Where(d => d.OldText == title).Select(d => d.Old[0].Page));
+        Assert.Equal([2, 3], forward.Where(d => d.NewText == title).Select(d => d.New[0].Page));
+        Assert.Equal([2, 3], reverse.Where(d => d.OldText == title).Select(d => d.Old[0].Page));
+        Assert.Equal([0, 1], reverse.Where(d => d.NewText == title).Select(d => d.New[0].Page));
+    }
+
+    [Fact]
+    public async Task A_fixed_title_after_a_cover_can_survive_new_body_text()
+    {
+        (string, string)[] a = [("Cover", ""), ("A B", "Report"), ("C", "Report")];
+        (string, string)[] b = [("Cover", ""), ("A", "Report"), ("New B", "Report"), ("C", "Report")];
+        Assert.Equal("New", Assert.Single((await CompareEdges(800, a, b)).Differences).NewText);
+        Assert.Equal("New", Assert.Single((await CompareEdges(800, b, a)).Differences).OldText);
+    }
+
+    [Fact]
+    public async Task A_numbered_excerpt_can_gain_a_page()
+    {
+        (string, string)[] a = [("A B", "101"), ("C", "102")];
+        (string, string)[] b = [("A", "101"), ("B", "102"), ("C", "103")];
+        Assert.Empty((await CompareEdges(32, a, b)).Differences);
+        Assert.Empty((await CompareEdges(32, b, a)).Differences);
+    }
+
     [Fact]
     public void Changing_the_offset_of_unlabeled_numbers_is_a_difference()
     {
