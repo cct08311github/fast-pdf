@@ -17,11 +17,14 @@ public static class PageRanges
     /// </summary>
     public static IReadOnlyList<PageRange>? Parse(string text, int pageCount)
     {
-        var plain = FoldedText.FoldQuery(text).Replace('、', ',').Replace(';', ',').Replace('~', '-').Replace('–', '-').Replace('—', '-').Replace(" ", "");
+        // Search folding drops discretionary breaks and invisible markers. They
+        // must not join two separate digits into a different page number.
+        if (text.AsSpan().ContainsAny("\0\u0002\u00AD\uFFFE\uFEFF")) return null;
+        var plain = FoldedText.FoldQuery(text).Replace('、', ',').Replace(';', ',').Replace('~', '-').Replace('–', '-').Replace('—', '-');
         var ranges = new List<PageRange>();
-        foreach (var part in plain.Split(',', StringSplitOptions.RemoveEmptyEntries))
+        foreach (var part in plain.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
         {
-            var ends = part.Split('-');
+            var ends = part.Split('-', StringSplitOptions.TrimEntries);
             if (ends.Length > 2 || !TryPage(ends[0], 1, out var first) || !TryPage(ends[^1], pageCount, out var last)) return null;
             if (ends.Length == 1) last = first;
             if (part == "-" || first < 1 || last < first || last > pageCount) return null;

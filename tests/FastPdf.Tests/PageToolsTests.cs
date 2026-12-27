@@ -25,6 +25,27 @@ public sealed class PageRangeTests
         Assert.Equal(expected, ranges is null ? null : string.Join(' ', ranges));
     }
 
+    [Theory]
+    [InlineData("1 3")]
+    [InlineData("１　３")]
+    [InlineData("1\t3")]
+    [InlineData("1\r\n3")]
+    [InlineData("2,1-1 3")]
+    [InlineData("1 3-18")]
+    [InlineData("1\u00AD3")]
+    [InlineData("1\u00023")]
+    [InlineData("1\uFEFF3")]
+    public void Separate_numbers_cannot_turn_into_another_page(string text) =>
+        Assert.Null(PageRanges.Parse(text, 20));
+
+    [Theory]
+    [InlineData("13", "13")]
+    [InlineData("  1 - 3,  5 ;  8 - ", "1-3 5 8-20")]
+    [InlineData("－２、５；８ ～ １０，１２ -", "1-2 5 8-10 12-20")]
+    [InlineData("\t1 \n– 3 ,  5 — 7", "1-3 5-7")]
+    public void Spaces_around_separators_are_allowed(string text, string expected) =>
+        Assert.Equal(expected, string.Join(' ', PageRanges.Parse(text, 20)!));
+
     [Fact]
     public void Neighbouring_pages_are_joined() =>
         Assert.Equal("5 1-3 3 2 9-10", string.Join(' ', PageRanges.Join([5, 1, 2, 3, 3, 2, 9, 10])));
