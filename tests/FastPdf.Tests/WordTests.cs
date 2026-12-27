@@ -105,6 +105,186 @@ public sealed class WordTests
         Assert.DoesNotContain("第2頁", word.Text.Replace(" ", ""));
     }
 
+    [Theory]
+    [InlineData(1, 5, true)]
+    [InlineData(3, 7, true)]
+    [InlineData(3, 5, false)]
+    public async Task Text_touching_a_table_stays_in_the_document_once(int titleInset, int noteOffset, bool grid)
+    {
+        // The title's baseline overlaps the top of the table. The note's ascenders overlap the bottom.
+        var content = $"""
+            1 w 72 500 320 100 re S
+            {(grid ? "72 550 m 392 550 l S 232 500 m 232 600 l S" : "")}
+            BT /F 12 Tf 96 {600 - titleInset} Td (Title) Tj ET
+            BT /F 12 Tf 96 575 Td (Item) Tj ET
+            BT /F 12 Tf 96 {500 - noteOffset} Td (Note) Tj ET
+            """;
+        static byte[] Bytes(string s) => System.Text.Encoding.Latin1.GetBytes(s);
+        var pdf = MadeFile.Pdf(new()
+        {
+            [1] = Bytes("<< /Type /Catalog /Pages 2 0 R >>"),
+            [2] = Bytes("<< /Type /Pages /Count 1 /Kids [3 0 R] >>"),
+            [3] = Bytes("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F 4 0 R >> >> /Contents 5 0 R >>"),
+            [4] = Bytes("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"),
+            [5] = MadeFile.Stream("", Bytes(content)),
+        });
+        var path = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.pdf");
+        try
+        {
+            await File.WriteAllBytesAsync(path, pdf, TestContext.Current.CancellationToken);
+            var doc = await PdfDocument.OpenAsync(path);
+            Result word;
+            try { word = await Convert(doc); }
+            finally { await doc.CloseAsync(); }
+
+            Assert.Equal(pdf, await File.ReadAllBytesAsync(path, TestContext.Current.CancellationToken));
+            Assert.Empty(word.Summary.PicturePages);
+            Assert.Empty(word.Summary.DamagedPages);
+            Assert.Equal("TitleItemNote", word.Text);
+            var paragraphs = word.Body.Element(W + "body")!.Elements(W + "p").Select(TextOf);
+            Assert.Equal(["Title", "Note"], paragraphs.Where(s => s.Length > 0));
+            var cells = Cells(Assert.Single(word.Tables));
+            Assert.Equal(grid ? 2 : 1, cells.Length);
+            Assert.Equal("Item", cells[0][0]);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Theory]
+    [InlineData(103.5, -1)]
+    [InlineData(103.75, 0)]
+    [InlineData(133.5, 0)]
+    [InlineData(133.75, 1)]
+    [InlineData(163.5, 1)]
+    [InlineData(163.75, -1)]
+    public void A_word_at_a_horizontal_rule_belongs_to_exactly_one_place(double baseline, int row)
+    {
+        var text = new List<Segment> { Label("X", 60, baseline), Label("A", 60, 117) };
+        var table = TableFinder.FromRules([
+            new(50, 100, 150, 100, 1, default), new(50, 130, 150, 130, 1, default),
+            new(50, 160, 150, 160, 1, default), new(50, 100, 50, 160, 1, default),
+            new(150, 100, 150, 160, 1, default),
+        ], text, []);
+        Assert.NotNull(table);
+        Assert.Equal(2, table.Rows.Count);
+        Assert.Equal(row < 0 ? "X" : "", string.Concat(text.Select(s => s.Text)));
+        for (var i = 0; i < table.Rows.Count; i++)
+        {
+            var cell = Assert.Single(table.Rows[i].Cells);
+            Assert.Equal(i == row ? 1 : 0, cell.Text.Sum(p => p.Text.Count(c => c == 'X')));
+        }
+    }
+
+    private static List<Rule> Box() =>
+    [
+        new(50, 100, 150, 100, 1, default), new(50, 190, 150, 190, 1, default),
+        new(50, 100, 50, 190, 1, default), new(150, 100, 150, 190, 1, default),
+    ];
+
+    private static Segment Label(string text, double x, double baseline) =>
+        new([new Glyph(text, x, x + 10, baseline, new TextLook("Helvetica", 10, false, false, default))]);
+
+    [Theory]
+    [InlineData(20, 104, 104)]
+    [InlineData(20, 102, 105)]
+    [InlineData(160, 195, 193)]
+    public void A_box_beside_its_label_is_a_field_not_a_table(double x, double label, double value)
+    {
+        var text = new List<Segment> { Label("L", x, label), Label("A", 60, value) };
+        Assert.Null(TableFinder.FromRules(Box(), text, []));
+        Assert.Equal(["L", "A"], text.Select(s => s.Text));
+    }
+
+    [Fact]
+    public void An_empty_box_does_not_take_text_from_above_or_below()
+    {
+        var text = new List<Segment> { Label("T", 70, 101), Label("N", 70, 195) };
+        Assert.Null(TableFinder.FromRules(Box(), text, []));
+        Assert.Equal(["T", "N"], text.Select(s => s.Text));
+    }
+
+    [Theory]
+    [InlineData(2, 1)]
+    [InlineData(3, 2)]
+    public void Only_text_inside_a_box_can_establish_a_missing_column(int lines, int columns)
+    {
+        // Neither the title nor the note counts toward the three lines needed to infer columns.
+        var text = new List<Segment>
+        {
+            Label("T", 60, 102), Label("U", 130, 102), Label("N", 60, 195), Label("O", 130, 195),
+        };
+        for (var i = 0; i < lines; i++)
+        {
+            text.Add(Label("L", 60, 120 + 20 * i));
+            text.Add(Label("R", 130, 120 + 20 * i));
+        }
+        var table = TableFinder.FromRules(Box(), text, []);
+        Assert.NotNull(table);
+        Assert.Equal(columns, table.Widths.Length);
+        Assert.Equal(["T", "U", "N", "O"], text.Select(s => s.Text));
+        var exported = string.Concat(table.Rows.SelectMany(r => r.Cells).SelectMany(c => c.Text).Select(p => p.Text));
+        Assert.Equal(lines, exported.Count(c => c == 'L'));
+        Assert.Equal(lines, exported.Count(c => c == 'R'));
+    }
+
+    [Fact]
+    public void A_word_at_a_partial_row_divider_stays_in_the_merged_cell_once()
+    {
+        var rules = Box();
+        rules.Add(new(100, 100, 100, 190, 1, default));
+        rules.Add(new(100, 145, 150, 145, 1, default));
+        var text = new List<Segment> { Label("X", 60, 148.5), Label("A", 130, 120), Label("B", 130, 170) };
+        var table = TableFinder.FromRules(rules, text, []);
+        Assert.NotNull(table);
+        Assert.Empty(text);
+        Assert.Equal(2, table.Rows.Count);
+        Assert.True(table.Rows[0].Cells[0].StartsMerge);
+        Assert.True(table.Rows[1].Cells[0].ContinuesAbove);
+        Assert.Empty(table.Rows[1].Cells[0].Text);
+        Assert.Equal(["X", "A", "B"], table.Rows.SelectMany(r => r.Cells).SelectMany(c => c.Text).Select(p => p.Text));
+    }
+
+    [Theory]
+    [InlineData(121.5, 0)]
+    [InlineData(121.75, 1)]
+    public void Text_on_a_row_boundary_can_span_inferred_columns(double baseline, int row)
+    {
+        var rules = Box();
+        foreach (var y in new[] { 118, 136, 154, 172 }) rules.Add(new(50, y, 150, y, 1, default));
+        var text = new List<Segment> { Label("X", 95, baseline) };
+        // The last three rows establish a divider at x = 100. X straddles it.
+        foreach (var y in new[] { 148, 166, 184 })
+        {
+            text.Add(Label("L", 55, y));
+            text.Add(Label("R", 135, y));
+        }
+        var table = TableFinder.FromRules(rules, text, []);
+        Assert.NotNull(table);
+        Assert.Empty(text);
+        Assert.Equal(2, table.Widths.Length);
+        var span = Assert.Single(table.Rows[row].Cells);
+        Assert.Equal(2, span.Span);
+        Assert.Equal("X", Assert.Single(span.Text).Text);
+        Assert.Equal(["X", "L", "R", "L", "R", "L", "R"],
+            table.Rows.SelectMany(r => r.Cells).SelectMany(c => c.Text).Select(p => p.Text));
+    }
+
+    [Fact]
+    public void Text_touching_the_frame_does_not_change_inferred_numeric_rows()
+    {
+        var text = new List<Segment> { Label("T", 55, 103.5), Label("N", 55, 193.75) };
+        var digits = "123456789";
+        var i = 0;
+        foreach (var y in new[] { 103.75, 148.5, 193.5 })
+            foreach (var x in new[] { 55, 95, 135 }) text.Add(Label(digits[i++].ToString(), x, y));
+        var table = TableFinder.FromRules(Box(), text, []);
+        Assert.NotNull(table);
+        Assert.Equal(["T", "N"], text.Select(s => s.Text));
+        Assert.Equal(3, table.Widths.Length);
+        Assert.Equal(["123", "456", "789"], table.Rows.Select(r =>
+            string.Concat(r.Cells.SelectMany(c => c.Text).Select(p => p.Text))));
+    }
+
     [Fact]
     public async Task Table_with_lines_keeps_its_merged_cells()
     {

@@ -7,12 +7,10 @@
 ## 現況
 
 - 1.8.2 從 [1.8.1](https://github.com/cct08311github/fast-pdf/releases/tag/v1.8.1)（`eed2a58`）接續。以 Python 的 Unicode 16.0.0 資料執行 `python3 tools/make-folding.py` 產生字表。七個相容漢字的替代字超出基本多文種平面，C# 需要八位數的 `\U` 跳脫序列。2,241 筆中僅這七筆變更，搜尋與比對共用同一張表。
-- `08a800c` 修正字表，`2f56946` 補齊跨字搜尋、後方差異定位與雙向資料夾快取檢查。新增 11 項測試在舊表全部失敗，改用新表全部通過。另以兩版編譯後的引擎核對 2,241 筆字表，每筆搭配七個相容漢字，分別驗證搜尋與比對模式下的空白、換行和原文位置，共 31,374 組通過。
-- [`2f56946` 的 Windows 驗收](https://github.com/cct08311github/fast-pdf/actions/runs/52044415213) 使用 .NET SDK 10.0.116，332 項全過，無略過。核對 Native AOT 主程式內的完整字表與本機編譯結果一致。Windows Server 2025 同機交替開啟 300 頁文件，1.8.1 與候選版各模式各 21 次，首頁中位數一般繪製 112 → 112 毫秒、顯示卡繪製 193 → 196 毫秒，候選版採用預讀 42/42 次。
-- macOS arm64 完整跑完時，原有 321 項與 1.8.1 逐項一致（192 通過、3 項文字選取與字型相關的失敗、126 略過）。開發時另有兩次測試程序中止。用同版 PDFium、固定順序交替跑兩版本，前九輪未重現，第十一輪候選版在繪製佇列測試中止，第十二輪跑完。只在隔離副本延長測試緩衝區的保存時間，連跑六輪均跑完。尚未確認所有中止的原因，這項實驗未納入字表修正。
-- 依 `8e7f8ac` 的差異複審意見，雙向資料夾快取從兩組擴充到全部七組。累計 16 項新測試在 1.8.1 字表全數失敗，在新表全數通過。macOS 直接循序執行共 337 項（208 通過、3 失敗、126 略過）。另從 `dotnet test` 入口執行時，測試程序在原生繪製途中結束，僅完成 124 項。使用相同產品元件的隔離測試副本再跑兩次，均完成 337 項且結果與循序執行相同。Windows 最新結果見 [PR #23](https://github.com/cct08311github/fast-pdf/pull/23)。
-- [`8e7f8ac` 的 Windows 檢查](https://github.com/cct08311github/fast-pdf/actions/runs/52048578738) 在 332 項測試通過後，快速切換 64 位元預覽時通訊中斷，該輪未通過。依 `9053d2a` 的複審意見補入字表結構檢查，確認 460 個相容漢字各對應一個 Unicode 字元。共 17 項新增測試在舊表失敗、新表通過。macOS 循序執行共 338 項（209 通過、3 失敗、126 略過）。
-- [`fc5814a` 的 Windows 驗收](https://github.com/cct08311github/fast-pdf/actions/runs/52050562063) 338 項全過，無略過。64 與 32 位元預覽各完成 100 次快速切換，未改動預覽程式與檢查條件。另以 126 份合成 PDF 在本機核對 630 次搜尋摘要與反白位置，涵蓋前 12 與後 40 個 UTF-16 碼元的截斷邊界。
+- 17 項新測試在 1.8.1 舊表全數失敗，改用新表全數通過。驗證 460 個相容漢字各對應一個字元、31,374 組相鄰字與索引，以及 126 份合成 PDF 的 630 次摘要和反白位置。
+- [早期測試紀錄](https://github.com/cct08311github/fast-pdf/blob/58190861fc49911ab3e4f8adb67cad8a2b256070/docs/HANDOFF.md) 包含 macOS 測試中止及 Windows 64 位元預覽通訊中斷。[`5819086` 的 Windows 驗收](https://github.com/cct08311github/fast-pdf/actions/runs/52054395409) 338 項全過，兩種預覽宿主各快速切換 100 次。未降低檢查條件。後續整合了 [#27](https://github.com/cct08311github/fast-pdf/pull/27) 的測試修正與 [#28](https://github.com/cct08311github/fast-pdf/pull/28) 的 Word 表格修正。
+
+- [#25](https://github.com/cct08311github/fast-pdf/issues/25) 的 `codex/25-word-table-text` 以同一位置判定表格與儲存格的上下界。表外的標題和附註交回段落處理，欄位左右的標籤維持原有的高度重疊判斷。首輪 9 項新測試在舊程式有 5 項失敗，補足單格、偏位標籤、空表、合併儲存格與推斷欄位後，新增 19 項及全部 32 項 Word 測試通過。合成 PDF 的內容未變，已核對輸出 DOCX 的段落及表格，未在 Microsoft Word 實機開啟。[首輪 Windows 驗收](https://github.com/cct08311github/fast-pdf/actions/runs/52059926004) 337 項全過，32 位元預覽截圖受遮擋。整合 [#27](https://github.com/cct08311github/fast-pdf/pull/27) 並加入 3 項推斷欄列邊界測試後，macOS 單次跑完 340 項，211 通過、3 項既有字型與文字選取差異、126 略過。原有 321 項逐項結果與 1.8.1 一致。最新 Windows 結果見 [PR #28](https://github.com/cct08311github/fast-pdf/pull/28)。
 
 - 1.8.1 從 [1.8.0](https://github.com/cct08311github/fast-pdf/releases/tag/v1.8.0)（`aff9db9`）接續。1.8.0 的工具互開及固定的共用庫提交維持不變。發佈與正式下載核對結果見 [#20](https://github.com/cct08311github/fast-pdf/issues/20)。
 - 遇到錯誤時，使用「⋯」→「時間與錯誤紀錄」查看說明。請只取出 `%LOCALAPPDATA%\FastPdf\errors.log` 及需要時的 `errors.previous.log`，每份上限 256 KiB。一般取消和密碼提示不算錯誤。使用者資料夾還有開檔歷史，不能整個傳送。
@@ -23,6 +21,8 @@
 - 原訂的十項新功能在 1.7.0 全部完成。各版內容見 `tools/release-notes.md`。
 - 已用 Git 子模組固定 `fast-common` 的 [`721c7cd`](https://github.com/cct08311github/fast-common/commit/721c7cd3b522998f06b1bd09e222fada591d35af)。先執行 `git submodule update --init --checkout fast-common`，再依 README 還原。Windows 建置檢查子模組自己的建置設定，並將授權文字放入下載檔。
 - 開發 1.8.0 時，1.7.1 的 Windows 記錄是 274 項通過。非 Windows 環境曾遇到原生程式中斷。改用同版 PDFium、固定順序循序測試，基準版的 274 項和工作分支的對應結果一致，包含 3 項字型與文字選取差異和 124 項略過。新增 29 項通過、2 項需要 qpdf。正式結果以 Windows 完整測試為準。
+
+- [#26](https://github.com/cct08311github/fast-pdf/issues/26) 的 `codex/26-render-buffer-lifetime` 只調整繪製佇列測試。由同一工作執行緒排入背景工作並發出取消要求後才開始繪製。每個背景工作結束前都保留像素陣列，並等候取消、完成與可見頁繪製後才關閉文件。macOS arm64 指定測試連跑 12 次通過。Debug、Release 各完整跑兩輪，均完成 321 項，每輪 192 通過、3 失敗、126 略過，與 1.8.1 基準逐項一致。
 
 ## 1.8.0 的 Windows 驗收紀錄
 
@@ -57,7 +57,7 @@ FastPdf 每次正式發版前，Claude、Fable、Gemini 至少一方要完成該
 
 1.8.2 候選版的差異由 Gemini 審查。依 `ea5ab26` 的意見補足兩處測試，已複查 `eed2a58..2f56946` 全部差異。複查至 `fc5814a` 時，確認 Unicode 13 重新產生字表會少三筆。已加入寫入前檢查，筆數不符就保留原檔。Unicode 15 會提示版本差異，15 與 16 各兩次都重建出相同的字表。後續複審見 [PR #23](https://github.com/cct08311github/fast-pdf/pull/23)。
 
-全版程式碼及安全審查針對 `2f56946` 分成 20 組。已核對 17 組回覆，涵蓋 178/209 個專案與共用協定相關檔案，部分合成範例以說明替代並在本機核對。引擎、分頁管理及編輯三組尚無可驗證的回覆，合併與發佈前須完成審查和複驗。
+針對 `2f56946` 的全版程式碼與安全審查，Gemini 已回覆 17/20 組，涵蓋 178/209 檔。加上 [#24](https://github.com/cct08311github/fast-pdf/pull/24) 新增的三個檢查檔共 181/212 檔。部分範例以摘要送審，原文在本機核對。`5819086` 的引擎、分頁管理及編輯三組各再送一次，仍未取得有效回覆。#27、#28 的變更已另做差異複審。全版進度以 [PR #23](https://github.com/cct08311github/fast-pdf/pull/23) 為準。
 
 1.8.1 的獨立程式碼及安全審查由 Gemini 完成。首輪按 14 個模組檢視 `c1c94d5` 的 194 個專案檔案與固定的 15 個共用協定相關檔案，複查至 `bab4965`，再審查 `aff9db9..cb4e354` 的完整變更，之後複查 `cb4e354..70dccdc`。修正並驗證跨程序輪替、正常結束的標記、多層新目錄、不同語系的堆疊過濾、巢狀取消及操作失敗的回報。同一筆紀錄中，重複引用的例外群組只處理一次，混合群組優先記錄第一個實際錯誤。最終提交與文件複核見 [PR #21](https://github.com/cct08311github/fast-pdf/pull/21)。
 
@@ -67,6 +67,7 @@ FastPdf 每次正式發版前，Claude、Fable、Gemini 至少一方要完成該
 
 ## 給 Claude 的協作說明
 
+- #25 與 #26 已合入 FastPdf 主線。1.8.2 由 Codex 在 #23 整合。三組共 31 檔如仍待審查，請維持草稿，先核對既有回覆與重審授權。
 - 共用庫 PR #9 只合入 `claude/project-thread-j934em`。FastPdf 1.8.1 與 1.8.2 候選版都固定 `721c7cd`，請保留該提交供子模組還原。[共用庫 #10 的交接文件](https://github.com/cct08311github/fast-common/blob/ac0fd93babe5e75aeb06ac8884e0e627e8d0406f/docs/HANDOFF.md)（`ac0fd93`）記錄協定檢查、FastOcr 驗收與待辦。該庫 PR #1、#4 仍由 Claude 處理。其他工具的固定提交沒有跟著更新。
 - FastPdf 從 1.8.0 起使用共用協定第 1 版。其他工具先查程式檔的版本資源，確認支援才呼叫 `--capabilities`。依回覆顯示操作，避免把新參數當成檔名。未收到回覆時請勿自動重送。
 - 若要更新共用庫，先比對 `protocol/`、建置設定與授權。以 Windows 協定的原檔、副本、逾時及跨語言測試確認相容，再跑 FastPdf 的 Native AOT 轉交、暫存、頁籤還原及啟動測試。FastPage 的設計和隔離驗證另行協調。
