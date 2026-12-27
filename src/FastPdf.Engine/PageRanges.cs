@@ -17,11 +17,22 @@ public static class PageRanges
     /// </summary>
     public static IReadOnlyList<PageRange>? Parse(string text, int pageCount)
     {
-        var plain = FoldedText.FoldQuery(text).Replace('、', ',').Replace(';', ',').Replace('~', '-').Replace('–', '-').Replace('—', '-').Replace(" ", "");
-        var ranges = new List<PageRange>();
-        foreach (var part in plain.Split(',', StringSplitOptions.RemoveEmptyEntries))
+        // Search folding can drop invisible characters or turn a superscript into
+        // another digit. In a page list only the digits and separators below count.
+        var plain = text.ToCharArray();
+        for (var i = 0; i < plain.Length; i++)
         {
-            var ends = part.Split('-');
+            var c = plain[i];
+            if (char.IsAsciiDigit(c) || char.IsWhiteSpace(c)) continue;
+            if (c is >= '０' and <= '９') plain[i] = (char)('0' + c - '０');
+            else if (",;、，；､﹐﹑﹔︐︑︔\u037E".Contains(c)) plain[i] = ',';
+            else if ("-~–—－～﹣﹘︱︲".Contains(c)) plain[i] = '-';
+            else return null;
+        }
+        var ranges = new List<PageRange>();
+        foreach (var part in new string(plain).Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            var ends = part.Split('-', StringSplitOptions.TrimEntries);
             if (ends.Length > 2 || !TryPage(ends[0], 1, out var first) || !TryPage(ends[^1], pageCount, out var last)) return null;
             if (ends.Length == 1) last = first;
             if (part == "-" || first < 1 || last < first || last > pageCount) return null;
