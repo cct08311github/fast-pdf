@@ -77,54 +77,76 @@ internal static class PageEdges
             if (!Numeric(words[i])) continue;
             if (Fixed(a, i) && Fixed(b, i))
             {
-                fixedNumber = true;
+                // Keep the total as text, but moving the last numbered page is not a missing amount.
+                if (counter < 0 || i != counter + 2 || !HasTotal(words, counter, a, b)) fixedNumber = true;
                 continue;
             }
             if (counter >= 0 || !IsPageNumber(words, i, a, b)) return null;
             counter = i;
         }
-        // Adding pages can shift a whole chapter or the unnumbered back cover. Still compare
-        // every shared page for lines carrying amounts, and for isolated or missing occurrences.
+        // A chapter may grow at the expense of the next one. A hole in a run, a missing
+        // first or last occurrence, or any other fixed numeric value still needs comparison.
         var shared = Math.Min(oldPages, newPages);
-        if (a.Count > 0 && b.Count > 0 && (fixedNumber || oldPages == newPages || !Repeats(a) || !Repeats(b))
-            && !Positions(a).SequenceEqual(Positions(b))) return null;
+        if (a.Count > 0 && b.Count > 0 && !Positions(a).SequenceEqual(Positions(b))
+            && (fixedNumber || !Contiguous(a) || !Contiguous(b)
+                || (a[0].Page == 0) != (b[0].Page == 0)
+                || (a[^1].Page == oldPages - 1) != (b[^1].Page == newPages - 1))) return null;
         return counter;
 
+        static bool Contiguous(List<Line> lines) => lines.Count == lines[^1].Page - lines[0].Page + 1;
         IEnumerable<int> Positions(List<Line> lines) => lines.TakeWhile(l => l.Page < shared).Select(l => l.Page);
 
         static bool Fixed(List<Line> lines, int i) => lines.Count < 2 || lines.All(l => l.Words[i] == lines[0].Words[i]);
         static bool Repeats(List<Line> lines) => lines.Count >= 2 && lines.Count >= 0.4 * (lines[^1].Page - lines[0].Page + 1);
     }
 
+    private static int Number(Line line, int i) =>
+        int.TryParse(line.Words[i], NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 0;
+
+    private static bool HasTotal(string[] words, int i, List<Line> a, List<Line> b) =>
+        i + 2 < words.Length && (words[i + 1] == "/" || words[i + 1].Equals("of", StringComparison.OrdinalIgnoreCase))
+        && a.Concat(b).All(l => Number(l, i) > 0 && Number(l, i + 2) >= Number(l, i));
+
     private static bool IsPageNumber(string[] words, int i, List<Line> a, List<Line> b)
     {
         var labeled = i > 0 && (Page(words[i - 1]) || words[i - 1] == "第" && i + 1 < words.Length
-            && (words[i + 1] is "頁" or "页" || i + 3 < words.Length && words[i + 1] == "/" && words[i + 3] is "頁" or "页" && ValidTotal(i + 2)))
+            && (words[i + 1] is "頁" or "页" || i + 3 < words.Length && words[i + 3] is "頁" or "页" && HasTotal(words, i, a, b)))
             || i == 2 && words.Length == 3 && Page(words[0]) && words[1] == "|"
             || i == 0 && words.Length == 3 && words[1] == "|" && Page(words[2]);
         if (!labeled)
         {
             // With no label, insist on a page format and the same numbering in both versions.
-            var fraction = i == 0 && words.Length == 3 && (words[1] == "/" || words[1].Equals("of", StringComparison.OrdinalIgnoreCase))
-                && ValidTotal(2);
+            var fraction = i == 0 && words.Length == 3 && HasTotal(words, i, a, b);
             var plain = words.Length == 1 || fraction || i == 1 && words.Length == 3 && words[0] is "-" or "–" or "—" && words[2] == words[0];
             if (!plain) return false;
             var first = a.FirstOrDefault() ?? b[0];
             var offset = Number(first) - first.Page;
-            return (offset == 1 || Number(first) == 1)
+            var sameExcerpt = a.Count > 0 && a.Select(l => l.Page).SequenceEqual(b.Select(l => l.Page));
+            return (offset == 1 || Number(first) == 1 || sameExcerpt)
                 && a.Concat(b).All(l => Number(l) > 0 && Number(l) - l.Page == offset);
         }
         // After a deletion the remaining pages can retain their original numbers, in their original order.
         var (longer, shorter) = a.Count >= b.Count ? (a, b) : (b, a);
-        // A new section can restart numbering. Only ignore irregular sequences if both copies agree.
+        // A section may restart at 1. Unexplained gaps must match exactly.
         return Counts(longer) && (Counts(shorter) || Subsequence())
-            || a.Count == b.Count && a.All(l => Number(l) > 0) && a.Select(Number).SequenceEqual(b.Select(Number));
+            || a.Count == b.Count && a.All(l => Number(l) > 0) && a.Select(Number).SequenceEqual(b.Select(Number))
+            || Sections(a) is var count && count > 1 && count == Sections(b);
 
         static bool Page(string word) => word.Equals("Page", StringComparison.OrdinalIgnoreCase);
-        bool ValidTotal(int index) => a.Concat(b).All(l => int.TryParse(l.Words[index], NumberStyles.None, CultureInfo.InvariantCulture, out var total)
-            && total >= Number(l));
-
-        int Number(Line line) => int.TryParse(line.Words[i], NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 0;
+        int Number(Line line) => PageEdges.Number(line, i);
+        int Sections(List<Line> lines)
+        {
+            var previous = 0;
+            var count = 0;
+            foreach (var line in lines)
+            {
+                var n = Number(line);
+                if (n == 1 && previous != 1) count++;
+                else if (n <= 0 || n - 1 != previous) return 0;
+                previous = n;
+            }
+            return count;
+        }
         bool Counts(List<Line> lines) => lines.Count >= 2 && Number(lines[0]) > 0
             && lines.All(l => Number(l) - l.Page == Number(lines[0]) - lines[0].Page);
         bool Subsequence()

@@ -408,6 +408,69 @@ public sealed class CompareTests(ITestOutputHelper output)
         Assert.False(second.Skip[3][^1]);
     }
 
+    [Theory]
+    [InlineData("Page {0} of {1}")]
+    [InlineData("{0} / {1}")]
+    public async Task A_changed_page_total_before_a_back_cover_is_reported_once(string format)
+    {
+        string Title(int number, int count) => string.Format(System.Globalization.CultureInfo.InvariantCulture, format, number, count);
+        (string, string)[] a = [("Alpha Beta", Title(1, 2)), ("Gamma", Title(2, 2)), ("End", "")];
+        (string, string)[] b = [("Alpha", Title(1, 3)), ("Beta", Title(2, 3)), ("Gamma", Title(3, 3)), ("End", "")];
+        var added = Assert.Single((await CompareEdges(32, a, b)).Differences);
+        var removed = Assert.Single((await CompareEdges(32, b, a)).Differences);
+        Assert.True(added.IsEdge && removed.IsEdge);
+        Assert.Equal((Title(1, 2), Title(1, 3)), (added.OldText, added.NewText));
+        Assert.Equal((added.NewText, added.OldText), (removed.OldText, removed.NewText));
+    }
+
+    [Theory]
+    [InlineData("ID 2A")]
+    [InlineData("Report")]
+    public void A_missing_occurrence_inside_a_run_is_kept_when_pages_are_added(string title)
+    {
+        var sizes = Enumerable.Repeat(new PageSize(595, 842), 4).ToArray();
+        var old = Pages(["body", title], ["body", title], ["body", title]);
+        var next = Pages(["body", title], ["body"], ["body", title], ["body", title]);
+        var (first, second) = PageEdges.Find((old, sizes[..3]), (next, sizes));
+        Assert.False(first.Skip[1][^1]);
+        Assert.False(second.Skip[2][^1]);
+    }
+
+    [Fact]
+    public async Task A_numbered_excerpt_can_reflow_without_hiding_a_new_value()
+    {
+        (string, string)[] a = [("Alpha Beta", "101"), ("Gamma", "102")];
+        (string, string)[] b = [("Alpha", "101"), ("Beta Gamma", "102")];
+        Assert.Empty((await CompareEdges(32, a, b)).Differences);
+        var change = Assert.Single((await CompareEdges(32, "101", "102", "101", "199")).Differences);
+        Assert.Equal(("102", "199"), (change.OldText, change.NewText));
+    }
+
+    [Fact]
+    public async Task A_section_can_gain_a_page_before_the_next_section_restarts_numbering()
+    {
+        (string, string)[] a = [("A", "Page 1"), ("B", "Page 2"), ("C D", "Page 3"),
+            ("E", "Page 1"), ("F", "Page 2"), ("G", "Page 3")];
+        (string, string)[] b = [("A", "Page 1"), ("B", "Page 2"), ("C", "Page 3"), ("D", "Page 4"),
+            ("E", "Page 1"), ("F", "Page 2"), ("G", "Page 3")];
+        Assert.Empty((await CompareEdges(32, a, b)).Differences);
+        Assert.Empty((await CompareEdges(32, b, a)).Differences);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Heading_boundaries_can_move_in_place_or_extend_a_one_page_section(bool sameCount)
+    {
+        const string x = "Chapter A", y = "Chapter B";
+        (string, string)[] a = sameCount
+            ? [("Alpha", x), ("Beta Gamma", x), ("Delta", y), ("Epsilon", y), ("Omega", y)]
+            : [("Alpha", x), ("Beta Gamma", x), ("Delta Epsilon Omega", y)];
+        (string, string)[] b = [("Alpha", x), ("Beta", x), ("Gamma", x), ("Delta", y), ("Epsilon Omega", y)];
+        Assert.Empty((await CompareEdges(800, a, b)).Differences);
+        Assert.Empty((await CompareEdges(800, b, a)).Differences);
+    }
+
     [Fact]
     public void Changing_the_offset_of_unlabeled_numbers_is_a_difference()
     {
