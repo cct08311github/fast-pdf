@@ -244,6 +244,47 @@ public sealed class WordTests
         Assert.Equal(["X", "A", "B"], table.Rows.SelectMany(r => r.Cells).SelectMany(c => c.Text).Select(p => p.Text));
     }
 
+    [Theory]
+    [InlineData(121.5, 0)]
+    [InlineData(121.75, 1)]
+    public void Text_on_a_row_boundary_can_span_inferred_columns(double baseline, int row)
+    {
+        var rules = Box();
+        foreach (var y in new[] { 118, 136, 154, 172 }) rules.Add(new(50, y, 150, y, 1, default));
+        var text = new List<Segment> { Label("X", 95, baseline) };
+        // The last three rows establish a divider at x = 100. X straddles it.
+        foreach (var y in new[] { 148, 166, 184 })
+        {
+            text.Add(Label("L", 55, y));
+            text.Add(Label("R", 135, y));
+        }
+        var table = TableFinder.FromRules(rules, text, []);
+        Assert.NotNull(table);
+        Assert.Empty(text);
+        Assert.Equal(2, table.Widths.Length);
+        var span = Assert.Single(table.Rows[row].Cells);
+        Assert.Equal(2, span.Span);
+        Assert.Equal("X", Assert.Single(span.Text).Text);
+        Assert.Equal(["X", "L", "R", "L", "R", "L", "R"],
+            table.Rows.SelectMany(r => r.Cells).SelectMany(c => c.Text).Select(p => p.Text));
+    }
+
+    [Fact]
+    public void Text_touching_the_frame_does_not_change_inferred_numeric_rows()
+    {
+        var text = new List<Segment> { Label("T", 55, 103.5), Label("N", 55, 193.75) };
+        var digits = "123456789";
+        var i = 0;
+        foreach (var y in new[] { 103.75, 148.5, 193.5 })
+            foreach (var x in new[] { 55, 95, 135 }) text.Add(Label(digits[i++].ToString(), x, y));
+        var table = TableFinder.FromRules(Box(), text, []);
+        Assert.NotNull(table);
+        Assert.Equal(["T", "N"], text.Select(s => s.Text));
+        Assert.Equal(3, table.Widths.Length);
+        Assert.Equal(["123", "456", "789"], table.Rows.Select(r =>
+            string.Concat(r.Cells.SelectMany(c => c.Text).Select(p => p.Text))));
+    }
+
     [Fact]
     public async Task Table_with_lines_keeps_its_merged_cells()
     {
