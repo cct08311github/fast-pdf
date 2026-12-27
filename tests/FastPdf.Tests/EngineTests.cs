@@ -168,18 +168,30 @@ public sealed class EngineTests : IDisposable
         var doc = await PdfDocument.OpenAsync(Fixture("big.pdf"));
         var area = new RenderArea(1190, 1684, 0, 0, 1190, 1684);
         var pixels = GC.AllocateArray<uint>(area.Width * area.Height, pinned: true);
-        var address = Marshal.UnsafeAddrOfPinnedArrayElement(pixels, 0);
         using var stop = new CancellationTokenSource();
-        var low = Enumerable.Range(0, 20).Select(i => doc.RenderAsync(i, area, address, area.Width * 4, PdfPriority.Neighbor, ct: i % 2 == 0 ? stop.Token : default)).ToArray();
-        stop.Cancel();
-        await Render(doc, 100);
-        for (var i = 0; i < low.Length; i++)
+        try
         {
-            if (i % 2 == 0) await Assert.ThrowsAnyAsync<OperationCanceledException>(() => low[i]);
-            else await low[i];
+            var low = Enumerable.Range(0, 20).Select(RenderNeighbor).ToArray();
+            stop.Cancel();
+            var visible = Render(doc, 100);
+            await Task.WhenAll(low.Select((task, i) => i % 2 == 0
+                ? Assert.ThrowsAnyAsync<OperationCanceledException>(() => task)
+                : task).Append(visible));
         }
-        await doc.CloseAsync();
+        finally { await doc.CloseAsync(); }
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Render(doc, 0));
+
+        async Task RenderNeighbor(int page)
+        {
+            var address = Marshal.UnsafeAddrOfPinnedArrayElement(pixels, 0);
+            try
+            {
+                await doc.RenderAsync(page, area, address, area.Width * 4, PdfPriority.Neighbor,
+                    ct: page % 2 == 0 ? stop.Token : default);
+            }
+            // Pinning prevents moves, but the queued native pointer does not keep the array alive.
+            finally { GC.KeepAlive(pixels); }
+        }
     }
 
     [Fact]
