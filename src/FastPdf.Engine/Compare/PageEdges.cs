@@ -58,7 +58,7 @@ internal static class PageEdges
 
     // The tokenizer keeps decimal and thousands separators, but also identifiers like 2A.
     private static bool Numeric(string word) => word.Length > 0 && char.IsAsciiDigit(word[0])
-        && word.All(c => char.IsAsciiDigit(c) || c is '.' or ',');
+        && word.IndexOf('.') == word.LastIndexOf('.') && word.All(c => char.IsAsciiDigit(c) || c is '.' or ',');
 
     /// <summary>
     /// Index of the page number, or -1 for a fixed line. Keep a line in the text (null) if any other value varies
@@ -69,20 +69,28 @@ internal static class PageEdges
         if (!Repeats(a) && !Repeats(b)) return null;
         // Never fold two occurrences on a single page into one, even if the other document repeats normally.
         if (a.DistinctBy(l => l.Page).Count() != a.Count || b.DistinctBy(l => l.Page).Count() != b.Count) return null;
-        // A missing occurrence on a shared page is a change. Reflow can add or remove pages
-        // at the end even when the cover is unnumbered or the running heads alternate.
-        var shared = Math.Min(oldPages, newPages);
-        if (a.Count > 0 && b.Count > 0 && !Positions(a).SequenceEqual(Positions(b))) return null;
-        IEnumerable<int> Positions(List<Line> lines) => lines.TakeWhile(l => l.Page < shared).Select(l => l.Page);
+        var fixedNumber = false;
         var words = (a.FirstOrDefault() ?? b[0]).Words;
         var counter = -1;
         for (var i = 0; i < words.Length; i++)
         {
-            if (!Numeric(words[i]) || Fixed(a, i) && Fixed(b, i)) continue;
+            if (!Numeric(words[i])) continue;
+            if (Fixed(a, i) && Fixed(b, i))
+            {
+                fixedNumber = true;
+                continue;
+            }
             if (counter >= 0 || !IsPageNumber(words, i, a, b)) return null;
             counter = i;
         }
+        // Adding pages can shift a whole chapter or the unnumbered back cover. Still compare
+        // every shared page for lines carrying amounts, and for isolated or missing occurrences.
+        var shared = Math.Min(oldPages, newPages);
+        if (a.Count > 0 && b.Count > 0 && (fixedNumber || oldPages == newPages || !Repeats(a) || !Repeats(b))
+            && !Positions(a).SequenceEqual(Positions(b))) return null;
         return counter;
+
+        IEnumerable<int> Positions(List<Line> lines) => lines.TakeWhile(l => l.Page < shared).Select(l => l.Page);
 
         static bool Fixed(List<Line> lines, int i) => lines.Count < 2 || lines.All(l => l.Words[i] == lines[0].Words[i]);
         static bool Repeats(List<Line> lines) => lines.Count >= 2 && lines.Count >= 0.4 * (lines[^1].Page - lines[0].Page + 1);
@@ -90,14 +98,16 @@ internal static class PageEdges
 
     private static bool IsPageNumber(string[] words, int i, List<Line> a, List<Line> b)
     {
-        var labeled = i > 0 && (words[i - 1].Equals("Page", StringComparison.OrdinalIgnoreCase) ||
-            words[i - 1] == "第" && i + 1 < words.Length && words[i + 1] is "頁" or "页");
+        var labeled = i > 0 && (Page(words[i - 1]) || words[i - 1] == "第" && i + 1 < words.Length
+            && (words[i + 1] is "頁" or "页" || i + 3 < words.Length && words[i + 1] == "/" && words[i + 3] is "頁" or "页" && ValidTotal(i + 2)))
+            || i == 2 && words.Length == 3 && Page(words[0]) && words[1] == "|"
+            || i == 0 && words.Length == 3 && words[1] == "|" && Page(words[2]);
         if (!labeled)
         {
             // With no label, insist on a page format and the same numbering in both versions.
             var fraction = i == 0 && words.Length == 3 && (words[1] == "/" || words[1].Equals("of", StringComparison.OrdinalIgnoreCase))
-                && a.Concat(b).All(l => int.TryParse(l.Words[2], NumberStyles.None, CultureInfo.InvariantCulture, out var total) && total >= Number(l));
-            var plain = words.Length == 1 || fraction || i == 1 && words is ["-", _, "-"];
+                && ValidTotal(2);
+            var plain = words.Length == 1 || fraction || i == 1 && words.Length == 3 && words[0] is "-" or "–" or "—" && words[2] == words[0];
             if (!plain) return false;
             var first = a.FirstOrDefault() ?? b[0];
             var offset = Number(first) - first.Page;
@@ -106,7 +116,13 @@ internal static class PageEdges
         }
         // After a deletion the remaining pages can retain their original numbers, in their original order.
         var (longer, shorter) = a.Count >= b.Count ? (a, b) : (b, a);
-        return Counts(longer) && (Counts(shorter) || Subsequence());
+        // A new section can restart numbering. Only ignore irregular sequences if both copies agree.
+        return Counts(longer) && (Counts(shorter) || Subsequence())
+            || a.Count == b.Count && a.All(l => Number(l) > 0) && a.Select(Number).SequenceEqual(b.Select(Number));
+
+        static bool Page(string word) => word.Equals("Page", StringComparison.OrdinalIgnoreCase);
+        bool ValidTotal(int index) => a.Concat(b).All(l => int.TryParse(l.Words[index], NumberStyles.None, CultureInfo.InvariantCulture, out var total)
+            && total >= Number(l));
 
         int Number(Line line) => int.TryParse(line.Words[i], NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 0;
         bool Counts(List<Line> lines) => lines.Count >= 2 && Number(lines[0]) > 0

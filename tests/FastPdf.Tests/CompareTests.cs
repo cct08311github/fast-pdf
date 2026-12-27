@@ -349,6 +349,65 @@ public sealed class CompareTests(ITestOutputHelper output)
         Assert.DoesNotContain(second.Edges, e => e.Words.Contains("Total"));
     }
 
+    [Theory]
+    [InlineData("Chapter A", "Chapter B")]
+    [InlineData("2A", "2B")]
+    [InlineData("Section 1.2.3", "Section 1.2.4")]
+    public async Task Reflow_can_shift_a_section_boundary(string first, string second)
+    {
+        (string, string)[] a = [("Alpha", first), ("Beta Gamma", first), ("Delta", second), ("Omega", second)];
+        (string, string)[] b = [("Alpha", first), ("Beta", first), ("Gamma", first), ("Delta", second), ("Omega", second)];
+        Assert.Empty((await CompareEdges(800, a, b)).Differences);
+        Assert.Empty((await CompareEdges(800, b, a)).Differences);
+    }
+
+    [Theory]
+    [InlineData("Page 1", "Page 2", "Page 3")]
+    [InlineData("Page | 1", "Page | 2", "Page | 3")]
+    [InlineData("1 | Page", "2 | Page", "3 | Page")]
+    public async Task A_back_cover_can_move_with_the_numbered_pages(string one, string two, string three)
+    {
+        (string, string)[] a = [("Alpha Beta", one), ("Gamma", two), ("End", "")];
+        (string, string)[] b = [("Alpha", one), ("Beta", two), ("Gamma", three), ("End", "")];
+        Assert.Empty((await CompareEdges(32, a, b)).Differences);
+        Assert.Empty((await CompareEdges(32, b, a)).Differences);
+    }
+
+    [Theory]
+    [InlineData("第 1 / 10 頁", "第 2 / 10 頁")]
+    [InlineData("第 1 / 10 页", "第 2 / 10 页")]
+    [InlineData("– 1 –", "– 2 –")]
+    [InlineData("— 1 —", "— 2 —")]
+    public void Common_page_labels_are_recognized(string one, string two)
+    {
+        var sizes = Enumerable.Repeat(new PageSize(595, 842), 2).ToArray();
+        var pages = Pages(["text", one], ["text", two]);
+        var (first, _) = PageEdges.Find((pages, sizes), (pages, sizes));
+        Assert.Contains("#", Assert.Single(first.Edges, e => !e.Top).Words);
+    }
+
+    [Theory]
+    [InlineData("1 2 3 1 2 3")]
+    [InlineData("1 2 3 4 6")]
+    public async Task Identical_labeled_sequences_do_not_interrupt_a_sentence(string numbers)
+    {
+        var labels = numbers.Split(' ').Select(n => "Page " + n).ToArray();
+        var a = labels.Select((label, i) => (i == 0 ? "Alpha Beta" : "Gamma", label)).ToArray();
+        var b = labels.Select((label, i) => (i == 0 ? "Alpha" : i == 1 ? "Beta Gamma" : "Gamma", label)).ToArray();
+        Assert.Empty((await CompareEdges(32, a, b)).Differences);
+    }
+
+    [Fact]
+    public void A_changed_number_in_a_restarted_sequence_is_still_a_difference()
+    {
+        var sizes = Enumerable.Repeat(new PageSize(595, 842), 4).ToArray();
+        var old = Pages(["text", "Page 1"], ["text", "Page 2"], ["text", "Page 1"], ["text", "Page 2"]);
+        var next = Pages(["text", "Page 1"], ["text", "Page 2"], ["text", "Page 1"], ["text", "Page 99"]);
+        var (first, second) = PageEdges.Find((old, sizes), (next, sizes));
+        Assert.False(first.Skip[3][^1]);
+        Assert.False(second.Skip[3][^1]);
+    }
+
     [Fact]
     public void Changing_the_offset_of_unlabeled_numbers_is_a_difference()
     {
