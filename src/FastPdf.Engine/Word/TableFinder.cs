@@ -49,15 +49,17 @@ internal static class TableFinder
                     for (var c = 0; c < columns; c++)
                         if (line.X1 <= (xs[c] + xs[c + 1]) / 2 && line.X2 >= (xs[c] + xs[c + 1]) / 2) above[r, c] = true;
 
-        var inside = segments.Where(s => s.Middle > xs[0] && s.Middle < xs[^1] && s.Baseline > ys[0] && s.Top < ys[^1]).ToList();
+        var inside = segments.Where(s => s.Middle > xs[0] && s.Middle < xs[^1] && InRows(s, ys[0], ys[^1])).ToList();
         if (inside.Count == 0) return null;
-        // A box with text beside it is a field to fill in, and stays on the line with that text.
-        if (rows * columns == 1 && segments.Any(s => !inside.Contains(s) && s.Baseline > ys[0] && s.Top < ys[^1])) return null;
+        // A field stays on the line with its label. A label to either side can overlap
+        // just part of the field's height without belonging to a row.
+        if (rows * columns == 1 && segments.Any(s => (s.Middle <= xs[0] || s.Middle >= xs[^1]) &&
+            s.Baseline > ys[0] && s.Top < ys[^1])) return null;
         // Places without a line, which only the text shows, also divide cells. Text that crosses one keeps its cells together.
         var (wallShown, lineShown) = ((bool[,])beside.Clone(), (bool[,])above.Clone());
         for (var r = 0; r < rows; r++)
             for (var c = 1; c < columns; c++)
-                if (!walls.Contains(xs[c]) && !inside.Any(s => s.X < xs[c] - 1 && s.Right > xs[c] + 1 && In(s, r))) beside[r, c] = true;
+                if (!walls.Contains(xs[c]) && !inside.Any(s => s.X < xs[c] - 1 && s.Right > xs[c] + 1 && InRows(s, ys[r], ys[r + 1]))) beside[r, c] = true;
         for (var r = 1; r < rows; r++)
             for (var c = 0; c < columns; c++)
                 if (!lined.Contains(ys[r])) above[r, c] = true;
@@ -73,7 +75,7 @@ internal static class TableFinder
                 while (bottom < rows && Enumerable.Range(c, right - c).All(i => !above[bottom, i] && !used[bottom, i])
                     && Enumerable.Range(c + 1, right - c - 1).All(i => !beside[bottom, i])) bottom++;
                 double x1 = xs[c], x2 = xs[right], y1 = ys[r], y2 = ys[bottom];
-                var text = inside.Where(s => s.Middle > x1 && s.Middle <= x2 && s.Baseline - s.Size * 0.35 > y1 && s.Baseline - s.Size * 0.35 <= y2).ToList();
+                var text = inside.Where(s => s.Middle > x1 && s.Middle <= x2 && InRows(s, y1, y2)).ToList();
                 var paragraphs = Paragraphs.Build(Letters.Lines(text), x1, x2, inCell: true);
                 var (centered, before) = (false, 0d);
                 if (text.Count > 0)
@@ -110,8 +112,14 @@ internal static class TableFinder
                 fills.Where(f => f.Area.X <= x && f.Area.X + f.Area.Width >= x && f.Area.Y <= y && f.Area.Y + f.Area.Height >= y).Select(f => (PdfColor?)f.Color).LastOrDefault()).Distinct().ToList();
             return found.Count == 1 ? found[0] : null;
         }
+    }
 
-        bool In(Segment s, int row) => s.Baseline - s.Size * 0.35 > ys[row] && s.Baseline - s.Size * 0.35 <= ys[row + 1];
+    // Use the same point for the outer border and each cell. Only text assigned to a row
+    // may be removed from the page's remaining paragraphs.
+    private static bool InRows(Segment s, double top, double bottom)
+    {
+        var y = s.Baseline - s.Size * 0.35;
+        return y > top && y <= bottom;
     }
 
     private static PdfColor Usual(List<Rule> rules) => rules.Count == 0 ? default : rules.GroupBy(r => r.Color).MaxBy(g => g.Count())!.Key;
@@ -121,7 +129,7 @@ internal static class TableFinder
     {
         for (var c = xs.Count - 2; c >= 0; c--)
         {
-            var lines = Letters.Lines(segments.Where(s => s.Middle > xs[c] && s.Middle < xs[c + 1] && s.Baseline > ys[0] && s.Top < ys[^1]));
+            var lines = Letters.Lines(segments.Where(s => s.Middle > xs[c] && s.Middle < xs[c + 1] && InRows(s, ys[0], ys[^1])));
             if (lines.Count < 3) continue;
             if (lines.Count(l => l.Parts.Count > 1) < lines.Count * 0.5) continue;
             // Headings can reach over several columns, so the usual lines decide.
@@ -136,7 +144,7 @@ internal static class TableFinder
     {
         for (var r = ys.Count - 2; r >= 0; r--)
         {
-            var inside = segments.Where(s => s.Middle > xs[0] && s.Middle < xs[^1] && s.Baseline - s.Size * 0.35 > ys[r] && s.Baseline - s.Size * 0.35 <= ys[r + 1]).ToList();
+            var inside = segments.Where(s => s.Middle > xs[0] && s.Middle < xs[^1] && InRows(s, ys[r], ys[r + 1])).ToList();
             var lines = Letters.Lines(inside);
             if (lines.Count < 2 || lines.Any(l => l.Parts.Count < 3)) continue;
             var filled = xs.Zip(xs.Skip(1)).Count(x => inside.Any(s => s.Middle > x.First && s.Middle <= x.Second));
