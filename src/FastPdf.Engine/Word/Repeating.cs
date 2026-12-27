@@ -5,7 +5,7 @@ namespace FastPdf.Engine.Word;
 /// <summary>Finds the text that stands at the top or bottom of every page, and page numbers in it.</summary>
 internal static partial class Repeating
 {
-    [GeneratedRegex("[0-9]+")]
+    [GeneratedRegex("[0-9０-９]+")]
     private static partial Regex Number { get; }
 
     /// <summary>Takes the lines out of the pages and returns them for each page.</summary>
@@ -31,13 +31,18 @@ internal static partial class Repeating
             for (var i = 0; i < candidates.Length; i++)
                 foreach (var key in candidates[i].Select(Key).Distinct()) counts[key] = counts.GetValueOrDefault(key) + 1;
             var needed = pages.Count < 4 ? pages.Count : Math.Max(3, pages.Count * 2 / 5);
-            var boxes = candidates.Select((lines, i) => NumberedBox(pages[i], lines, i, top)).ToArray();
+            // Only the leading grid belongs to the numbered box. A body line can be
+            // inside the margin as well, without being part of the grid.
+            var grids = candidates.Select((lines, i) => lines.Count < 2 ? []
+                : lines.TakeWhile(l => InGrid(pages[i], l, segments[i])).ToList()).ToArray();
+            var boxes = grids.Select((lines, i) => NumberedBox(pages[i], lines, i, top)).ToArray();
             var repeated = boxes.OfType<string>().GroupBy(key => key).Where(g => g.Count() >= needed).Select(g => g.Key).ToHashSet();
             for (var i = 0; i < candidates.Length; i++)
             {
                 // Only from the edge inwards, so that text of the page itself is never taken from the middle.
-                var running = boxes[i] is { } key && repeated.Contains(key) && candidates[i].All(l => counts[Key(l)] >= needed);
-                var found = candidates[i].TakeWhile(l => counts[Key(l)] >= needed && (running || !InGrid(pages[i], l, segments[i]))).ToList();
+                var running = boxes[i] is { } key && repeated.Contains(key);
+                var found = running ? grids[i]
+                    : candidates[i].TakeWhile(l => counts[Key(l)] >= needed && !InGrid(pages[i], l, segments[i])).ToList();
                 if (!top) found.Reverse();
                 var taken = found.SelectMany(l => l.Parts).ToHashSet();
                 segments[i].RemoveAll(taken.Contains);
@@ -46,11 +51,15 @@ internal static partial class Repeating
         }
         return result;
 
-        static string Key(TextLine line) => $"{Number.Replace(line.Text, "#")}|{line.Baseline / 6:0}";
+        // Support wide digits in explicit page labels without generalizing unrelated amounts.
+        static string Key(TextLine line) => $"{Number.Replace(line.Text, m => m.Value.All(char.IsAsciiDigit) ? "#" : m.Value)}|{line.Baseline / 6:0}";
     }
 
-    [GeneratedRegex(@"(?:^|[\t ])(?:(?:Page|頁次|页次|頁碼|页码)(?:[ \t]+|[ \t]*[:：][ \t]*)([0-9]+)|第[ \t]*([0-9]+)[ \t]*[頁页])(?=$|[\t ,，/／])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?:^|[\t (（])(?:(?:Page|頁次|页次|頁碼|页码)(?:[ \t]+|[ \t]*[:：][ \t]*)([0-9０-９]+)|第[ \t]*([0-9０-９]+)[ \t]*[頁页])(?=$|[\t ,，/／)）共])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex PageLabel { get; }
+
+    private static string Digits(string value) => value.All(char.IsAsciiDigit) ? value
+        : new string([.. value.Select(c => c is >= '０' and <= '９' ? (char)(c - '０' + '0') : c)]);
 
     // A compact grid entirely in the margin can itself be a running head. Match the
     // complete text, including every other digit, and the page number's offset.
@@ -61,7 +70,7 @@ internal static partial class Repeating
         var match = PageLabel.Match(text);
         if (!match.Success) return null;
         var digits = match.Groups[1].Success ? match.Groups[1] : match.Groups[2];
-        if (!int.TryParse(digits.Value, out var number) || number < 1) return null;
+        if (!int.TryParse(Digits(digits.Value), out var number) || number < 1) return null;
         var limit = page.Size.Height * (top ? 0.13 : 0.87);
         var inner = lines[^1];
         var x = inner.Parts[0].Middle;
@@ -71,7 +80,8 @@ internal static partial class Repeating
         var right = lines.Max(l => l.Right);
         if (page.Rules.Any(r => !r.IsLevel && r.Y1 < limit && r.Y2 > limit
             && (r.Y2 - r.Y1 <= page.Size.Height * 0.74 || r.X1 > left && r.X1 < right))) return null;
-        return text.Remove(digits.Index, digits.Length).Insert(digits.Index, $"[{number - index}]");
+        var positions = string.Join(',', lines.Select(l => Math.Round(l.Baseline / 6)));
+        return positions + "|" + text.Remove(digits.Index, digits.Length).Insert(digits.Index, $"[{number - index}]");
     }
 
     // A box can be a running head. Look for a shared divider and an occupied row next to
@@ -155,7 +165,7 @@ internal static partial class Repeating
     /// <summary>Changes the number that counts the pages into a place holder. The difference to the count is the first number.</summary>
     public static int? MarkNumbers(IReadOnlyList<(int Page, List<Paragraph> Text)> places)
     {
-        var numbers = places.Where(p => p.Text.Count > 0).Select(p => (p.Page, Values: p.Text.SelectMany(t => t.Runs).SelectMany(r => Number.Matches(r.Text)).Select(m => long.TryParse(m.Value, out var v) ? v : -1).ToArray())).ToList();
+        var numbers = places.Where(p => p.Text.Count > 0).Select(p => (p.Page, Values: p.Text.SelectMany(t => t.Runs).SelectMany(r => Number.Matches(r.Text)).Select(m => long.TryParse(Digits(m.Value), out var v) ? v : -1).ToArray())).ToList();
         if (numbers.Count < 2) return null;
         var least = numbers.Min(n => n.Values.Length);
         for (var i = 0; i < least; i++)

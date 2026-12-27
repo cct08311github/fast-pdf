@@ -490,7 +490,13 @@ public sealed class WordTests
     [InlineData(false, true, "Page: {0}")]
     [InlineData(true, true, "頁次 {0}/10")]
     [InlineData(false, true, "Page {0}", true)]
-    public void A_compact_numbered_header_or_footer_is_not_a_table_of_values(bool top, bool numbered, string format = "Page {0}", bool frame = false)
+    [InlineData(true, true, "第{0}頁共10頁")]
+    [InlineData(false, true, "（第{0}頁）")]
+    [InlineData(false, true, "第{0}頁", false, false, true)]
+    [InlineData(true, true, "Page {0}", false, true)]
+    [InlineData(false, true, "Page {0}", false, true)]
+    public void A_compact_numbered_header_or_footer_is_not_a_table_of_values(bool top, bool numbered, string format = "Page {0}",
+        bool frame = false, bool close = false, bool fullWidth = false)
     {
         var y = top ? 20 : 700;
         List<Rule> rules = [new(40, y, 550, y, 1, default), new(40, y + 30, 550, y + 30, 1, default),
@@ -499,8 +505,10 @@ public sealed class WordTests
         if (frame) rules.AddRange([new(20, 10, 20, 782, 1, default), new(590, 10, 590, 782, 1, default)]);
         var page = new PageLayout(new PageSize(612, 792), [], rules, [], [], [], 0);
         List<Segment> Text(int n) => [Label("Title", 60, y + 18), Label("Edition", 220, y + 18), Label("Note", 380, y + 18),
-            Label("Book", 60, y + 48), Label("Part", 220, y + 48), Label(string.Format(System.Globalization.CultureInfo.InvariantCulture, numbered ? format : "Total {0}", n), 380, y + 48),
-            Label("Body", 60, 350)];
+            Label("Book", 60, y + 48), Label("Part", 220, y + 48),
+            Label(string.Format(System.Globalization.CultureInfo.InvariantCulture, numbered ? format : "Total {0}",
+                fullWidth ? ((char)('０' + n)).ToString() : n.ToString(System.Globalization.CultureInfo.InvariantCulture)), 380, y + 48),
+            Label(n == 1 ? "Body" : "More", 60, close ? top ? 95 : 692 : 350)];
         List<Segment>[] text = [Text(1), Text(2)];
         var parts = Repeating.Take([page, page], text);
         Assert.All(parts, p => Assert.Equal(numbered ? 2 : 0, (top ? p.Header : p.Footer).Count));
@@ -563,6 +571,24 @@ public sealed class WordTests
             [("Year 2025", "Count", "B"), ("Beta", "34", "F")]);
         Assert.Equal(2, tables.Count);
         Assert.Equal(["Year 2024", "Year 2025"], tables.Select(t => Cells(t)[0][0]));
+    }
+
+    [Fact]
+    public async Task A_subtotal_at_the_start_of_a_page_does_not_start_another_table()
+    {
+        var table = Assert.Single(await TablesAt([30, 630],
+            [("Item", "Count", "B"), ("Alpha", "12", "F")],
+            [("Subtotal", "12", "B"), ("Beta", "34", "F")]));
+        Assert.Equal<string[][]>([["Item", "Count"], ["Alpha", "12"], ["Subtotal", "12"], ["Beta", "34"]], Cells(table));
+    }
+
+    [Fact]
+    public void Different_full_width_amounts_in_the_margin_are_not_page_numbers()
+    {
+        var page = new PageLayout(new PageSize(612, 792), [], [], [], [], [], 0);
+        List<Segment>[] text = [[Label("Total １０", 60, 65)], [Label("Total ９９", 60, 65)]];
+        Assert.All(Repeating.Take([page, page], text), p => Assert.Empty(p.Header));
+        Assert.Equal(["Total １０", "Total ９９"], text.Select(t => Assert.Single(t).Text));
     }
 
     [Fact]

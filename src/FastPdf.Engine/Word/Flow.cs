@@ -96,7 +96,8 @@ internal static class Flow
         if (!matches && (!atBottom || two.Area.Y > height * 0.25
             || two.Rows.Count > 1 && Labels(first, allowNumbers: true) && Labels(next, allowNumbers: true)
                 && HasPlainText(two.Rows[1].Cells)
-                && first.Select(Filled).SequenceEqual(next.Select(Filled)))) return false;
+                && first.Select(Filled).SequenceEqual(next.Select(Filled))
+                && !first.Zip(next).Any(p => HasLetter(p.First) && IsValue(p.Second)))) return false;
         // Matching bold text can be data too. Only a visibly grouped title provides evidence
         // that the labels below it also belong to the heading.
         var limit = one.HeadRows > 0 ? one.HeadRows : 5;
@@ -129,6 +130,8 @@ internal static class Flow
         static string Text(Cell cell) => string.Join(' ', cell.Text.Select(p => p.Text.Trim())).Trim();
 
         static bool Filled(Cell cell) => cell.Text.Any(p => !string.IsNullOrWhiteSpace(p.Text));
+        static bool HasLetter(Cell cell) => cell.Text.Any(p => p.Text.EnumerateRunes().Any(Rune.IsLetter));
+        static bool IsValue(Cell cell) => !HasLetter(cell) && cell.Text.Any(p => p.Text.EnumerateRunes().Any(Rune.IsNumber));
 
         static bool Group(Table table, int i) => table.Rows[i - 1].Cells.Count < table.Rows[i].Cells.Count
             && table.Rows[i - 1].Cells.Any(c => c.Span > 1);
