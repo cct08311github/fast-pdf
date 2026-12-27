@@ -1,6 +1,7 @@
 """Writes src/FastPdf.Engine/FoldingTable.cs: characters that Unicode NFKC replaces, for searching.
 
 .NET's own Normalize does nothing in a program built without the ICU data files, so the table is built here.
+To reproduce FastPdf 1.8.2, use Python with unicodedata.unidata_version == "16.0.0".
 """
 import pathlib
 import unicodedata

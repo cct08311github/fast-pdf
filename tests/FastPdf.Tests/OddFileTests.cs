@@ -30,8 +30,9 @@ public sealed class OddFileTests : IDisposable
     private Task<PdfDocument> OpenWithCharacter(string character, string suffix = "")
     {
         var hex = Convert.ToHexString(Encoding.BigEndianUnicode.GetBytes(character));
+        var text = Convert.ToHexString(Encoding.Latin1.GetBytes($"xyA{suffix}"));
         var map = $"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /A def /CMapType 2 def\n1 begincodespacerange <00> <FF> endcodespacerange\n1 beginbfchar <41> <{hex}> endbfchar\nendcmap end end";
-        return Open("", new() { [6] = Stream("", map) }, $"BT /F 18 Tf 20 150 Td (xyA{suffix}) Tj ET", "/ToUnicode 6 0 R");
+        return Open("", new() { [6] = Stream("", map) }, $"BT /F 18 Tf 20 150 Td <{text}> Tj ET", "/ToUnicode 6 0 R");
     }
 
     [Fact]
@@ -39,9 +40,31 @@ public sealed class OddFileTests : IDisposable
     {
         const string rare = "\U0002000B";
         var doc = await OpenWithCharacter(rare);
-        var hit = Assert.Single((await doc.SearchPageAsync(0, $"y{rare}")).Hits);
-        Assert.Equal($"y{rare}", hit.Snippet.Substring(hit.MatchStart, hit.MatchLength));
-        await doc.CloseAsync();
+        try
+        {
+            var hit = Assert.Single((await doc.SearchPageAsync(0, $"y{rare}")).Hits);
+            Assert.Equal($"y{rare}", hit.Snippet.Substring(hit.MatchStart, hit.MatchLength));
+        }
+        finally { await doc.CloseAsync(); }
+    }
+
+    [Fact]
+    public void Each_compatibility_ideograph_folds_to_one_unicode_scalar()
+    {
+        var entries = FoldingTable.Entries.Split('\0');
+        Assert.Equal(2241, entries.Length);
+        var keys = new HashSet<char>();
+        foreach (var entry in entries)
+        {
+            Assert.True(entry.Length >= 2);
+            var key = entry[0];
+            Assert.False(char.IsSurrogate(key));
+            Assert.True(keys.Add(key), $"Duplicate folding key U+{(int)key:X4}.");
+            var replacement = entry[1..].EnumerateRunes().ToArray();
+            Assert.DoesNotContain(Rune.ReplacementChar, replacement);
+            // A supplementary ideograph has two UTF-16 code units, but is still one character.
+            if (key is >= '\uF900' and <= '\uFAFF') Assert.Single(replacement);
+        }
     }
 
     [Theory]
