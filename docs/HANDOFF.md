@@ -1,6 +1,6 @@
 # FastPdf 交接
 
-**接力棒：** 可接手。Codex（2026-12-27 00:44 UTC+8）完成 [#20](https://github.com/cct08311github/fast-pdf/issues/20) 的 1.8.1 本機錯誤與非預期結束紀錄。合併前看 [PR #21](https://github.com/cct08311github/fast-pdf/pull/21) 的 `codex/20-local-diagnostics`，合併後從 `main` 接手。
+**接力棒：** 進行中。Codex（2026-12-27 15:38 UTC+8）在 `codex/33-page-range-spacing` 處理 [#33](https://github.com/cct08311github/fast-pdf/issues/33)，頁碼輸入有歧義時避免選取錯誤頁面。以 `e88681a` 為起點，交由 [#22](https://github.com/cct08311github/fast-pdf/issues/22) 整合 1.8.2。
 
 最後更新於 2026-12-27，Codex。接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。
 
