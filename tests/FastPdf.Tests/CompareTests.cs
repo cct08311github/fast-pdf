@@ -269,6 +269,8 @@ public sealed class CompareTests(ITestOutputHelper output)
     [InlineData("Page 1", "Page 2", "Page 1", "Page 99")]
     [InlineData("1 / A", "2 / A", "1 / A", "2 / A")]
     [InlineData("1 of 1", "2 of 1", "1 of 1", "2 of 1")]
+    [InlineData("Page 1 of 1", "Page 2 of 1", "Page 1 of 1", "Page 2 of 1")]
+    [InlineData("第 1 頁 共 1 頁", "第 2 頁 共 1 頁", "第 1 頁 共 1 頁", "第 2 頁 共 1 頁")]
     public void Unexpected_counters_are_kept_with_the_page(string a, string b, string c, string d)
     {
         var sizes = Enumerable.Repeat(new PageSize(595, 842), 2).ToArray();
@@ -469,6 +471,73 @@ public sealed class CompareTests(ITestOutputHelper output)
         (string, string)[] b = [("Alpha", x), ("Beta", x), ("Gamma", x), ("Delta", y), ("Epsilon Omega", y)];
         Assert.Empty((await CompareEdges(800, a, b)).Differences);
         Assert.Empty((await CompareEdges(800, b, a)).Differences);
+    }
+
+    [Theory]
+    [InlineData("第 {0} 頁 共 {1} 頁")]
+    [InlineData("共 {1} 页 第 {0} 页")]
+    public void A_page_total_can_stand_on_either_side_of_the_number(string format)
+    {
+        string Title(int n, int total) => string.Format(System.Globalization.CultureInfo.InvariantCulture, format, n, total);
+        var sizes = Enumerable.Repeat(new PageSize(595, 842), 4).ToArray();
+        var old = Pages(["body", Title(1, 2)], ["body", Title(2, 2)], ["end", ""]);
+        var next = Pages(["body", Title(1, 3)], ["body", Title(2, 3)], ["body", Title(3, 3)], ["end", ""]);
+        var (first, second) = PageEdges.Find((old, sizes[..3]), (next, sizes));
+        Assert.Equal(Title(1, 2).Replace('1', '#').Split(' '), Assert.Single(first.Edges, e => !e.Top).Words);
+        Assert.Equal(Title(1, 3).Replace('1', '#').Split(' '), Assert.Single(second.Edges, e => !e.Top).Words);
+    }
+
+    [Theory]
+    [InlineData("ID 2A")]
+    [InlineData("Report")]
+    public async Task A_run_cannot_shorten_without_a_replacement_or_a_change_in_page_count(string title)
+    {
+        (string, string)[] a = [("Alpha", title), ("Beta", title), ("Delta", title), ("End", "")];
+        (string, string)[] b = [("Alpha", title), ("Beta", title), ("Delta", ""), ("End", "")];
+        var loss = Assert.Single((await CompareEdges(32, a, b)).Differences);
+        var gain = Assert.Single((await CompareEdges(32, b, a)).Differences);
+        Assert.Equal((DifferenceKind.Removed, title, 2), (loss.Kind, loss.OldText, loss.Old[0].Page));
+        Assert.Equal((DifferenceKind.Added, title, 2), (gain.Kind, gain.NewText, gain.New[0].Page));
+    }
+
+    [Theory]
+    [InlineData("Report 2026", "")]
+    [InlineData("1 Introduction", "2 Results")]
+    [InlineData("Section 1.2", "Section 1.3")]
+    public async Task A_number_in_a_running_title_can_move_with_its_section(string first, string second)
+    {
+        (string, string)[] a = [("Alpha Beta", first), ("Delta", first), ("End", second), ("Note", second)];
+        (string, string)[] b = [("Alpha", first), ("Beta", first), ("Delta", first), ("End", second), ("Note", second)];
+        Assert.Empty((await CompareEdges(800, a, b)).Differences);
+        Assert.Empty((await CompareEdges(800, b, a)).Differences);
+    }
+
+    [Fact]
+    public async Task More_front_matter_can_push_page_one_back()
+    {
+        (string, string)[] a = [("Cover", ""), ("Intro Index", ""), ("Alpha Beta", "1"), ("Delta", "2")];
+        (string, string)[] b = [("Cover", ""), ("Intro", ""), ("Index", ""), ("Alpha", "1"), ("Beta Delta", "2")];
+        Assert.Empty((await CompareEdges(32, a, b)).Differences);
+        Assert.Empty((await CompareEdges(32, b, a)).Differences);
+    }
+
+    [Fact]
+    public async Task A_one_page_chapter_can_grow_without_changing_the_number_of_sections()
+    {
+        (string, string)[] a = [("Alpha Beta", "Page 1"), ("Delta", "Page 1"), ("Gamma", "Page 2"), ("End", "Page 3")];
+        (string, string)[] b = [("Alpha", "Page 1"), ("Beta", "Page 2"), ("Delta", "Page 1"), ("Gamma", "Page 2"), ("End", "Page 3")];
+        Assert.Empty((await CompareEdges(32, a, b)).Differences);
+        Assert.Empty((await CompareEdges(32, b, a)).Differences);
+    }
+
+    [Fact]
+    public async Task Replacing_an_identifier_without_moving_body_text_is_a_change()
+    {
+        (string, string)[] a = [("A", "ID 2A"), ("B", "ID 2A"), ("C", "ID 2A"), ("D", "ID 2B"), ("E", "ID 2B")];
+        var b = a.ToArray();
+        b[2] = ("C", "ID 2B");
+        var change = Assert.Single((await CompareEdges(32, a, b)).Differences);
+        Assert.Equal(("2A", "2B", 2), (change.OldText, change.NewText, change.Old[0].Page));
     }
 
     [Fact]
