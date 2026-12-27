@@ -46,7 +46,8 @@ internal sealed partial class RequestConnections
     /// <summary>Reads the disk to follow links, so not on the UI thread.</summary>
     public static string[] Check(string[] paths)
     {
-        if (!OperatingSystem.IsWindows()) return [];
+        // Elsewhere there are no links of this kind to follow and no list of connections: a server is always asked about.
+        if (!OperatingSystem.IsWindows()) return [.. new RequestConnections().ToConfirm(Locations(paths, IsLocal))];
         var locations = LinkedLocations(paths, IsLocal, LinkAt);
         if (locations.Length == 0) return [];
         var connections = new RequestConnections();
