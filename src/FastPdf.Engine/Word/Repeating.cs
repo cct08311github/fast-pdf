@@ -49,7 +49,7 @@ internal static partial class Repeating
         static string Key(TextLine line) => $"{Number.Replace(line.Text, "#")}|{line.Baseline / 6:0}";
     }
 
-    [GeneratedRegex(@"(?:^|[\t ])(?:Page[ \t]+([0-9]+)|第[ \t]*([0-9]+)[ \t]*[頁页])(?=$|[\t ])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?:^|[\t ])(?:(?:Page|頁次|页次|頁碼|页码)(?:[ \t]+|[ \t]*[:：][ \t]*)([0-9]+)|第[ \t]*([0-9]+)[ \t]*[頁页])(?=$|[\t ,，/／])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex PageLabel { get; }
 
     // A compact grid entirely in the margin can itself be a running head. Match the
@@ -67,7 +67,10 @@ internal static partial class Repeating
         var x = inner.Parts[0].Middle;
         if (!page.Rules.Any(r => r.IsLevel && r.X1 < x && r.X2 > x
             && (top ? r.Y1 > inner.Baseline && r.Y1 < limit : r.Y1 < inner.Baseline && r.Y1 > limit))) return null;
-        if (page.Rules.Any(r => !r.IsLevel && r.Y1 < limit && r.Y2 > limit)) return null;
+        var left = lines.Min(l => l.X);
+        var right = lines.Max(l => l.Right);
+        if (page.Rules.Any(r => !r.IsLevel && r.Y1 < limit && r.Y2 > limit
+            && (r.Y2 - r.Y1 <= page.Size.Height * 0.74 || r.X1 > left && r.X1 < right))) return null;
         return text.Remove(digits.Index, digits.Length).Insert(digits.Index, $"[{number - index}]");
     }
 
@@ -100,7 +103,7 @@ internal static partial class Repeating
             // Cell outlines may meet at the divider instead of crossing it in one stroke.
             // Match only walls touching this divider and spanning the baseline.
             var walls = new HashSet<double>();
-            var adjacent = new HashSet<double>();
+            var adjacent = new List<double>();
             foreach (var r in page.Rules)
             {
                 if (r.IsLevel || r.X1 < divider.X1 - near || r.X1 > divider.X2 + near
@@ -109,7 +112,18 @@ internal static partial class Repeating
                 if (r.Y1 < line.Baseline && r.Y2 > line.Baseline) walls.Add(r.X1);
                 if (direction < 0 ? r.Y1 < divider.Y1 - near : r.Y2 > divider.Y1 + near) adjacent.Add(r.X1);
             }
-            if (walls.Count > 0) return walls.Overlaps(adjacent);
+            if (walls.Count > 0)
+            {
+                // Separate cell outlines can differ slightly after coordinate transforms.
+                adjacent.Sort();
+                foreach (var wall in walls)
+                {
+                    var index = adjacent.BinarySearch(wall - near);
+                    if (index < 0) index = ~index;
+                    if (index < adjacent.Count && adjacent[index] <= wall + near) return true;
+                }
+                return false;
+            }
             if (outer is not { } border || !Aligned(border)) return false;
             var height = Math.Abs(border.Y1 - divider.Y1);
             if (height is < 3 or > 300) return false;

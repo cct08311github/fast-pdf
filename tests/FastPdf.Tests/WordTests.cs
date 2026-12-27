@@ -484,15 +484,22 @@ public sealed class WordTests
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(false, false)]
-    public void A_compact_numbered_header_or_footer_is_not_a_table_of_values(bool top, bool numbered)
+    [InlineData(true, true, "第 {0} 頁，共 10 頁")]
+    [InlineData(false, true, "第{0}頁/共10頁")]
+    [InlineData(true, true, "Page {0}/10")]
+    [InlineData(false, true, "Page: {0}")]
+    [InlineData(true, true, "頁次 {0}/10")]
+    [InlineData(false, true, "Page {0}", true)]
+    public void A_compact_numbered_header_or_footer_is_not_a_table_of_values(bool top, bool numbered, string format = "Page {0}", bool frame = false)
     {
         var y = top ? 20 : 700;
         List<Rule> rules = [new(40, y, 550, y, 1, default), new(40, y + 30, 550, y + 30, 1, default),
             new(40, y + 60, 550, y + 60, 1, default), new(40, y, 40, y + 60, 1, default),
             new(200, y, 200, y + 60, 1, default), new(360, y, 360, y + 60, 1, default), new(550, y, 550, y + 60, 1, default)];
+        if (frame) rules.AddRange([new(20, 10, 20, 782, 1, default), new(590, 10, 590, 782, 1, default)]);
         var page = new PageLayout(new PageSize(612, 792), [], rules, [], [], [], 0);
         List<Segment> Text(int n) => [Label("Title", 60, y + 18), Label("Edition", 220, y + 18), Label("Note", 380, y + 18),
-            Label("Book", 60, y + 48), Label("Part", 220, y + 48), Label((numbered ? "Page " : "Total ") + n, 380, y + 48),
+            Label("Book", 60, y + 48), Label("Part", 220, y + 48), Label(string.Format(System.Globalization.CultureInfo.InvariantCulture, numbered ? format : "Total {0}", n), 380, y + 48),
             Label("Body", 60, 350)];
         List<Segment>[] text = [Text(1), Text(2)];
         var parts = Repeating.Take([page, page], text);
@@ -500,14 +507,20 @@ public sealed class WordTests
         Assert.All(text, t => Assert.Equal(numbered ? 1 : 7, t.Count));
     }
 
-    [Fact]
-    public void A_grid_drawn_cell_by_cell_can_have_rows_of_different_heights()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(0.01)]
+    [InlineData(1)]
+    public void A_grid_drawn_cell_by_cell_can_have_rows_of_different_heights(double shift)
     {
         List<Rule> rules = [];
-        foreach (var x in new[] { 40, 260 })
+        foreach (var left in new[] { 40, 260 })
             foreach (var (y, height) in new[] { (70, 20), (90, 50) })
+            {
+                var x = y == 70 ? left : left + shift;
                 rules.AddRange([new(x, y, x + 220, y, 1, default), new(x, y + height, x + 220, y + height, 1, default),
                     new(x, y, x, y + height, 1, default), new(x + 220, y, x + 220, y + height, 1, default)]);
+            }
         var page = new PageLayout(new PageSize(612, 792), [], rules, [], [], [], 0);
         static List<Segment> Text(string label) => [Label("Item", 60, 85), Label("12", 300, 85), Label(label, 60, 114)];
         List<Segment>[] text = [Text("Alpha"), Text("Beta")];
