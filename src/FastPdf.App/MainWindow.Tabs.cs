@@ -92,6 +92,7 @@ internal sealed partial class MainWindow
         foreach (var path in paths.Select(Path.GetFullPath).ToArray())
         {
             var tab = Find(path) ?? AddTab(path);
+            MakeOrdinary(tab);
             tab.Restored = false;
             first ??= tab;
         }
@@ -145,6 +146,7 @@ internal sealed partial class MainWindow
             else
             {
                 if (request.Temporary) tab.Temporary = true;
+                else MakeOrdinary(tab);
                 // Only a new request retries an unavailable file or a cancelled password or connection.
                 if (tab is { Document: null, IsLoading: false }) tab.Problem = null;
             }
@@ -155,6 +157,14 @@ internal sealed partial class MainWindow
         Show(first);
         SaveState();
         return first;
+    }
+
+    /// <summary>A temporary visit ends when the user takes the file as his own: it is then remembered like others.</summary>
+    private void MakeOrdinary(DocTab tab)
+    {
+        if (!tab.Temporary) return;
+        tab.Temporary = false;
+        if (tab.Document is not null) _ = Inbox?.SeenAsync(tab.Path);
     }
 
     private DocTab AddTab(string path, bool temporary = false)

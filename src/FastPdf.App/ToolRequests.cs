@@ -8,9 +8,14 @@ internal sealed class ToolRequests : IReceiver
 {
     private static readonly string[] Actions = ["open", "compare", "merge", "word", "batch", "find", "show"];
 
-    // Each request can be a megabyte. A full queue must return Busy, not discard a previously accepted request.
-    private readonly Channel<RequestAction> _pending = Channel.CreateBounded<RequestAction>(
-        new BoundedChannelOptions(8) { SingleReader = true, AllowSynchronousContinuations = false });
+    // Each request can be a megabyte, so what waits is limited by size, not only by number. A full queue must
+    // return Busy, not discard a previously accepted request.
+    private const int MaxWaiting = 512, MaxCharacters = 8_000_000, PerFile = 64;
+    private readonly Channel<RequestAction> _pending = Channel.CreateUnbounded<RequestAction>(
+        new UnboundedChannelOptions { SingleReader = true, AllowSynchronousContinuations = false });
+    private readonly Lock _room = new();
+    private int _waiting;
+    private long _characters;
     // Foreground requests have no payload or side effects. One wake-up suffices even during a modal dialog.
     private readonly Channel<ShowAction> _show = Channel.CreateBounded<ShowAction>(
         new BoundedChannelOptions(1) { SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite });
@@ -30,11 +35,50 @@ internal sealed class ToolRequests : IReceiver
 
     private Answer Enqueue(RequestAction action)
     {
-        var queued = action is ShowAction show ? _show.Writer.TryWrite(show) : _pending.Writer.TryWrite(action);
+        var queued = action is ShowAction show ? _show.Writer.TryWrite(show) : TryQueue(action);
         return new(queued ? Code.Taken : Code.Busy);
     }
 
-    public IAsyncEnumerable<RequestAction> ReadAllAsync() => _pending.Reader.ReadAllAsync();
+    private bool TryQueue(RequestAction action)
+    {
+        var weight = Weight(action);
+        // Several pool threads can be here at once. The room is checked and taken in one step.
+        lock (_room)
+        {
+            if (_waiting >= MaxWaiting || weight > MaxCharacters - _characters || !_pending.Writer.TryWrite(action)) return false;
+            _waiting++;
+            _characters += weight;
+            return true;
+        }
+    }
+
+    private static long Weight(RequestAction action) => action switch
+    {
+        OpenAction open => Weight(open.Files),
+        FilesAction files => Weight(files.Files),
+        FindAction find => (find.Text?.Length ?? 0) + (find.Folder?.Length ?? 0),
+        _ => 0,
+    };
+
+    private static long Weight(IReadOnlyList<FileRef> files) =>
+        files.Sum(f => (long)f.Path.Length + (f.Volume?.Length ?? 0) + (f.FileId?.Length ?? 0) + PerFile);
+
+    /// <summary>Accepted requests that the window has not taken up yet, not counting the wish to be shown.</summary>
+    internal bool HasWaiting => Volatile.Read(ref _waiting) > 0;
+
+    public async IAsyncEnumerable<RequestAction> ReadAllAsync()
+    {
+        await foreach (var action in _pending.Reader.ReadAllAsync())
+        {
+            lock (_room)
+            {
+                _waiting--;
+                _characters -= Weight(action);
+            }
+            yield return action;
+        }
+    }
+
     public IAsyncEnumerable<ShowAction> ReadShowsAsync() => _show.Reader.ReadAllAsync();
 
     public void Stop()
@@ -49,4 +93,56 @@ internal sealed class ToolRequests : IReceiver
     /// <summary>Only for an ordinary launch. The shared library handles forwarding --request itself.</summary>
     public static bool MayOpenHere(Delivery delivery) =>
         delivery is Delivery.NotRunning or Delivery.Invalid or Delivery.NotAllowed or Delivery.NotSent;
+
+    /// <summary>
+    /// What an ordinary launch does when it could not make the pipe. A busy window accepted nothing, so it is asked
+    /// again for a few seconds; it may also have closed by then, and this launch takes its place. When there is no
+    /// window but the pipe cannot be made, another launch may be taking it, so that one is asked for a moment.
+    /// </summary>
+    /// <param name="own">Tries to make the pipe.</param>
+    /// <param name="ask">Sends a new request.</param>
+    /// <param name="now">In milliseconds.</param>
+    internal static Handover HandOver(Func<bool> own, Func<Reply> ask, Func<long> now, Action<int> sleep)
+    {
+        var until = now() + 3000;
+        long? gone = null;
+        while (true)
+        {
+            var reply = ask();
+            if (reply.Delivery == Delivery.NotRunning)
+            {
+                if (own()) return Handover.Owner;
+                gone ??= now() + 1000;
+                if (now() >= gone) return Handover.OwnWindow;
+                sleep(100);
+                continue;
+            }
+            if (MayOpenHere(reply.Delivery)) return Handover.SecondWindow;
+            if (reply.Delivery == Delivery.NoAnswer) return Handover.NoAnswer;
+            if (reply.Answer?.Code == Code.Taken) return Handover.Taken;
+            if (reply.Answer?.Code != Code.Busy || now() >= until) return Handover.Refused;
+            sleep(100);
+            if (own()) return Handover.Owner;
+        }
+    }
+}
+
+internal enum Handover
+{
+    /// <summary>The other window has the request.</summary>
+    Taken,
+
+    /// <summary>This process now owns the pipe and opens the window.</summary>
+    Owner,
+
+    /// <summary>Open a window without the pipe; no other window is there.</summary>
+    OwnWindow,
+
+    /// <summary>Open a window beside the one that owns the pipe.</summary>
+    SecondWindow,
+
+    Refused,
+
+    /// <summary>The request may have arrived. Do not send it again or open it here.</summary>
+    NoAnswer,
 }

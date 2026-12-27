@@ -126,6 +126,38 @@ Close-TestViewer $again
 if (-not (Select-String 'start to first page.*300 pages' $log)) { throw 'The last tab did not come back.' }
 'Tabs came back after a restart.' | Tee-Object "$Results/startup.txt" -Append
 
+# Many files opened at once, as from Explorer: one window takes them all and every other launch ends by itself.
+Remove-Item -LiteralPath $log, $state
+$many = (New-Item -ItemType Directory -Force "$Results/many").FullName
+$files = 1..15 | ForEach-Object { Copy-Item "$fixtures\A.pdf" "$many\many-$_.pdf" -PassThru }
+$runs = @()
+try {
+    foreach ($file in $files) {
+        $run = Start-Process $Program -PassThru -ArgumentList "`"$($file.FullName)`""
+        # Keep the handle, or the exit code of a process that has ended is lost.
+        $null = $run.Handle
+        $runs += $run
+    }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Milliseconds 500
+        $left = [Diagnostics.Process]::GetProcessesByName('FastPdf').Length
+        $tabs = @(Select-String '^tab\t.*\\many-\d+\.pdf$' $state -ErrorAction SilentlyContinue).Count
+    } until (($left -eq 1 -and $tabs -eq 15) -or $clock.Elapsed.TotalSeconds -ge 30)
+    $open = @($runs | Where-Object { -not $_.HasExited })
+    if ($left -ne 1 -or $open.Count -ne 1) { throw "Opening 15 files left $left processes." }
+    if (@($runs | Where-Object { $_.HasExited -and $_.ExitCode -ne 0 }).Count) { throw 'A launch failed while 15 files were opened.' }
+    Close-TestViewer $open[0]
+    $tabs = @(Select-String '^tab\t.*\\many-\d+\.pdf$' $state).Count
+    if ($tabs -ne 15) { throw "Only $tabs of 15 files were opened." }
+}
+finally {
+    $runs | Where-Object { -not $_.HasExited } | ForEach-Object { $_.Kill(); $null = $_.WaitForExit(5000) }
+}
+Remove-Item -LiteralPath $log, $state
+Remove-Item -LiteralPath $many -Recurse
+'15 files opened at once arrived in one window.' | Tee-Object "$Results/startup.txt" -Append
+
 # Small pictures in the log, for whoever cannot download the results: the window, and the printed page opened again.
 . "$PSScriptRoot/show-picture.ps1"
 Show-Picture 'WINDOW' ([System.Drawing.Image]::FromFile("$Results/screen.png"))

@@ -76,7 +76,8 @@ internal sealed partial class MainWindow
             Expect(!jumped, "An earlier search overrode the page in a later request.");
             Expect(!tab.NeedsConnectionCheck, "An approved tab still needs permission.");
             CheckPrivate();
-            window.Open(last);
+            // Selecting a tab is a visit. Opening the file would make it an ordinary tab.
+            window.SelectTab(lazy);
             await CheckPageAsync(lazy, 2);
             CheckPrivate();
             // Ctrl+Tab is a selection too, even if this restored tab shows a previous open error.
@@ -190,6 +191,28 @@ internal sealed partial class MainWindow
             Expect(!tab.IsModified, "The test edit could not be undone.");
             window.Open(original.Path);
             await window.CloseTabAsync(tab);
+
+            // Opened by the user, a temporary visit becomes an ordinary tab. So does it by an ordinary request.
+            foreach (var open in new Action[] { () => window.Open(last), () => window.OpenRequested(new OpenAction([new(last)])) })
+            {
+                var visit = window.OpenRequested(new OpenAction([new(last)], Temporary: true));
+                Expect(visit.Temporary, "A temporary request did not make a temporary tab.");
+                open();
+                Expect(!visit.Temporary && session.Snapshot(window._tabs, visit).Contains($"tab\t{last}"),
+                    "A file the user opened stayed temporary.");
+                await (visit.Loading ?? Task.CompletedTask).WaitAsync(TimeSpan.FromSeconds(10));
+                window.Open(original.Path);
+                await window.CloseTabAsync(visit);
+            }
+
+            // A window beside the one that keeps the state reads it, brings back no tabs and writes nothing.
+            var saved = Path.Combine(folder, "second-window-state.txt");
+            string[] written = [$"tab\t{first}", $"current\t{first}", "author\tselftest"];
+            File.WriteAllLines(saved, written);
+            var alone = AppState.Load(alone: true, saved);
+            Expect(alone.Tabs.Count == 0 && alone.StartTab is null && alone.Author == "selftest", "A second window brought back tabs.");
+            alone.Save([original], original);
+            Expect(File.ReadAllLines(saved).SequenceEqual(written), "A second window wrote the state.");
             Expect(window._tabs.Count == count && window.CurrentTab == original, "The original tabs were not preserved.");
         }
 

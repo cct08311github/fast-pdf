@@ -79,13 +79,32 @@ internal sealed partial class RequestConnections
     {
         if (!OperatingSystem.IsWindows()) return true;
         if (path.Length < 3 || !char.IsAsciiLetter(path[0]) || path[1] != ':' || path[2] != '\\') return false;
+        return IsLocalDrive(path[..2], TargetOf);
+    }
+
+    private static unsafe string? TargetOf(string drive)
+    {
         const int size = 512;
         var buffer = stackalloc char[size];
-        if (QueryDosDeviceW(path[..2], buffer, size) == 0) return false;
-        var target = new string(buffer);
-        return target.StartsWith(@"\Device\HarddiskVolume", StringComparison.OrdinalIgnoreCase)
-            || target.StartsWith(@"\Device\CdRom", StringComparison.OrdinalIgnoreCase)
-            || target.StartsWith(@"\Device\Floppy", StringComparison.OrdinalIgnoreCase);
+        return QueryDosDeviceW(drive, buffer, size) == 0 ? null : new string(buffer);
+    }
+
+    /// <summary>A drive made with subst names a folder on another letter, which decides. Anything unknown is not local.</summary>
+    internal static bool IsLocalDrive(string drive, Func<string, string?> targetOf)
+    {
+        // The limit also ends a loop.
+        for (var step = 0; step <= 4; step++)
+        {
+            if (targetOf(drive) is not { } target) return false;
+            if (target.StartsWith(@"\Device\HarddiskVolume", StringComparison.OrdinalIgnoreCase)
+                || target.StartsWith(@"\Device\CdRom", StringComparison.OrdinalIgnoreCase)
+                || target.StartsWith(@"\Device\Floppy", StringComparison.OrdinalIgnoreCase)) return true;
+            // \??\C:\folder. Not \??\UNC\server, and not a volume name.
+            if (target is not ['\\', '?', '?', '\\', var letter, ':', ..] || !char.IsAsciiLetter(letter)
+                || target.Length > 6 && target[6] != '\\') return false;
+            drive = target[4..6];
+        }
+        return false;
     }
 
     // USE_INFO_1. Only the local name, remote name and connection status are read.

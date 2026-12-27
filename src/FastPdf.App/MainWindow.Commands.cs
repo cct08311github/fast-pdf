@@ -319,6 +319,7 @@ internal sealed partial class MainWindow
         }
         tab.Path = path;
         Saved(tab, "已另存新檔");
+        MakeOrdinary(tab);
         SaveState();
         return true;
     }

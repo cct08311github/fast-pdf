@@ -17,6 +17,9 @@ internal sealed class AppState
     /// <summary>Where documents were left, the most recent one last.</summary>
     private readonly List<(string Path, ViewState State)> _seen = [];
 
+    /// <summary>Where this state is saved. Null when it must not be.</summary>
+    private string? _file = FilePath;
+
     public List<string> Tabs { get; private set; } = [];
     public string? CurrentTab { get; private set; }
 
@@ -50,17 +53,21 @@ internal sealed class AppState
         if (_seen.Count > MaxSeen) _seen.RemoveAt(0);
     }
 
-    public static AppState Load()
+    /// <param name="alone">
+    /// For a window beside the one that keeps the state: it brings back no tabs and saves nothing.
+    /// </param>
+    public static AppState Load(bool alone = false, string? file = null)
     {
-        var state = new AppState();
+        var state = new AppState { _file = file ?? FilePath };
         try
         {
-            foreach (var line in File.ReadLines(FilePath)) state.Read(line.Split('\t'));
+            foreach (var line in File.ReadLines(state._file)) state.Read(line.Split('\t'));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             // The first run, or no access: start with nothing.
         }
+        if (alone) (state.Tabs, state.CurrentTab, state._file) = ([], null, null);
         return state;
     }
 
@@ -140,11 +147,12 @@ internal sealed class AppState
     public void Save(IEnumerable<DocTab> tabs, DocTab? current)
     {
         var lines = Snapshot(tabs, current);
+        if (_file is not { } file) return;
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            File.WriteAllLines(FilePath + ".new", lines);
-            File.Move(FilePath + ".new", FilePath, overwrite: true);
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllLines(file + ".new", lines);
+            File.Move(file + ".new", file, overwrite: true);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

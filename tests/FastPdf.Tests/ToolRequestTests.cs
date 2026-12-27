@@ -99,7 +99,7 @@ public sealed class ToolRequestTests
     {
         var receiver = new ToolRequests();
         var accepted = new List<RequestAction>();
-        for (var i = 0; i < 128; i++)
+        for (var i = 0; i < 1024; i++)
         {
             var next = new FindAction(i.ToString());
             var answer = await receiver.Take(next);
@@ -107,12 +107,140 @@ public sealed class ToolRequestTests
             Assert.Equal(Code.Taken, answer.Code);
             accepted.Add(next);
         }
-        Assert.InRange(accepted.Count, 1, 127);
+        Assert.Equal(512, accepted.Count);
         receiver.Stop();
         Assert.Equal(Code.Busy, (await receiver.Take(new ShowAction())).Code);
         var received = new List<RequestAction>();
         await foreach (var action in receiver.ReadAllAsync()) received.Add(action);
         Assert.Equal(accepted, received);
+    }
+
+    [Theory]
+    [InlineData(15)]
+    [InlineData(512)]
+    public async Task Many_files_opened_before_the_window_reads_are_all_taken_in_order(int count)
+    {
+        var receiver = new ToolRequests();
+        var sent = Enumerable.Range(0, count).Select(i => new OpenAction([new($@"C:\work\{i}.pdf")])).ToList();
+        foreach (var action in sent) Assert.Equal(Code.Taken, (await receiver.Take(action)).Code);
+        if (count == 512) Assert.Equal(Code.Busy, (await receiver.Take(sent[0])).Code);
+        receiver.Stop();
+        Assert.Equal(sent, await ReadAll(receiver));
+        Assert.False(receiver.HasWaiting);
+    }
+
+    // Weighs an eighth of what may wait: the path and the allowance for one file.
+    private static OpenAction Large() => new([new(new string('a', 1_000_000 - 64))]);
+
+    [Fact]
+    public async Task Waiting_requests_are_limited_by_size_and_reading_makes_room()
+    {
+        var receiver = new ToolRequests();
+        for (var i = 0; i < 8; i++) Assert.Equal(Code.Taken, (await receiver.Take(Large())).Code);
+        Assert.Equal(Code.Busy, (await receiver.Take(Large())).Code);
+        Assert.Equal(Code.Busy, (await receiver.Take(new FindAction("a"))).Code);
+        await using var reader = receiver.ReadAllAsync().GetAsyncEnumerator();
+        Assert.True(await reader.MoveNextAsync());
+        Assert.Equal(Code.Taken, (await receiver.Take(Large())).Code);
+        Assert.Equal(Code.Busy, (await receiver.Take(Large())).Code);
+        receiver.Stop();
+        Assert.Equal(Code.Busy, (await receiver.Take(new FindAction("a"))).Code);
+    }
+
+    [Fact]
+    public async Task Requests_taken_from_several_threads_keep_within_the_limits_and_none_is_lost()
+    {
+        foreach (var (make, limit) in new (Func<RequestAction>, int)[] { (() => new FindAction("a"), 512), (Large, 8) })
+        {
+            var receiver = new ToolRequests();
+            var taken = 0;
+            void Send() => Parallel.For(0, 2000, new ParallelOptions { MaxDegreeOfParallelism = 4 }, _ =>
+            {
+                if (receiver.Take(make()).Result.Code == Code.Taken) Interlocked.Increment(ref taken);
+            });
+            Send();
+            Assert.Equal(limit, taken);
+            // And while the window reads.
+            var reading = ReadAll(receiver);
+            Send();
+            receiver.Stop();
+            Assert.Equal(taken, (await reading).Count);
+            Assert.False(receiver.HasWaiting);
+        }
+    }
+
+    private static async Task<List<RequestAction>> ReadAll(ToolRequests receiver)
+    {
+        var all = new List<RequestAction>();
+        await foreach (var action in receiver.ReadAllAsync()) all.Add(action);
+        return all;
+    }
+
+    /// <summary>Runs the launch decision against prepared answers. The last one repeats.</summary>
+    private static (Handover Result, int Asked, int Tried, long Time) HandOver(Reply[] replies, int ownAt = 0)
+    {
+        var (asked, tried, time) = (0, 0, 0L);
+        var result = ToolRequests.HandOver(() => ++tried == ownAt, () => replies[Math.Min(asked++, replies.Length - 1)],
+            () => time, ms => time += ms);
+        return (result, asked, tried, time);
+    }
+
+    private static readonly Reply Busy = new(Delivery.Answered, new(Code.Busy)), Taken = new(Delivery.Answered, new(Code.Taken));
+
+    [Fact]
+    public void A_busy_window_is_asked_again_for_a_limited_time()
+    {
+        Assert.Equal((Handover.Taken, 3, 2, 200L), HandOver([Busy, Busy, Taken]));
+        // The other window has gone: this process takes the pipe instead of sending.
+        Assert.Equal((Handover.Owner, 2, 2, 200L), HandOver([Busy], ownAt: 2));
+        Assert.Equal((Handover.Refused, 31, 30, 3000L), HandOver([Busy]));
+    }
+
+    [Fact]
+    public void A_launch_sends_again_only_after_a_busy_answer()
+    {
+        Assert.Equal((Handover.Owner, 1, 1, 0L), HandOver([new(Delivery.NotRunning)], ownAt: 1));
+        // Another launch may be taking the pipe at this moment.
+        Assert.Equal((Handover.Taken, 2, 1, 100L), HandOver([new(Delivery.NotRunning), Taken]));
+        Assert.Equal((Handover.Owner, 2, 2, 100L), HandOver([new(Delivery.NotRunning)], ownAt: 2));
+        Assert.Equal((Handover.NoAnswer, 2, 1, 100L), HandOver([new(Delivery.NotRunning), new(Delivery.NoAnswer)]));
+        Assert.Equal((Handover.OwnWindow, 11, 11, 1000L), HandOver([new(Delivery.NotRunning)]));
+        Assert.Equal((Handover.NoAnswer, 1, 0, 0L), HandOver([new(Delivery.NoAnswer)]));
+        Assert.Equal((Handover.NoAnswer, 2, 1, 100L), HandOver([Busy, new(Delivery.NoAnswer)]));
+        Assert.Equal((Handover.Refused, 1, 0, 0L), HandOver([new(Delivery.Answered, new(Code.Action))]));
+        foreach (var delivery in new[] { Delivery.Invalid, Delivery.NotAllowed, Delivery.NotSent })
+            Assert.Equal((Handover.SecondWindow, 1, 0, 0L), HandOver([new(delivery, delivery == Delivery.Invalid ? new(Code.TooLarge) : null)]));
+    }
+
+    [Theory]
+    [InlineData(@"\Device\HarddiskVolume3", true)]
+    [InlineData(@"\??\C:\folder", true)]
+    [InlineData(@"\??\D:", true)]
+    [InlineData(@"\??\E:\through two", true)]
+    [InlineData(@"\??\F:\loop", false)]
+    [InlineData(@"\??\UNC\server\share", false)]
+    [InlineData(@"\??\N:\mapped", false)]
+    [InlineData(@"\??\Volume{0}\folder", false)]
+    [InlineData(@"\??\C:folder", false)]
+    [InlineData(@"\Device\LanmanRedirector\;Z:0\server\share", false)]
+    [InlineData(null, false)]
+    public void A_drive_made_with_subst_is_as_local_as_the_drive_it_points_to(string? target, bool local) =>
+        Assert.Equal(local, RequestConnections.IsLocalDrive("X:", drive => drive switch
+        {
+            "X:" => target,
+            "C:" or "D:" => @"\Device\HarddiskVolume1",
+            "E:" => @"\??\C:\deeper",
+            "F:" => @"\??\X:\back",
+            "N:" => @"\Device\Mup\server\share",
+            _ => null,
+        }));
+
+    [Fact]
+    public void Only_four_subst_drives_are_followed()
+    {
+        static string Chain(string drive, char disk) => drive[0] == disk ? @"\Device\HarddiskVolume1" : $@"\??\{(char)(drive[0] + 1)}:\a";
+        Assert.True(RequestConnections.IsLocalDrive("K:", drive => Chain(drive, 'O')));
+        Assert.False(RequestConnections.IsLocalDrive("K:", drive => Chain(drive, 'P')));
     }
 
     [Fact]

@@ -62,7 +62,7 @@ internal static partial class Program
 
         log?.BeginSession();
         if (refused.Count > 0) Timing.Log($"protections refused by Windows: {string.Join(", ", refused)}");
-        var state = options.SelfTestFolder is null ? AppState.Load() : new AppState();
+        var state = options.SelfTestFolder is null ? AppState.Load(alone: instance?.IsSecondWindow == true) : new AppState();
         // Exclude a requested startup file from the check for missing tabs just like a double-clicked file.
         if (instance?.FirstLocalFile is { } initial) options = options with { Files = [initial] };
         var start = options.Files.FirstOrDefault() ?? (requested ? null : state.StartTab);
