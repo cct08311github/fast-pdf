@@ -285,6 +285,110 @@ public sealed class WordTests
             string.Concat(r.Cells.SelectMany(c => c.Text).Select(p => p.Text))));
     }
 
+    private static async Task<XElement> TableAcrossPages(params (string Left, string Right, string Font)[][] pages)
+    {
+        static byte[] Bytes(string s) => System.Text.Encoding.Latin1.GetBytes(s);
+        var kids = string.Join(' ', pages.Select((_, i) => $"{7 + 2 * i} 0 R"));
+        var objects = new SortedDictionary<int, byte[]>
+        {
+            [1] = Bytes("<< /Type /Catalog /Pages 2 0 R >>"),
+            [2] = Bytes($"<< /Type /Pages /Count {pages.Length} /Kids [{kids}] >>"),
+            [3] = Bytes("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"),
+            [4] = Bytes("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"),
+            [5] = Bytes("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /ToUnicode 6 0 R >>"),
+            // In font C the two codes A and B stand for 甲 and 乙.
+            [6] = MadeFile.Stream("", Bytes("begincmap 1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfchar <41> <7532> <42> <4E59> endbfchar endcmap")),
+        };
+        for (var i = 0; i < pages.Length; i++)
+        {
+            var page = 7 + 2 * i;
+            var rows = pages[i];
+            var top = 500 + 50 * rows.Length;
+            var content = $"1 w 72 500 320 {top - 500} re S 232 500 m 232 {top} l S\n";
+            for (var r = 0; r < rows.Length; r++)
+            {
+                var y = top - 50 * r;
+                var (left, right, font) = rows[r];
+                if (r > 0) content += $"72 {y} m 392 {y} l S\n";
+                content += $"BT /{font} 12 Tf 96 {y - 25} Td ({left}) Tj ET\nBT /{font} 12 Tf 256 {y - 25} Td ({right}) Tj ET\n";
+            }
+            objects[page] = Bytes($"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F 3 0 R /B 4 0 R /C 5 0 R >> >> /Contents {page + 1} 0 R >>");
+            objects[page + 1] = MadeFile.Stream("", Bytes(content));
+        }
+        var source = new MemorySource();
+        source.Write(MadeFile.Pdf(objects));
+        var doc = await PdfDocument.OpenAsync(source);
+        try
+        {
+            var word = await Convert(doc);
+            Assert.Equal(pages.Length, word.Summary.Pages);
+            Assert.Empty(word.Summary.DamagedPages);
+            Assert.Empty(word.Summary.PicturePages);
+            return Assert.Single(word.Tables);
+        }
+        finally { await doc.CloseAsync(); }
+    }
+
+    [Theory]
+    [InlineData("123", "456", "F", "123", "456")]
+    [InlineData("123", "456", "B", "123", "456")]
+    [InlineData("A123", "B456", "B", "A123", "B456")]
+    [InlineData("A²", "B³", "B", "A²", "B³")]
+    [InlineData("Alpha", "456", "B", "Alpha", "456")]
+    [InlineData("Alpha", "Beta", "F", "Alpha", "Beta")]
+    [InlineData("A", "B", "C", "甲", "乙")]
+    public async Task Equal_first_rows_are_kept_as_data(string left, string right, string font, string first, string second)
+    {
+        var table = await TableAcrossPages(
+            [(left, right, font), ("789", "012", "F")],
+            [(left, right, font), ("790", "012", "F")]);
+        Assert.Equal<string[][]>([[first, second], ["789", "012"], [first, second], ["790", "012"]], Cells(table));
+        Assert.Empty(table.Descendants(W + "tblHeader"));
+    }
+
+    [Fact]
+    public async Task A_table_continues_through_a_page_with_only_repeated_data()
+    {
+        var table = await TableAcrossPages(
+            [("123", "456", "F"), ("789", "012", "F")],
+            [("123", "456", "F"), ("789", "012", "F")],
+            [("123", "456", "F"), ("790", "012", "F")]);
+        Assert.Equal<string[][]>([["123", "456"], ["789", "012"], ["123", "456"], ["789", "012"], ["123", "456"], ["790", "012"]], Cells(table));
+        Assert.Empty(table.Descendants(W + "tblHeader"));
+    }
+
+    [Fact]
+    public async Task Only_the_distinct_bold_heading_is_repeated_by_Word()
+    {
+        var table = await TableAcrossPages(
+            [("Item", "Count", "B"), ("Alpha", "12", "F"), ("Beta", "34", "F")],
+            [("Item", "Count", "B"), ("Alpha", "12", "F"), ("Gamma", "56", "F")]);
+        Assert.Equal<string[][]>([["Item", "Count"], ["Alpha", "12"], ["Beta", "34"], ["Alpha", "12"], ["Gamma", "56"]], Cells(table));
+        Assert.Single(table.Descendants(W + "tblHeader"));
+    }
+
+    [Theory]
+    [InlineData("B", "F", "F")]
+    [InlineData("F", "B", "F")]
+    [InlineData("B", "B", "B")]
+    public async Task A_heading_must_stand_out_on_both_pages(string first, string next, string body)
+    {
+        var table = await TableAcrossPages(
+            [("Alpha", "Beta", first), ("Delta", "Gamma", body)],
+            [("Alpha", "Beta", next), ("Gamma", "Delta", body)]);
+        Assert.Equal<string[][]>([["Alpha", "Beta"], ["Delta", "Gamma"], ["Alpha", "Beta"], ["Gamma", "Delta"]], Cells(table));
+        Assert.Empty(table.Descendants(W + "tblHeader"));
+    }
+
+    [Fact]
+    public async Task A_two_row_heading_keeps_identical_rows_of_data_on_three_pages()
+    {
+        (string, string, string)[] rows = [("Group", "Totals", "B"), ("Item", "Count", "B"), ("Alpha", "12", "F")];
+        var table = await TableAcrossPages(rows, rows, rows);
+        Assert.Equal<string[][]>([["Group", "Totals"], ["Item", "Count"], ["Alpha", "12"], ["Alpha", "12"], ["Alpha", "12"]], Cells(table));
+        Assert.Equal([true, true, false, false, false], table.Elements(W + "tr").Select(r => r.Descendants(W + "tblHeader").Any()));
+    }
+
     [Fact]
     public async Task Table_with_lines_keeps_its_merged_cells()
     {

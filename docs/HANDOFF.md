@@ -6,6 +6,8 @@
 
 ## 現況
 
+- [#31](https://github.com/cct08311github/fast-pdf/issues/31) 跨頁表格保留重複資料，只有欄位及粗體標題相符、下接一般文字時才省略重複表頭。無法確定的表頭可能重複保留。合成 PDF 已驗證兩頁四列、三頁六列、上標數字及多列表頭，核對 DOCX 的儲存格順序與表頭標記。45 項 Word 測試通過，未操作 Microsoft Word。macOS 共 353 項，224 通過、3 項既有失敗、126 項略過。Windows 驗收與審查見該票。
+
 - [#25](https://github.com/cct08311github/fast-pdf/issues/25) 的 `codex/25-word-table-text` 以同一位置判定表格與儲存格的上下界。表外的標題和附註交回段落處理，欄位左右的標籤維持原有的高度重疊判斷。首輪 9 項新測試在舊程式有 5 項失敗，補足單格、偏位標籤、空表、合併儲存格與推斷欄位後，新增 19 項及全部 32 項 Word 測試通過。合成 PDF 的內容未變，已核對輸出 DOCX 的段落及表格，未在 Microsoft Word 實機開啟。[首輪 Windows 驗收](https://github.com/cct08311github/fast-pdf/actions/runs/52059926004) 337 項全過，32 位元預覽截圖受遮擋。整合 [#27](https://github.com/cct08311github/fast-pdf/pull/27) 並加入 3 項推斷欄列邊界測試後，macOS 單次跑完 340 項，211 通過、3 項既有字型與文字選取差異、126 略過。原有 321 項逐項結果與 1.8.1 一致。最新 Windows 結果見 [PR #28](https://github.com/cct08311github/fast-pdf/pull/28)。
 
 - 1.8.1 從 [1.8.0](https://github.com/cct08311github/fast-pdf/releases/tag/v1.8.0)（`aff9db9`）接續。1.8.0 的工具互開及固定的共用庫提交維持不變。發佈與正式下載核對結果見 [#20](https://github.com/cct08311github/fast-pdf/issues/20)。

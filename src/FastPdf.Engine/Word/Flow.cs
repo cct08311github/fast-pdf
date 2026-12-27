@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace FastPdf.Engine.Word;
 
 /// <summary>Finds text that runs on from one column or page to the next, so that Word can break it by itself.</summary>
@@ -18,6 +20,7 @@ internal static class Flow
                 var band = page.Bands[b];
                 // Word makes the columns above a new section equally long, unless their ends are fixed.
                 var free = b == page.Bands.Count - 1;
+                List<Block>? continuedTable = null;
                 for (var c = 0; c < band.Columns.Count; c++)
                 {
                     var column = band.Columns[c];
@@ -30,9 +33,11 @@ internal static class Flow
                     {
                         var joined = Join(before, column) || JoinTables(before, column);
                         if (joined || band.Columns.Count > 1 && Full(before, previous!)) band.Flows.Add(0);
+                        // A page consisting only of the continuation now has no blocks of its own.
+                        if (joined && band.Columns.Count == 1 && column.Count == 0 && before[^1] is Table) continuedTable = before;
                     }
                 }
-                (last, before) = free ? (band, band.Columns[^1]) : (null, null);
+                (last, before) = free ? (band, continuedTable ?? band.Columns[^1]) : (null, null);
             }
             if (page.Bands.Count == 0) (last, before) = (null, null);
             previous = page;
@@ -77,13 +82,26 @@ internal static class Flow
     {
         if (before.Count == 0 || after.Count == 0 || before[^1] is not Table one || after[0] is not Table two || one.Widths.Length != two.Widths.Length) return false;
         if (Math.Abs(one.Left - two.Left) > 4 || one.Widths.Zip(two.Widths).Any(w => Math.Abs(w.First - w.Second) > 4)) return false;
-        var same = 0;
-        while (same < Math.Min(5, Math.Min(one.Rows.Count, two.Rows.Count) - 1) && Text(one.Rows[same]) is { Length: > 0 } text && text == Text(two.Rows[same])) same++;
-        if (same > 0) one.HeadRows = same;
-        one.Rows.AddRange(two.Rows.Skip(same));
+        // Equal rows can be data. Only omit matching bold labels followed by ordinary text on both pages.
+        var headings = 0;
+        while (headings < Math.Min(5, Math.Min(one.Rows.Count, two.Rows.Count) - 1)
+            && SameHeading(one.Rows[headings].Cells, two.Rows[headings].Cells)) headings++;
+        if (headings > 0 && HasPlainText(one.Rows[headings].Cells) && HasPlainText(two.Rows[headings].Cells)) one.HeadRows = headings;
+        else headings = 0;
+        one.Rows.AddRange(two.Rows.Skip(headings));
         after.RemoveAt(0);
         return true;
 
-        static string Text((double Height, List<Cell> Cells) row) => string.Join('\t', row.Cells.Select(c => string.Concat(c.Text.Select(p => p.Text)))).Trim();
+        static bool HasPlainText(List<Cell> row) => row.SelectMany(c => c.Text).SelectMany(p => p.Runs)
+            .Any(r => !r.Look.Bold && !string.IsNullOrWhiteSpace(r.Text));
+
+        static bool SameHeading(List<Cell> first, List<Cell> next) => first.Count > 0 && first.Count == next.Count && first.Zip(next).All(pair =>
+            pair.First.Column == pair.Second.Column && pair.First.Span == pair.Second.Span && Label(pair.First) && Label(pair.Second)
+            && pair.First.Text.Select(p => p.Text).SequenceEqual(pair.Second.Text.Select(p => p.Text)));
+
+        // Bold codes and values, including superscripts, may identify a record.
+        static bool Label(Cell cell) => !cell.StartsMerge && !cell.ContinuesAbove
+            && cell.Text.SelectMany(p => p.Runs).All(r => r.Look.Bold && !r.Text.EnumerateRunes().Any(Rune.IsNumber))
+            && cell.Text.Any(p => p.Text.EnumerateRunes().Any(Rune.IsLetter));
     }
 }
