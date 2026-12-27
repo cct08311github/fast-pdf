@@ -1,6 +1,6 @@
 # FastPdf 交接
 
-**接力棒：** 可接手。Claude 於 2026-12-27 23:30（UTC+8）完成 1.8.2（[#22](https://github.com/cct08311github/fast-pdf/issues/22)）的整合、修正、Fable 審查與 Windows 檢查，都在 `claude/project-thread-1xgwqz`。從「下一步」第 2、3 步接著做：先換 fast-common，再送 ai-review。
+**接力棒：** 進行中。Claude 於 2026-12-28 04:40（UTC+8）接手 1.8.2（[#22](https://github.com/cct08311github/fast-pdf/issues/22)），在 `claude/project-thread-1xgwqz` 準備換上新的 fast-common。
 
 接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。以前的測試、驗收與審查紀錄在 [history.md](history.md)。
 
