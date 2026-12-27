@@ -390,6 +390,52 @@ public sealed class WordTests
     }
 
     [Fact]
+    public async Task A_confirmed_heading_above_a_bold_total_is_not_added_to_the_data()
+    {
+        var table = await TableAcrossPages(
+            [("Item", "Count", "B"), ("Alpha", "12", "F")],
+            [("Item", "Count", "B"), ("Beta", "34", "F")],
+            [("Item", "Count", "B"), ("Total", "46", "B")]);
+        Assert.Equal<string[][]>([["Item", "Count"], ["Alpha", "12"], ["Beta", "34"], ["Total", "46"]], Cells(table));
+        Assert.Single(table.Descendants(W + "tblHeader"));
+    }
+
+    [Fact]
+    public async Task A_partial_match_cannot_shorten_an_established_heading()
+    {
+        (string, string, string)[] rows = [("Group", "Totals", "B"), ("Item", "Count", "B"), ("Alpha", "12", "F")];
+        var table = await TableAcrossPages(rows, rows, [("Group", "Totals", "B"), ("Beta", "34", "F")]);
+        Assert.Equal<string[][]>([["Group", "Totals"], ["Item", "Count"], ["Alpha", "12"], ["Alpha", "12"], ["Group", "Totals"], ["Beta", "34"]], Cells(table));
+        Assert.Equal([true, true, false, false, false, false], table.Elements(W + "tr").Select(r => r.Descendants(W + "tblHeader").Any()));
+    }
+
+    [Theory]
+    [InlineData(false, 1, 3)]
+    [InlineData(true, 0, 4)]
+    public void Plain_spaces_in_bold_labels_do_not_change_the_heading_but_a_vertical_merge_does(bool merged, int heads, int rows)
+    {
+        static Run Part(string text, bool bold) => new(text, new TextLook("Test", 12, bold, false, default), null, null, false);
+        static Cell Content(bool starts, bool continues, params Run[] runs) => new()
+        {
+            Column = 0, StartsMerge = starts, ContinuesAbove = continues, Span = 2, Text = [new Paragraph { Area = default, Runs = [.. runs] }]
+        };
+        Table Make() => new()
+        {
+            Area = default, Widths = [80, 80],
+            Rows = [(20, [Content(merged, false, Part("品", true), Part(" ", false), Part("名", true))]),
+                    (20, [Content(false, merged, Part("甲", false))])]
+        };
+        static WordPage Page(Table t) => new()
+        {
+            Size = new PageSize(595, 842), Bands = [new Band { Left = 0, Right = 160, Top = 0, Columns = [[t]] }]
+        };
+        var table = Make();
+        Flow.Connect([Page(table), Page(Make())]);
+        Assert.Equal(heads, table.HeadRows);
+        Assert.Equal(rows, table.Rows.Count);
+    }
+
+    [Fact]
     public async Task Table_with_lines_keeps_its_merged_cells()
     {
         var word = await Convert("report.pdf");

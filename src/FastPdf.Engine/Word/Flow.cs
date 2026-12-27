@@ -82,12 +82,15 @@ internal static class Flow
     {
         if (before.Count == 0 || after.Count == 0 || before[^1] is not Table one || after[0] is not Table two || one.Widths.Length != two.Widths.Length) return false;
         if (Math.Abs(one.Left - two.Left) > 4 || one.Widths.Zip(two.Widths).Any(w => Math.Abs(w.First - w.Second) > 4)) return false;
-        // Equal rows can be data. Only omit matching bold labels followed by ordinary text on both pages.
+        // Equal rows can be data. Establish a heading only when bold labels stand out on both pages.
+        var limit = one.HeadRows > 0 ? one.HeadRows : 5;
         var headings = 0;
-        while (headings < Math.Min(5, Math.Min(one.Rows.Count, two.Rows.Count) - 1)
+        while (headings < Math.Min(limit, Math.Min(one.Rows.Count, two.Rows.Count) - 1)
             && SameHeading(one.Rows[headings].Cells, two.Rows[headings].Cells)) headings++;
-        if (headings > 0 && HasPlainText(one.Rows[headings].Cells) && HasPlainText(two.Rows[headings].Cells)) one.HeadRows = headings;
-        else headings = 0;
+        if (one.HeadRows == 0 && headings > 0 && HasPlainText(one.Rows[headings].Cells) && HasPlainText(two.Rows[headings].Cells))
+            one.HeadRows = headings;
+        // A later page can end with just the heading and a bold total. Keep partial matches as data.
+        if (headings != one.HeadRows) headings = 0;
         one.Rows.AddRange(two.Rows.Skip(headings));
         after.RemoveAt(0);
         return true;
@@ -101,7 +104,8 @@ internal static class Flow
 
         // Bold codes and values, including superscripts, may identify a record.
         static bool Label(Cell cell) => !cell.StartsMerge && !cell.ContinuesAbove
-            && cell.Text.SelectMany(p => p.Runs).All(r => r.Look.Bold && !r.Text.EnumerateRunes().Any(Rune.IsNumber))
+            && cell.Text.SelectMany(p => p.Runs).All(r => string.IsNullOrWhiteSpace(r.Text)
+                || r.Look.Bold && !r.Text.EnumerateRunes().Any(Rune.IsNumber))
             && cell.Text.Any(p => p.Text.EnumerateRunes().Any(Rune.IsLetter));
     }
 }
