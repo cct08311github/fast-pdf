@@ -1,12 +1,14 @@
 # FastPdf 交接
 
-**接力棒：** 進行中。Codex（2026-12-27 15:38 UTC+8）在 `codex/32-compare-edge-values` 處理 [#32](https://github.com/cct08311github/fast-pdf/issues/32)，文件比對應顯示頁首頁尾有意義的數值差異。以 `e88681a` 為起點，交由 [#22](https://github.com/cct08311github/fast-pdf/issues/22) 整合 1.8.2。
+**接力棒：** 進行中。Codex（2026-12-27 17:12 UTC+8）在 `codex/32-compare-edge-values` 處理 [#32](https://github.com/cct08311github/fast-pdf/issues/32)，已同步 [PR #34](https://github.com/cct08311github/fast-pdf/pull/34)。本分支合併後，由 Codex 在 `codex/22-han-folding` 的 [#22](https://github.com/cct08311github/fast-pdf/issues/22) 整合 1.8.2。
 
 最後更新於 2026-12-27，Codex。接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。
 
 ## 現況
 
-- [#32](https://github.com/cct08311github/fast-pdf/issues/32) 比對文件時，頁首或頁尾的金額、日期及其他數值若有變動，保留原文及頁次。保留同一頁的重複列。若有明確頁碼標示，刪頁後仍能辨識原來的頁碼順序。無標示且跳號的數字可能列為差異。舊版 8 個案例重現漏報，另補驗異常頁次、頁數、重複列及單頁新增或移除金額。47 項比對測試通過。macOS 共 367 項，238 通過、3 項既有失敗、126 項略過。Windows 驗收與審查見該票。
+- [#32](https://github.com/cct08311github/fast-pdf/issues/32) 比對文件時，頁首或頁尾的金額、日期及其他數值若有變動，保留原文及頁次。保留同一頁的重複列。若有明確頁碼標示，刪頁後仍能辨識原來的頁碼順序。無標示且跳號的數字可能列為差異。舊版 8 個案例重現漏報，另補驗異常頁次、頁數、重複列及單頁新增或移除金額。47 項比對測試通過。整合 #34 前 macOS 共 367 項，238 通過、3 項既有失敗、126 項略過。Windows 驗收與審查見該票。
+
+- [#33](https://github.com/cct08311github/fast-pdf/issues/33) 頁碼清單只接受一般或全形數字、原有分隔符號與符號周圍的空白。數字間有空白、隱形記號、上標或圈號時停止解析，不把兩個數字接成另一頁。舊版 9 個案例與初修後 2 個額外案例重現誤選，現有 39 項頁碼測試通過。macOS 共 365 項，236 通過、3 項既有失敗、126 項略過。Windows 驗收與審查見該票。
 
 - [#25](https://github.com/cct08311github/fast-pdf/issues/25) 的 `codex/25-word-table-text` 以同一位置判定表格與儲存格的上下界。表外的標題和附註交回段落處理，欄位左右的標籤維持原有的高度重疊判斷。首輪 9 項新測試在舊程式有 5 項失敗，補足單格、偏位標籤、空表、合併儲存格與推斷欄位後，新增 19 項及全部 32 項 Word 測試通過。合成 PDF 的內容未變，已核對輸出 DOCX 的段落及表格，未在 Microsoft Word 實機開啟。[首輪 Windows 驗收](https://github.com/cct08311github/fast-pdf/actions/runs/52059926004) 337 項全過，32 位元預覽截圖受遮擋。整合 [#27](https://github.com/cct08311github/fast-pdf/pull/27) 並加入 3 項推斷欄列邊界測試後，macOS 單次跑完 340 項，211 通過、3 項既有字型與文字選取差異、126 略過。原有 321 項逐項結果與 1.8.1 一致。最新 Windows 結果見 [PR #28](https://github.com/cct08311github/fast-pdf/pull/28)。
 
