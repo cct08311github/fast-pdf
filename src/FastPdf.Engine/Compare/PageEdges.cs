@@ -13,6 +13,8 @@ internal static class PageEdges
     private const int MostWords = 60;
     /// <summary>How many rows at each edge can repeat. What stands further in belongs to the page, such as the rows of a table.</summary>
     private const int EdgeRows = 2;
+    /// <summary>A side of a page with more lines than this has no edge there, or a made file could stall the comparison.</summary>
+    private const int MostLines = 40;
     private const double SameRow = 3;
 
     /// <summary>Group similar lines by Kind, but keep the exact spelling of their numbers.</summary>
@@ -22,17 +24,20 @@ internal static class PageEdges
     public sealed record Edge(int Page, bool Top, int First, IReadOnlyList<string> Words, bool Moved = false);
 
     /// <returns>For each document: which words of each page are edges, and every repeating line once.</returns>
-    public static ((List<bool[]> Skip, List<Edge> Edges) Old, (List<bool[]> Skip, List<Edge> Edges) New) Find((List<PageWords> Pages, PageSize[] Sizes) old, (List<PageWords> Pages, PageSize[] Sizes) @new)
+    public static ((List<bool[]> Skip, List<Edge> Edges) Old, (List<bool[]> Skip, List<Edge> Edges) New) Find((List<PageWords> Pages, PageSize[] Sizes) old, (List<PageWords> Pages, PageSize[] Sizes) @new, CancellationToken ct)
     {
-        var (a, b) = (Lines(old.Pages, old.Sizes), Lines(@new.Pages, @new.Sizes));
+        var (a, b) = (Lines(old.Pages, old.Sizes, ct), Lines(@new.Pages, @new.Sizes, ct));
         var (before, after) = (a.ToLookup(l => l.Kind), b.ToLookup(l => l.Kind));
         var oldAt = a.ToLookup(l => (l.Page, l.Kind[0]), l => l.Kind);
         var newAt = b.ToLookup(l => (l.Page, l.Kind[0]), l => l.Kind);
+        // The body of each page, made when first needed.
+        var (oldBody, newBody) = (new string?[]?[old.Pages.Count], new string?[]?[@new.Pages.Count]);
         long[]? oldOffsets = null, newOffsets = null;
         var known = new Dictionary<string, int>();
         var moved = new Dictionary<string, HashSet<int>>();
         foreach (var kind in before.Select(g => g.Key).Union(after.Select(g => g.Key)))
         {
+            ct.ThrowIfCancellationRequested();
             List<Line> left = [.. before[kind]], right = [.. after[kind]];
             if (Counter(left, right) is not { } counter) continue;
             if (!Aligned(left, right, counter))
@@ -77,15 +82,26 @@ internal static class PageEdges
 
             // Chapter boundaries can move. The words carrying this title must still be
             // the same, in order, even if they crossed a page break. In doubt keep the row.
-            var was = left.SelectMany(l => Body(old.Pages[l.Page], old.Sizes[l.Page]));
-            var now = right.SelectMany(l => Body(@new.Pages[l.Page], @new.Sizes[l.Page]));
-            if (!was.Any(word => word != null) || !was.SequenceEqual(now)) return false;
             // Identical paragraphs may occur in different places. Anchor the run in the
             // document's body, from at least one end, without rescanning every prefix.
-            oldOffsets ??= Offsets(old.Pages, old.Sizes);
-            newOffsets ??= Offsets(@new.Pages, @new.Sizes);
-            return oldOffsets[left[0].Page] == newOffsets[right[0].Page]
-                || oldOffsets[^1] - oldOffsets[left[^1].Page + 1] == newOffsets[^1] - newOffsets[right[^1].Page + 1];
+            oldOffsets ??= Offsets(old, oldBody);
+            newOffsets ??= Offsets(@new, newBody);
+            // The cheap conditions come first: the same number of words, and the anchor.
+            var (from, to) = (left[0].Page, right[0].Page);
+            if (oldOffsets[left[^1].Page + 1] - oldOffsets[from] != newOffsets[right[^1].Page + 1] - newOffsets[to]) return false;
+            if (oldOffsets[from] != newOffsets[to]
+                && oldOffsets[^1] - oldOffsets[left[^1].Page + 1] != newOffsets[^1] - newOffsets[right[^1].Page + 1]) return false;
+
+            var any = false;
+            var (now, at) = (Body(@new, newBody, to), 0);
+            for (var p = from; p <= left[^1].Page; p++)
+                foreach (var word in Body(old, oldBody, p))
+                {
+                    if (at == now.Length) (now, at) = (Body(@new, newBody, ++to), 0);
+                    if (word != now[at++]) return false;
+                    any |= word != null;
+                }
+            return any;
 
             static IEnumerable<(int, int)> Gaps(List<Line> lines)
             {
@@ -106,42 +122,44 @@ internal static class PageEdges
             }
         }
 
-        static long[] Offsets(List<PageWords> pages, PageSize[] sizes)
+        long[] Offsets((List<PageWords> Pages, PageSize[] Sizes) document, string?[]?[] cache)
         {
-            var offsets = new long[pages.Count + 1];
-            for (var i = 0; i < pages.Count; i++) offsets[i + 1] = offsets[i] + Body(pages[i], sizes[i]).Count();
+            var offsets = new long[cache.Length + 1];
+            for (var i = 0; i < cache.Length; i++) offsets[i + 1] = offsets[i] + Body(document, cache, i).Length;
             return offsets;
         }
 
-        static IEnumerable<string?> Body(PageWords page, PageSize size)
+        string?[] Body((List<PageWords> Pages, PageSize[] Sizes) document, string?[]?[] cache, int p)
         {
-            var empty = true;
+            if (cache[p] is { } known) return known;
+            ct.ThrowIfCancellationRequested();
+            var (page, size) = (document.Pages[p], document.Sizes[p]);
+            var body = new List<string?>();
             for (var i = 0; i < page.Lines.Count; i++)
             {
                 var line = page.Lines[i];
                 if (line.Bottom / size.Height is < EdgePart or > 1 - EdgePart) continue;
                 var end = i + 1 < page.Lines.Count ? page.Lines[i + 1].First : page.Words.Count;
-                for (var j = line.First; j < end; j++)
-                {
-                    empty = false;
-                    yield return page.Words[j].Text;
-                }
+                for (var j = line.First; j < end; j++) body.Add(page.Words[j].Text);
             }
             // An image or blank page must not silently disappear when we concatenate the words.
-            if (empty) yield return null;
+            if (body.Count == 0) body.Add(null);
+            return cache[p] = [.. body];
         }
     }
 
-    private static List<Line> Lines(List<PageWords> pages, PageSize[] sizes)
+    private static List<Line> Lines(List<PageWords> pages, PageSize[] sizes, CancellationToken ct)
     {
         var result = new List<Line>();
         for (var p = 0; p < pages.Count; p++)
         {
+            ct.ThrowIfCancellationRequested();
             var (words, lines) = (pages[p].Words, pages[p].Lines);
             var rows = new List<double>();
             foreach (var line in lines.OrderBy(l => l.Bottom)) if (rows.Count == 0 || line.Bottom - rows[^1] > SameRow) rows.Add(line.Bottom);
             if (rows.Count == 0) continue;
             var (upper, lower) = (rows[Math.Min(EdgeRows, rows.Count) - 1] + SameRow, rows[^Math.Min(EdgeRows, rows.Count)]);
+            var found = new List<Line>();
             for (var i = 0; i < lines.Count; i++)
             {
                 if (lines[i].Bottom > upper && lines[i].Bottom < lower) continue;
@@ -153,8 +171,10 @@ internal static class PageEdges
                 var section = text.Length >= 2 && (text[0].Equals("Section", StringComparison.OrdinalIgnoreCase)
                     || text[0].Equals("Chapter", StringComparison.OrdinalIgnoreCase));
                 var kind = string.Join(' ', text.Select((t, n) => Numeric(t) && !(section && n == 1) ? "#" : t.StartsWith('#') ? "#" + t : t));
-                result.Add(new Line(p, first, (down < 0.5 ? "^" : "_") + kind, text));
+                found.Add(new Line(p, first, (down < 0.5 ? "^" : "_") + kind, text));
             }
+            var top = found.Count(l => l.Kind[0] == '^');
+            result.AddRange(found.Where(l => (l.Kind[0] == '^' ? top : found.Count - top) <= MostLines));
         }
         return result;
     }

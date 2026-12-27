@@ -85,18 +85,17 @@ public static class Comparison
         var (hunks, edges) = await Task.Run(() =>
         {
             var ids = new Dictionary<string, int>();
-            var (first, second) = PageEdges.Find((a.Pages, old.PageSizes), (b.Pages, @new.PageSizes));
+            var (first, second) = PageEdges.Find((a.Pages, old.PageSizes), (b.Pages, @new.PageSizes), ct);
             foreach (var (side, skip) in new[] { (a, first.Skip), (b, second.Skip) }) Prepare(side, skip, ids);
             return (Differ.Compare(a.Ids, b.Ids, (isNew, at) => (isNew ? b : a).Boundary[at], ct), PairEdges(first.Edges, second.Edges));
         }, ct).ConfigureAwait(false);
 
-        var found = new List<Difference>();
-        foreach (var (was, now) in edges.Take(MostDifferences))
-        {
-            var before = was is null ? default : await EdgeAsync(a, was, ct).ConfigureAwait(false);
-            var after = now is null ? default : await EdgeAsync(b, now, ct).ConfigureAwait(false);
-            found.Add(new Difference(was is null ? DifferenceKind.Added : now is null ? DifferenceKind.Removed : DifferenceKind.Changed, before.Text ?? "", after.Text ?? "", Places(before.Place), Places(after.Place)) { IsEdge = true });
-        }
+        var shown = edges.Take(MostDifferences).ToList();
+        var oldEdges = await EdgesAsync(a, [.. shown.Select(e => e.Old)], ct).ConfigureAwait(false);
+        var newEdges = await EdgesAsync(b, [.. shown.Select(e => e.New)], ct).ConfigureAwait(false);
+        List<Difference> found = [.. shown.Select((e, i) => new Difference(
+            e.Old is null ? DifferenceKind.Added : e.New is null ? DifferenceKind.Removed : DifferenceKind.Changed,
+            oldEdges[i].Text, newEdges[i].Text, oldEdges[i].Places, newEdges[i].Places) { IsEdge = true })];
         var text = await LocateAsync(a, b, hunks, MostDifferences - found.Count, ct).ConfigureAwait(false);
         found.AddRange(text);
         progress?.Report(0.6);
@@ -105,8 +104,6 @@ public static class Comparison
         var sorted = found.OrderBy(d => !d.IsEdge).ThenBy(d => d.New.Count > 0 ? d.New[0].Page : int.MaxValue).ToList();
         progress?.Report(1);
         return new ComparisonResult([.. sorted.Take(MostDifferences)], oldPages, newPages) { AsPictures = asPictures, HasText = a.Words.Count + b.Words.Count > 0, More = hunks.Count + edges.Count > MostDifferences || sorted.Count > MostDifferences };
-
-        static IReadOnlyList<DifferencePlace> Places(DifferencePlace? place) => place is null ? [] : [place];
     }
 
     /// <summary>The repeating lines that only one document has. One at the top and one at the bottom of the pages never belong together.</summary>
@@ -119,15 +116,18 @@ public static class Comparison
         foreach (var edge in @new.Where(e => e.Moved)) result.Add((null, edge));
         old = old.Where(e => !e.Moved).ToList();
         @new = @new.Where(e => !e.Moved).ToList();
+        // Looked up by key, because there can be very many.
+        var (had, has) = (old.Select(Key).ToHashSet(), @new.Select(Key).ToHashSet());
         foreach (var top in new[] { true, false })
         {
-            var gone = old.Where(o => o.Top == top && !@new.Any(n => Same(o, n))).ToList();
-            var fresh = @new.Where(n => n.Top == top && !old.Any(o => Same(o, n))).ToList();
+            var gone = old.Where(o => o.Top == top && !has.Contains(Key(o))).ToList();
+            var fresh = @new.Where(n => n.Top == top && !had.Contains(Key(n))).ToList();
             for (var i = 0; i < Math.Max(gone.Count, fresh.Count); i++) result.Add((gone.ElementAtOrDefault(i), fresh.ElementAtOrDefault(i)));
         }
         return result;
 
-        static bool Same(PageEdges.Edge a, PageEdges.Edge b) => a.Top == b.Top && a.Words.SequenceEqual(b.Words);
+        // A word has no space in it, so the joined words are unambiguous.
+        static (bool, string) Key(PageEdges.Edge e) => (e.Top, string.Join(' ', e.Words));
     }
 
     private static int Id(Dictionary<string, int> ids, string text)
@@ -156,11 +156,19 @@ public static class Comparison
         (side.Ids, side.Boundary) = ([.. numbers], [.. boundary]);
     }
 
-    private static async Task<(string? Text, DifferencePlace? Place)> EdgeAsync(Side side, PageEdges.Edge edge, CancellationToken ct)
+    /// <summary>The text and place of each repeating line. Nothing for a missing one.</summary>
+    private static async Task<(string Text, IReadOnlyList<DifferencePlace> Places)[]> EdgesAsync(Side side, List<PageEdges.Edge?> edges, CancellationToken ct)
     {
-        var words = side.Pages[edge.Page].Words;
-        var (text, rects) = (await side.Document.LocateWordsAsync(edge.Page, [(words[edge.First].Start, words[edge.First + edge.Words.Count - 1].End)], MostText, ct).ConfigureAwait(false))[0];
-        return (Tidy(text), new DifferencePlace(edge.Page, rects));
+        var result = new (string Text, IReadOnlyList<DifferencePlace> Places)[edges.Count];
+        Array.Fill(result, ("", []));
+        // Everything on a page is looked up at once, as in FindAsync.
+        foreach (var page in Enumerable.Range(0, edges.Count).Where(i => edges[i] is not null).GroupBy(i => edges[i]!.Page))
+        {
+            var (list, words) = (page.ToList(), side.Pages[page.Key].Words);
+            var there = await side.Document.LocateWordsAsync(page.Key, [.. list.Select(i => (words[edges[i]!.First].Start, words[edges[i]!.First + edges[i]!.Words.Count - 1].End))], MostText, ct).ConfigureAwait(false);
+            for (var i = 0; i < list.Count; i++) result[list[i]] = (Tidy(there[i].Text), [new DifferencePlace(page.Key, there[i].Rects)]);
+        }
+        return result;
     }
 
     private static async Task<List<Difference>> LocateAsync(Side a, Side b, List<Hunk> hunks, int most, CancellationToken ct)

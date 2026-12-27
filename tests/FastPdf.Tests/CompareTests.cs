@@ -150,10 +150,17 @@ public sealed class CompareTests(ITestOutputHelper output)
     private Task<ComparisonResult> CompareEdges(int y, string oldFirst, string oldLast, string newFirst, string newLast) =>
         CompareEdges(y, [("Body", oldFirst), ("Body", oldLast)], [("Body", newFirst), ("Body", newLast)]);
 
-    private async Task<ComparisonResult> CompareEdges(int y, (string Body, string Edge)[] before, (string Body, string Edge)[] after)
+    private Task<ComparisonResult> CompareEdges(int y, (string Body, string Edge)[] before, (string Body, string Edge)[] after)
+    {
+        string Content((string Body, string Edge) page) => $"BT /F 12 Tf 80 400 Td ({page.Body}) Tj ET\nBT /F 12 Tf 80 {y} Td ({page.Edge}) Tj ET";
+        return ComparePages([.. before.Select(Content)], [.. after.Select(Content)]);
+    }
+
+    /// <summary>Compares two documents made of the drawing instructions of their pages.</summary>
+    private async Task<ComparisonResult> ComparePages(string[] before, string[] after)
     {
         var folder = Directory.CreateTempSubdirectory("fastpdf").FullName;
-        async Task<string> Make(string name, (string Body, string Edge)[] pages)
+        async Task<string> Make(string name, string[] pages)
         {
             static byte[] Bytes(string s) => System.Text.Encoding.Latin1.GetBytes(s);
             var kids = string.Join(' ', pages.Select((_, i) => $"{4 + 2 * i} 0 R"));
@@ -166,9 +173,8 @@ public sealed class CompareTests(ITestOutputHelper output)
             for (var i = 0; i < pages.Length; i++)
             {
                 var page = 4 + 2 * i;
-                var (body, edge) = pages[i];
                 objects[page] = Bytes($"<< /Type /Page /Parent 2 0 R /Contents {page + 1} 0 R >>");
-                objects[page + 1] = MadeFile.Stream("", Bytes($"BT /F 12 Tf 80 400 Td ({body}) Tj ET\nBT /F 12 Tf 80 {y} Td ({edge}) Tj ET"));
+                objects[page + 1] = MadeFile.Stream("", Bytes(pages[i]));
             }
             var path = Path.Combine(folder, name);
             await File.WriteAllBytesAsync(path, MadeFile.Pdf(objects), TestContext.Current.CancellationToken);
@@ -256,7 +262,7 @@ public sealed class CompareTests(ITestOutputHelper output)
         var old = Pages(["Report", "row 1", "text", "text", "total 100", "Page 1 of 3"], ["Report", "row 2", "text", "text", "total 200", "Page 2 of 3"], ["Report", "row 1", "text", "text", "total 900", "Page 3 of 3"]);
         // One page less, so that the numbers do not fit the place of the page any more.
         var @new = Pages(["Report", "row 1", "text", "text", "total 100", "Page 1 of 3"], ["Report", "row 1", "text", "text", "total 950", "Page 3 of 3"]);
-        var (first, second) = PageEdges.Find((old, sizes), (@new, sizes));
+        var (first, second) = PageEdges.Find((old, sizes), (@new, sizes), TestContext.Current.CancellationToken);
         Assert.All(first.Skip.Concat(second.Skip), skip => Assert.Equal([true, true, true, true, true], new[] { skip[0], skip[^4], skip[^3], skip[^2], skip[^1] }));
         Assert.All(first.Skip.Concat(second.Skip), skip => Assert.False(skip[^5] || skip[^6]));
         Assert.Contains(first.Edges, e => !e.Top && e.Words.SequenceEqual(["Page", "#", "of", "3"]));
@@ -276,7 +282,7 @@ public sealed class CompareTests(ITestOutputHelper output)
         var sizes = Enumerable.Repeat(new PageSize(595, 842), 2).ToArray();
         var old = Pages(["text", a], ["text", b]);
         var next = Pages(["text", c], ["text", d]);
-        var (first, second) = PageEdges.Find((old, sizes), (next, sizes));
+        var (first, second) = PageEdges.Find((old, sizes), (next, sizes), TestContext.Current.CancellationToken);
         Assert.All(first.Skip.Concat(second.Skip), skip => Assert.False(skip[^1]));
     }
 
@@ -286,7 +292,7 @@ public sealed class CompareTests(ITestOutputHelper output)
         var sizes = Enumerable.Repeat(new PageSize(595, 842), 2).ToArray();
         var old = Pages(["Total 10", "body"], ["Total 10", "body"]);
         var next = Pages(["Total 10", "Total 10", "body"], ["Total 10", "body"]);
-        var (first, second) = PageEdges.Find((old, sizes), (next, sizes));
+        var (first, second) = PageEdges.Find((old, sizes), (next, sizes), TestContext.Current.CancellationToken);
         Assert.All(first.Skip.Concat(second.Skip), skip => Assert.False(skip[0]));
         Assert.False(second.Skip[0][2]);
     }
@@ -303,7 +309,7 @@ public sealed class CompareTests(ITestOutputHelper output)
     {
         var pages = Pages(["text", first], ["text", last]);
         var sizes = Enumerable.Repeat(new PageSize(595, 842), 2).ToArray();
-        var (old, _) = PageEdges.Find((pages, sizes), (pages, sizes));
+        var (old, _) = PageEdges.Find((pages, sizes), (pages, sizes), TestContext.Current.CancellationToken);
         Assert.Equal(expected.Split(' '), Assert.Single(old.Edges, e => !e.Top).Words);
     }
 
@@ -312,7 +318,7 @@ public sealed class CompareTests(ITestOutputHelper output)
     {
         var pages = Pages(["body", "2A Results"], ["body", "2A Results"], ["body", "2B Results"], ["body", "2B Results"]);
         var sizes = Enumerable.Repeat(new PageSize(595, 842), pages.Count).ToArray();
-        var (first, _) = PageEdges.Find((pages, sizes), (pages, sizes));
+        var (first, _) = PageEdges.Find((pages, sizes), (pages, sizes), TestContext.Current.CancellationToken);
         Assert.Equal(["2A", "2B"], first.Edges.Where(e => !e.Top).Select(e => e.Words[0]));
     }
 
@@ -324,7 +330,7 @@ public sealed class CompareTests(ITestOutputHelper output)
         var pages = Pages(["body", "Page 1"], ["body", "Page 2"], ["body", "Page 3"], ["body", "Page 4"]);
         var sizes = Enumerable.Repeat(new PageSize(595, 842), pages.Count).ToArray();
         var next = remaining == 1 ? Pages(["body", "Page 4"]) : Pages(["body", "Page 1"], ["body", "Page 2"], ["body", "Page 4"]);
-        var (first, second) = PageEdges.Find((pages, sizes), (next, sizes[..remaining]));
+        var (first, second) = PageEdges.Find((pages, sizes), (next, sizes[..remaining]), TestContext.Current.CancellationToken);
         Assert.All(first.Skip.Concat(second.Skip), skip => Assert.True(skip[^1]));
     }
 
@@ -335,7 +341,7 @@ public sealed class CompareTests(ITestOutputHelper output)
     {
         var sizes = Enumerable.Repeat(new PageSize(595, 842), 5).ToArray();
         var pages = Pages([odd, "one"], [even, "two"], [odd, "three"], [even, "four"], [odd, "five"]);
-        var (old, next) = PageEdges.Find((pages[..4], sizes[..4]), (pages, sizes));
+        var (old, next) = PageEdges.Find((pages[..4], sizes[..4]), (pages, sizes), TestContext.Current.CancellationToken);
         Assert.All(old.Skip.Concat(next.Skip), skip => Assert.True(skip[0]));
         Assert.Equal([odd, even], next.Edges.Where(e => e.Top).Select(e => e.Words.Single()));
     }
@@ -346,7 +352,7 @@ public sealed class CompareTests(ITestOutputHelper output)
         var sizes = Enumerable.Repeat(new PageSize(595, 842), 4).ToArray();
         var old = Pages(["body", "Total 10"], ["body", "Total 10"], ["body", "Total 10"]);
         var next = Pages(["body", "Total 10"], ["body"], ["body", "Total 10"], ["body", "Total 10"]);
-        var (first, second) = PageEdges.Find((old, sizes[..3]), (next, sizes));
+        var (first, second) = PageEdges.Find((old, sizes[..3]), (next, sizes), TestContext.Current.CancellationToken);
         Assert.False(first.Skip[1][^1]);
         Assert.DoesNotContain(second.Edges, e => e.Words.Contains("Total"));
     }
@@ -384,7 +390,7 @@ public sealed class CompareTests(ITestOutputHelper output)
     {
         var sizes = Enumerable.Repeat(new PageSize(595, 842), 2).ToArray();
         var pages = Pages(["text", one], ["text", two]);
-        var (first, _) = PageEdges.Find((pages, sizes), (pages, sizes));
+        var (first, _) = PageEdges.Find((pages, sizes), (pages, sizes), TestContext.Current.CancellationToken);
         Assert.Contains("#", Assert.Single(first.Edges, e => !e.Top).Words);
     }
 
@@ -405,7 +411,7 @@ public sealed class CompareTests(ITestOutputHelper output)
         var sizes = Enumerable.Repeat(new PageSize(595, 842), 4).ToArray();
         var old = Pages(["text", "Page 1"], ["text", "Page 2"], ["text", "Page 1"], ["text", "Page 2"]);
         var next = Pages(["text", "Page 1"], ["text", "Page 2"], ["text", "Page 1"], ["text", "Page 99"]);
-        var (first, second) = PageEdges.Find((old, sizes), (next, sizes));
+        var (first, second) = PageEdges.Find((old, sizes), (next, sizes), TestContext.Current.CancellationToken);
         Assert.False(first.Skip[3][^1]);
         Assert.False(second.Skip[3][^1]);
     }
@@ -433,7 +439,7 @@ public sealed class CompareTests(ITestOutputHelper output)
         var sizes = Enumerable.Repeat(new PageSize(595, 842), 4).ToArray();
         var old = Pages(["body", title], ["body", title], ["body", title]);
         var next = Pages(["body", title], ["body"], ["body", title], ["body", title]);
-        var (first, second) = PageEdges.Find((old, sizes[..3]), (next, sizes));
+        var (first, second) = PageEdges.Find((old, sizes[..3]), (next, sizes), TestContext.Current.CancellationToken);
         Assert.False(first.Skip[1][^1]);
         Assert.False(second.Skip[2][^1]);
     }
@@ -482,7 +488,7 @@ public sealed class CompareTests(ITestOutputHelper output)
         var sizes = Enumerable.Repeat(new PageSize(595, 842), 4).ToArray();
         var old = Pages(["body", Title(1, 2)], ["body", Title(2, 2)], ["end", ""]);
         var next = Pages(["body", Title(1, 3)], ["body", Title(2, 3)], ["body", Title(3, 3)], ["end", ""]);
-        var (first, second) = PageEdges.Find((old, sizes[..3]), (next, sizes));
+        var (first, second) = PageEdges.Find((old, sizes[..3]), (next, sizes), TestContext.Current.CancellationToken);
         Assert.Equal(Title(1, 2).Replace('1', '#').Split(' '), Assert.Single(first.Edges, e => !e.Top).Words);
         Assert.Equal(Title(1, 3).Replace('1', '#').Split(' '), Assert.Single(second.Edges, e => !e.Top).Words);
     }
@@ -586,8 +592,8 @@ public sealed class CompareTests(ITestOutputHelper output)
         var sizes = Enumerable.Repeat(new PageSize(595, 842), labels.Length).ToArray();
         var a = (Pages(labels[..^3]), sizes[..^3]);
         var b = (Pages(labels), sizes);
-        var (first, second) = PageEdges.Find(a, b);
-        var (reverse, original) = PageEdges.Find(b, a);
+        var (first, second) = PageEdges.Find(a, b, TestContext.Current.CancellationToken);
+        var (reverse, original) = PageEdges.Find(b, a, TestContext.Current.CancellationToken);
         Assert.All(first.Skip.Concat(second.Skip).Concat(reverse.Skip).Concat(original.Skip), skip => Assert.True(skip[^1]));
     }
 
@@ -663,7 +669,7 @@ public sealed class CompareTests(ITestOutputHelper output)
         var sizes = Enumerable.Repeat(new PageSize(595, 842), 3).ToArray();
         var old = Pages(["cover"], ["body", "1"], ["body", "2"]);
         var next = Pages(["cover"], ["body", "2"], ["body", "3"]);
-        var (first, second) = PageEdges.Find((old, sizes), (next, sizes));
+        var (first, second) = PageEdges.Find((old, sizes), (next, sizes), TestContext.Current.CancellationToken);
         Assert.All(first.Skip.Concat(second.Skip), skip => Assert.False(skip[^1]));
     }
 
@@ -672,9 +678,94 @@ public sealed class CompareTests(ITestOutputHelper output)
     {
         var sizes = Enumerable.Repeat(new PageSize(595, 842), 4).ToArray();
         var pages = Pages(["item 5", "text", "text"], ["item #", "text", "text"], ["item 5", "text", "text"], ["item #", "text", "text"]);
-        var (first, second) = PageEdges.Find((pages, sizes), (pages, sizes));
+        var (first, second) = PageEdges.Find((pages, sizes), (pages, sizes), TestContext.Current.CancellationToken);
         Assert.Equal(first.Edges.Count, second.Edges.Count);
         Assert.Contains(first.Edges, e => e.Words.SequenceEqual(["item", "#"]));
+    }
+
+    /// <summary>A page with many short lines on one row at the top and at the bottom, around its body.</summary>
+    private static PageWords Crowded(int top, int bottom, IEnumerable<string> body)
+    {
+        var page = new PageWords([], []);
+        void Add(double y, string word)
+        {
+            page.Lines.Add(new WordLine(page.Words.Count, y));
+            page.Words.Add(new PageWord(word, 0, 0));
+        }
+        for (var i = 0; i < top; i++) Add(40, $"top{i}");
+        page.Lines.Add(new WordLine(page.Words.Count, 400));
+        page.Words.AddRange(body.Select(w => new PageWord(w, 0, 0)));
+        for (var i = 0; i < bottom; i++) Add(800, $"low{i}");
+        return page;
+    }
+
+    [Theory]
+    [InlineData(40, 40)]
+    [InlineData(41, 40)]
+    [InlineData(40, 41)]
+    public void A_side_with_too_many_lines_stays_in_the_text(int top, int bottom)
+    {
+        List<PageWords> pages = [Crowded(top, bottom, ["one"]), Crowded(top, bottom, ["two"])];
+        var sizes = Enumerable.Repeat(new PageSize(595, 842), 2).ToArray();
+        var (first, _) = PageEdges.Find((pages, sizes), (pages, sizes), TestContext.Current.CancellationToken);
+        Assert.Equal(top > 40 ? 0 : top, first.Edges.Count(e => e.Top));
+        Assert.Equal(bottom > 40 ? 0 : bottom, first.Edges.Count(e => !e.Top));
+        Assert.All(first.Skip, skip => Assert.Equal((top > 40 ? 0 : top) + (bottom > 40 ? 0 : bottom), skip.Count(s => s)));
+    }
+
+    [Fact]
+    public void Many_repeating_lines_on_large_pages_are_compared_quickly()
+    {
+        const int count = 300;
+        static List<PageWords> Make() => [.. Enumerable.Range(0, count).Select(p => Crowded(40, 40, Enumerable.Range(0, 5000).Select(w => $"w{p}.{w}")))];
+        var (old, @new) = (Make(), Make());
+        // One page more in front, so that every body has to be looked at.
+        @new.Insert(0, Crowded(0, 0, ["cover"]));
+        var sizes = Enumerable.Repeat(new PageSize(595, 842), count + 1).ToArray();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var (first, second) = PageEdges.Find((old, sizes[..count]), (@new, sizes), TestContext.Current.CancellationToken);
+        output.WriteLine($"{clock.ElapsedMilliseconds} ms");
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), $"{clock.Elapsed}");
+        Assert.Equal((80, 80), (first.Edges.Count, second.Edges.Count));
+    }
+
+    [Fact]
+    public void Finding_the_repeating_lines_can_be_cancelled()
+    {
+        var pages = Pages(["Report", "body"], ["Report", "body"]);
+        var sizes = Enumerable.Repeat(new PageSize(595, 842), 2).ToArray();
+        Assert.Throws<OperationCanceledException>(() => PageEdges.Find((pages, sizes), (pages, sizes), new CancellationToken(true)));
+    }
+
+    [Fact]
+    public async Task A_document_with_very_many_lines_at_the_top_compares_them_as_text()
+    {
+        // Every other line a little lower, so that each one is a line of its own.
+        static string Page(string body, int changed = -1) => $"BT /F 12 Tf 80 400 Td ({body}) Tj ET\n" + string.Concat(Enumerable.Range(0, 50).Select(i =>
+            $"BT /F 6 Tf {20 + i * 11} {(i % 2 == 0 ? 820 : 808)} Td ({(i == changed ? "zz" : $"k{(char)('a' + i / 26)}{(char)('a' + i % 26)}")}) Tj ET\n"));
+        var result = await ComparePages([Page("Alpha"), Page("Beta"), Page("Gamma")], [Page("Cover"), Page("Alpha"), Page("Beta", 7), Page("Gamma")]);
+        Assert.All(result.Differences, d => Assert.False(d.IsEdge));
+        Assert.Contains(result.Differences, d => d.OldText == "kah" && d.NewText == "zz");
+    }
+
+    [Fact]
+    public async Task Each_of_several_moved_lines_of_a_page_keeps_its_text_and_place()
+    {
+        (string Text, int X, int Y)[] lines = [("Report", 80, 800), ("Draft copy", 300, 780), ("Total 10", 150, 32)];
+        string With = "BT /F 12 Tf 80 400 Td (Body) Tj ET\n" + string.Concat(lines.Select(l => $"BT /F 12 Tf {l.X} {l.Y} Td ({l.Text}) Tj ET\n"));
+        const string without = "BT /F 12 Tf 80 400 Td (Body) Tj ET";
+        var result = await ComparePages([With, With, without, without], [without, without, With, With]);
+        Assert.Equal(12, result.Differences.Count);
+        Assert.All(result.Differences, d =>
+        {
+            var gone = d.Kind == DifferenceKind.Removed;
+            var place = Assert.Single(gone ? d.Old : d.New);
+            Assert.Contains(place.Page, gone ? new[] { 0, 1 } : [2, 3]);
+            var line = Assert.Single(lines, l => l.Text == (gone ? d.OldText : d.NewText));
+            Assert.InRange(place.Rects[0].X, line.X - 2, line.X + 3);
+            Assert.InRange(place.Rects[0].Y, 842 - line.Y - 14, 842 - line.Y);
+        });
+        Assert.Equal(12, result.Differences.Select(d => (d.Kind, d.OldText, d.NewText, Page: d.Old.Concat(d.New).Single().Page)).Distinct().Count());
     }
 
     [Theory]
