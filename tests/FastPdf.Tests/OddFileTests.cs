@@ -127,8 +127,13 @@ public sealed class OddFileTests : IDisposable
     }
 
     [Theory]
-    [InlineData("\uFAD6", "\U00025CD0", "0")]
     [InlineData("\uFA6C", "\U000242EE", "e")]
+    [InlineData("\uFACF", "\U0002284A", "a")]
+    [InlineData("\uFAD0", "\U00022844", "4")]
+    [InlineData("\uFAD1", "\U000233D5", "5")]
+    [InlineData("\uFAD5", "\U00025249", "9")]
+    [InlineData("\uFAD6", "\U00025CD0", "0")]
+    [InlineData("\uFAD7", "\U00027ED3", "3")]
     public async Task Compatibility_ideographs_add_no_extra_text_to_the_folder_search_cache(string compatibility, string unified, string extra)
     {
         await CheckCache(compatibility, unified);
