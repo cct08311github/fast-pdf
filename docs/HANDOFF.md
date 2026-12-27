@@ -1,10 +1,13 @@
 # FastPdf 交接
 
-**接力棒：** 進行中。Codex（2026-12-27 10:05 UTC+8）在 `codex/22-han-folding` 處理 [#22](https://github.com/cct08311github/fast-pdf/issues/22) 的七個相容漢字搜尋與比對修正。從 1.8.1 的 `eed2a58` 開始。
+**接力棒：** 可接手。Codex 於 2026-12-27 19:23 UTC+8 交棒，請 Claude 從 `codex/29-supplementary-text` 接手 [#29](https://github.com/cct08311github/fast-pdf/issues/29)。先核對遠端、更新接力棒並推送成功再續作。
 
 最後更新於 2026-12-27，Codex。接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。
 
 ## 現況
+
+- #29 在 `7a7a621eb3dc583b57cc997b6f17b95d11010641` 的草稿 PR #30 曾通過 Windows 362 項（執行 52075998816）。macOS 全套 362 項中 226 通過、133 略過、3 失敗。macOS 的三項失敗與 1.8.1 相同，分別為缺頁檔新增文字的例外類型、註解測試與複製測試的中文取字差異。保留測試，正式驗收以 Windows 為準。
+- 先核對最新 `main` 和 #31、#32 進度。此分支與 `main` 的共同修改檔為 `docs/HANDOFF.md`，GitHub 回報合併衝突。保留雙方紀錄並在整合後重新測試。舊審查有截斷紀錄，先核對既有報告，不重送舊段。新提交須按實際變更補足程式與安全複審、收據和 Windows 驗收。另有編輯時字距偏移的重現資料，暫不擴大範圍。
 
 - [#29](https://github.com/cct08311github/fast-pdf/issues/29) 保留 Word、編輯、選取、搜尋和比對中的擴充漢字。一般文字物件分開判讀，舊版 FastPdf 的隱形辨識文字層另核對同字型、基線及相鄰位置。來源字碼寬度不明時拒絕改寫。[首次 Windows 驗收](https://github.com/cct08311github/fast-pdf/actions/runs/52073736685) 的兩項辨識層搜尋失敗已在 macOS 重現並補測。47 項 Word 測試通過，未操作 Microsoft Word。macOS 全套 362 項有 226 通過、3 項既有失敗、133 項略過，含 7 項待 Windows 用 qpdf 驗證的新增編輯測試。審查與最新 Windows 結果見 [PR #30](https://github.com/cct08311github/fast-pdf/pull/30)，版本由 [#22](https://github.com/cct08311github/fast-pdf/issues/22) 整合。
 
