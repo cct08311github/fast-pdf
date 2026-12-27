@@ -24,7 +24,7 @@ internal static class Flow
                 var band = page.Bands[b];
                 // Word makes the columns above a new section equally long, unless their ends are fixed.
                 var free = b == page.Bands.Count - 1;
-                List<Block>? continuedTable = null;
+                List<Block>? continued = null;
                 for (var c = 0; c < band.Columns.Count; c++)
                 {
                     var column = band.Columns[c];
@@ -38,10 +38,10 @@ internal static class Flow
                         var joined = Join(before, column) || JoinTables(before, column, tableAtBottom, page.Size.Height);
                         if (joined || band.Columns.Count > 1 && Full(before, previous!)) band.Flows.Add(0);
                         // A page consisting only of the continuation now has no blocks of its own.
-                        if (joined && band.Columns.Count == 1 && column.Count == 0 && before[^1] is Table) continuedTable = before;
+                        if (joined && band.Columns.Count == 1 && column.Count == 0) continued = before;
                     }
                 }
-                (last, before) = free ? (band, continuedTable ?? band.Columns[^1]) : (null, null);
+                (last, before) = free ? (band, continued ?? band.Columns[^1]) : (null, null);
             }
             if (page.Bands.Count == 0) (last, before) = (null, null);
             previous = page;
@@ -78,6 +78,7 @@ internal static class Flow
         }
         one.Runs.AddRange(two.Runs);
         one.Right = Math.Max(0, one.Right);
+        one.EndsFull = two.EndsFull;
         after.RemoveAt(0);
         return true;
     }

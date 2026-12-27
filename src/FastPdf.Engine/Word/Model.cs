@@ -36,7 +36,7 @@ internal sealed class Paragraph : Block
     public bool ColumnBreakBefore { get; set; }
     public int LineCount { get; init; }
     /// <summary>The last line reaches the right edge, so the text may continue in the next column or page.</summary>
-    public bool EndsFull { get; init; }
+    public bool EndsFull { get; set; }
     public double Size => Runs.Count == 0 ? 0 : Runs.MaxBy(r => r.Text.Length)!.Look.Size;
     public string Text => string.Concat(Runs.Select(r => r.Text));
 }

@@ -166,21 +166,37 @@ public sealed partial class PdfDocument
                 }
             }
 
+            // Room that follows inserted text has to stay behind it.
+            void Room(double move)
+            {
+                if (move == 0) return;
+                AddMissing();
+                result.Add(new TextElement(null, move));
+                at -= move / 1000 * part.Size;
+            }
+
             if (glyphs.Lead != 0) result.Add(new TextElement(null, glyphs.Lead));
             if (glyphs.Codes is { } list)
             {
+                // After a deletion, only one of the two rooms around it stays in front of the next character.
+                double? kept = null;
                 for (var i = 0; i < list.Count; i++)
                 {
-                    var before = -list[i].Before / 1000 * part.Size;
-                    old += before + Advance(list[i].Code, list[i].Unicode);
+                    old += -list[i].Before / 1000 * part.Size + Advance(list[i].Code, list[i].Unicode);
+                    if (gone.Contains(i))
+                    {
+                        if (gone.Contains(i - 1)) continue;
+                        var next = i + 1;
+                        while (gone.Contains(next)) next++;
+                        // Replaced text keeps the room on both sides. Otherwise the larger one stays.
+                        if (i == insertAt) Room(list[i].Before);
+                        else if (next < list.Count) kept = Math.Min(list[i].Before, list[next].Before);
+                    }
                     if (i == insertAt) Insert();
                     if (gone.Contains(i)) continue;
+                    Room(kept ?? list[i].Before);
+                    kept = null;
                     AddMissing();
-                    if (list[i].Before != 0 && !gone.Contains(i - 1) && i != insertAt)
-                    {
-                        result.Add(new TextElement(null, list[i].Before));
-                        at += before;
-                    }
                     result.Add(new TextElement(list[i].Code, 0));
                     at += Advance(list[i].Code, list[i].Unicode);
                 }

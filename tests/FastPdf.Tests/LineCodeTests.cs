@@ -242,6 +242,68 @@ public sealed class LineCodeTests : IDisposable
         await doc.CloseAsync();
     }
 
+    /// <summary>The letters of the line at the given baseline, and where each starts.</summary>
+    private static async Task<(string Text, double[] X)> Places(PdfDocument doc)
+    {
+        var glyphs = (await doc.ReadLayoutAsync(0)).Glyphs.Where(g => !string.IsNullOrWhiteSpace(g.Text)).ToList();
+        var first = glyphs.Where(g => Math.Abs(g.Baseline - glyphs.Min(o => o.Baseline)) < 1).OrderBy(g => g.X).ToList();
+        return (string.Concat(first.Select(g => g.Text)), [.. first.Select(g => g.X)]);
+    }
+
+    private async Task Changed(string font, string show, string from, string to, string text, params double[] x)
+    {
+        string Code(string s) => font == "W" ? Wide(s) : $"({s})";
+        show = string.Join(' ', show.Split(' ').Select(s => char.IsLetter(s[0]) ? Code(s) : s));
+        var doc = await Open($"BT /{font} 20 Tf 40 150 Td [{show}] TJ {Code("EF")} Tj 0 -50 Td {Code("next")} Tj ET");
+        try
+        {
+            var line = await Line(doc, "EF");
+            var next = (await Line(doc, "next")).Bounds.X;
+            Assert.Contains(from, line.Text);
+            await doc.ChangeLineAsync(line, line.Text.Replace(from, to), Choose);
+            var (now, places) = await Places(doc);
+            Assert.Equal(text, now);
+            Assert.Equal(x.Length, places.Length);
+            for (var i = 0; i < x.Length; i++) Assert.Equal(x[i], places[i], 2);
+            Assert.Equal(next, (await Line(doc, "next")).Bounds.X, 2);
+        }
+        finally { await doc.CloseAsync(); }
+    }
+
+    // Each letter is 12 wide, and -500 is a gap of 10.
+    [Theory]
+    [InlineData("F", "C", "A", "ABADEF", new double[] { 40, 52, 74, 86, 98, 110 })]
+    [InlineData("W", "C", "A", "ABADEF", new double[] { 40, 52, 74, 86, 98, 110 })]
+    [InlineData("F", "B", "A", "AACDEF", new double[] { 40, 52, 74, 86, 98, 110 })]
+    [InlineData("W", "B", "A", "AACDEF", new double[] { 40, 52, 74, 86, 98, 110 })]
+    [InlineData("F", "B", "AD", "AADCDEF", new double[] { 40, 52, 64, 86, 98, 110, 122 })]
+    [InlineData("F", "C", "AB", "ABABDEF", new double[] { 40, 52, 74, 86, 98, 110, 122 })]
+    [InlineData("F", "B", "BA", "ABACDEF", new double[] { 40, 52, 64, 86, 98, 110, 122 })]
+    [InlineData("W", "B", "BA", "ABACDEF", new double[] { 40, 52, 64, 86, 98, 110, 122 })]
+    [InlineData("F", "C", "", "ABDEF", new double[] { 40, 52, 74, 86, 98 })]
+    [InlineData("W", "C", "", "ABDEF", new double[] { 40, 52, 74, 86, 98 })]
+    [InlineData("F", "B", "", "ACDEF", new double[] { 40, 62, 74, 86, 98 })]
+    public Task The_room_beside_changed_letters_stays(string font, string from, string to, string text, double[] x) =>
+        Changed(font, "AB -500 CD", from, to, text, x);
+
+    [Theory]
+    [InlineData("AB -500 C -900 D")]
+    [InlineData("AB -900 C -500 D")]
+    public Task A_letter_removed_between_two_gaps_leaves_the_larger(string show) =>
+        Changed("F", show, "C", "", "ABDEF", 40, 52, 82, 94, 106);
+
+    [Theory]
+    [InlineData("C", "中", "AB中DEF", false)]
+    [InlineData("B", "B中", "AB中CDEF", true)]
+    public async Task The_room_stays_beside_a_letter_from_another_font(string from, string to, string text, bool inserted)
+    {
+        var width = Measure("中") * 20;
+        double[] x = inserted ? [40, 52, 64, 74 + width, 86 + width, 98 + width, 110 + width]
+            : [40, 52, 74, 74 + width, 86 + width, 98 + width];
+        await Changed("F", "AB -500 CD", from, to, text, x);
+        Assert.NotEmpty(_asked);
+    }
+
     [Fact]
     public async Task A_line_with_characters_nobody_can_name_is_not_typed_again()
     {

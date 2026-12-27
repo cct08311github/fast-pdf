@@ -972,6 +972,36 @@ public sealed class WordTests
         Assert.Equal(rows, table.Rows.Count);
     }
 
+    [Theory]
+    [InlineData("on", 1)]
+    [InlineData("on.", 2)]
+    [InlineData("short", 2)]
+    public async Task A_paragraph_that_covers_a_whole_page_runs_on_to_the_third(string end, int paragraphs)
+    {
+        static byte[] Bytes(string s) => System.Text.Encoding.Latin1.GetBytes(s);
+        const string full = "the quick brown fox jumps over the lazy dog and then it runs on and ";
+        var pages = Enumerable.Range(1, 3).Select(p => Enumerable.Range(1, 4).Select(l => $"{full}{p}{l} on").ToArray()).ToArray();
+        pages[1][3] = end == "short" ? "short" : $"{full}24 {end}";
+        var objects = new SortedDictionary<int, byte[]>
+        {
+            [1] = Bytes("<< /Type /Catalog /Pages 2 0 R >>"),
+            [2] = Bytes("<< /Type /Pages /Count 3 /Kids [4 0 R 6 0 R 8 0 R] >>"),
+            [3] = Bytes("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"),
+        };
+        for (var i = 0; i < pages.Length; i++)
+        {
+            objects[4 + 2 * i] = Bytes($"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F 3 0 R >> >> /Contents {5 + 2 * i} 0 R >>");
+            objects[5 + 2 * i] = MadeFile.Stream("", Bytes(string.Concat(pages[i].Select((line, l) => $"BT /F 12 Tf 72 {500 - 14 * l} Td ({line}) Tj ET\n"))));
+        }
+        await WithPdf(MadeFile.Pdf(objects), async doc =>
+        {
+            var word = await Convert(doc);
+            var text = word.Body.Descendants(W + "p").Select(TextOf).Where(t => t.Length > 0).ToList();
+            Assert.Equal(paragraphs, text.Count);
+            Assert.Equal(string.Join(' ', pages.SelectMany(p => p)), string.Join(' ', text));
+        });
+    }
+
     [Fact]
     public async Task Table_with_lines_keeps_its_merged_cells()
     {
