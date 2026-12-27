@@ -16,7 +16,7 @@ internal static partial class Repeating
         for (var i = 0; i < pages.Count; i++)
             foreach (var line in Letters.Lines(segments[i]))
                 if (line.Baseline < pages[i].Size.Height * 0.13 || line.Baseline > pages[i].Size.Height * 0.87)
-                    if (line.Text.Length > 7 && !line.Text.Any(char.IsLetterOrDigit)) segments[i].RemoveAll(line.Parts.Contains);
+                    if (line.Text.Length > 7 && !line.Text.Any(char.IsLetterOrDigit) && !InGrid(pages[i], line)) segments[i].RemoveAll(line.Parts.Contains);
         if (pages.Count == 1) Alone(pages[0], segments[0], result[0].Footer);
         if (pages.Count < 2) return result;
         foreach (var top in new[] { true, false })
@@ -34,7 +34,7 @@ internal static partial class Repeating
             for (var i = 0; i < candidates.Length; i++)
             {
                 // Only from the edge inwards, so that text of the page itself is never taken from the middle.
-                var found = candidates[i].TakeWhile(l => counts[Key(l)] >= needed).ToList();
+                var found = candidates[i].TakeWhile(l => counts[Key(l)] >= needed && !InGrid(pages[i], l)).ToList();
                 if (!top) found.Reverse();
                 var taken = found.SelectMany(l => l.Parts).ToHashSet();
                 segments[i].RemoveAll(taken.Contains);
@@ -46,11 +46,37 @@ internal static partial class Repeating
         static string Key(TextLine line) => $"{Number.Replace(line.Text, "#")}|{line.Baseline / 6:0}";
     }
 
+    // Repeated grid cells must stay in their rows, even when all that changes is a number.
+    private static bool InGrid(PageLayout page, TextLine line)
+    {
+        var x = line.Parts[0].Middle;
+        double top = double.NegativeInfinity, bottom = double.PositiveInfinity;
+        var left = false;
+        var right = false;
+        foreach (var rule in page.Rules)
+        {
+            if (rule.IsLevel)
+            {
+                if (rule.X1 >= x || rule.X2 <= x) continue;
+                if (rule.Y1 < line.Baseline) top = Math.Max(top, rule.Y1);
+                else bottom = Math.Min(bottom, rule.Y1);
+            }
+            else if (rule.Y1 < line.Baseline && rule.Y2 > line.Baseline)
+            {
+                if (rule.X1 < x) left = true;
+                if (rule.X1 > x) right = true;
+            }
+        }
+        // Exclude a frame around the whole page.
+        return left && right && bottom - top <= 300;
+    }
+
     /// <summary>On a single page, short text far below everything else is its footer.</summary>
     private static void Alone(PageLayout page, List<Segment> segments, List<TextLine> footer)
     {
         var lines = Letters.Lines(segments);
         if (lines.Count < 3 || lines[^1] is var last && (last.Baseline < page.Size.Height * 0.88 || last.Top - lines[^2].Baseline < last.Size * 1.2)) return;
+        if (InGrid(page, last)) return;
         footer.Add(last);
         segments.RemoveAll(last.Parts.Contains);
     }

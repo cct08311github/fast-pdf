@@ -285,7 +285,13 @@ public sealed class WordTests
             string.Concat(r.Cells.SelectMany(c => c.Text).Select(p => p.Text))));
     }
 
-    private static async Task<XElement> TableAcrossPages(params (string Left, string Right, string Font)[][] pages)
+    private static async Task<XElement> TableAcrossPages(params (string Left, string Right, string Font)[][] pages) =>
+        Assert.Single(await TablesAt(500, pages));
+
+    private static Task<List<XElement>> TablesAt(int bottom, params (string Left, string Right, string Font)[][] pages) =>
+        TablesAt([.. Enumerable.Repeat(bottom, pages.Length)], pages);
+
+    private static async Task<List<XElement>> TablesAt(int[] bottoms, params (string Left, string Right, string Font)[][] pages)
     {
         static byte[] Bytes(string s) => System.Text.Encoding.Latin1.GetBytes(s);
         var kids = string.Join(' ', pages.Select((_, i) => $"{7 + 2 * i} 0 R"));
@@ -303,8 +309,9 @@ public sealed class WordTests
         {
             var page = 7 + 2 * i;
             var rows = pages[i];
-            var top = 500 + 50 * rows.Length;
-            var content = $"1 w 72 500 320 {top - 500} re S 232 500 m 232 {top} l S\n";
+            var bottom = bottoms[i];
+            var top = bottom + 50 * rows.Length;
+            var content = $"1 w 72 {bottom} 320 {top - bottom} re S 232 {bottom} m 232 {top} l S\n";
             for (var r = 0; r < rows.Length; r++)
             {
                 var y = top - 50 * r;
@@ -324,9 +331,51 @@ public sealed class WordTests
             Assert.Equal(pages.Length, word.Summary.Pages);
             Assert.Empty(word.Summary.DamagedPages);
             Assert.Empty(word.Summary.PicturePages);
-            return Assert.Single(word.Tables);
+            return word.Tables.ToList();
         }
         finally { await doc.CloseAsync(); }
+    }
+
+    [Theory]
+    [InlineData(630)]
+    [InlineData(30)]
+    public async Task Repeated_grid_rows_at_the_page_edges_stay_in_the_table(int bottom)
+    {
+        var table = Assert.Single(await TablesAt(bottom,
+            [("123", "456", "F"), ("789", "012", "F")],
+            [("123", "456", "F"), ("790", "013", "F")]));
+        Assert.Equal<string[][]>([["123", "456"], ["789", "012"], ["123", "456"], ["790", "013"]], Cells(table));
+        Assert.Empty(table.Descendants(W + "tblHeader"));
+    }
+
+    [Fact]
+    public async Task A_grid_can_continue_at_the_top_without_repeating_the_first_row()
+    {
+        var table = Assert.Single(await TablesAt([30, 630],
+            [("Alpha", "12", "F"), ("Beta", "34", "F")],
+            [("Delta", "56", "F"), ("Total", "102", "B")]));
+        Assert.Equal<string[][]>([["Alpha", "12"], ["Beta", "34"], ["Delta", "56"], ["Total", "102"]], Cells(table));
+    }
+
+    [Fact]
+    public async Task The_last_row_of_a_single_page_grid_is_not_a_footer()
+    {
+        var table = Assert.Single(await TablesAt(30,
+            [("Alpha", "12", "F"), ("Beta", "34", "F"), ("Total", "46", "F")]));
+        Assert.Equal<string[][]>([["Alpha", "12"], ["Beta", "34"], ["Total", "46"]], Cells(table));
+    }
+
+    [Theory]
+    [InlineData(500)]
+    [InlineData(30)]
+    public async Task Short_tables_with_different_headings_are_independent(int bottom)
+    {
+        var tables = await TablesAt(bottom,
+            [("Item", "Count", "B"), ("Alpha", "12", "F")],
+            [("Name", "Price", "B"), ("Alpha", "12", "F")]);
+        Assert.Collection(tables,
+            first => Assert.Equal<string[][]>([["Item", "Count"], ["Alpha", "12"]], Cells(first)),
+            second => Assert.Equal<string[][]>([["Name", "Price"], ["Alpha", "12"]], Cells(second)));
     }
 
     [Theory]

@@ -13,8 +13,12 @@ internal static class Flow
         List<Block>? before = null;
         Band? last = null;
         WordPage? previous = null;
+        var tableAtBottom = false;
         foreach (var page in pages)
         {
+            // A continuation may be consumed, so remember the position on the physical page first.
+            var reachesBottom = page.Bands.LastOrDefault()?.Columns.LastOrDefault()?.LastOrDefault() is Table end
+                && end.Area.Y + end.Area.Height > page.Size.Height * 0.75;
             for (var b = 0; b < page.Bands.Count; b++)
             {
                 var band = page.Bands[b];
@@ -31,7 +35,7 @@ internal static class Flow
                     }
                     if (c == 0 && b == 0 && last is not null && before is not null && band.Columns.Count == last.Columns.Count && Close(band, last))
                     {
-                        var joined = Join(before, column) || JoinTables(before, column);
+                        var joined = Join(before, column) || JoinTables(before, column, tableAtBottom, page.Size.Height);
                         if (joined || band.Columns.Count > 1 && Full(before, previous!)) band.Flows.Add(0);
                         // A page consisting only of the continuation now has no blocks of its own.
                         if (joined && band.Columns.Count == 1 && column.Count == 0 && before[^1] is Table) continuedTable = before;
@@ -41,6 +45,7 @@ internal static class Flow
             }
             if (page.Bands.Count == 0) (last, before) = (null, null);
             previous = page;
+            tableAtBottom = reachesBottom;
         }
     }
 
@@ -78,10 +83,14 @@ internal static class Flow
     }
 
     /// <summary>A table that goes on at the top of the next page. Its heading is not repeated in the text, because Word can show it again.</summary>
-    private static bool JoinTables(List<Block> before, List<Block> after)
+    private static bool JoinTables(List<Block> before, List<Block> after, bool atBottom, double height)
     {
         if (before.Count == 0 || after.Count == 0 || before[^1] is not Table one || after[0] is not Table two || one.Widths.Length != two.Widths.Length) return false;
         if (Math.Abs(one.Left - two.Left) > 4 || one.Widths.Zip(two.Widths).Any(w => Math.Abs(w.First - w.Second) > 4)) return false;
+        // Equal widths alone do not connect separate short tables. A repeated row is evidence of
+        // continuation, but it is not necessarily a heading.
+        if (one.Rows.Count == 0 || two.Rows.Count == 0) return false;
+        if ((!atBottom || two.Area.Y > height * 0.25) && !SameText(one.Rows[0].Cells, two.Rows[0].Cells)) return false;
         // Equal rows can be data. Establish a heading only when bold labels stand out on both pages.
         var limit = one.HeadRows > 0 ? one.HeadRows : 5;
         var headings = 0;
@@ -98,8 +107,10 @@ internal static class Flow
         static bool HasPlainText(List<Cell> row) => row.SelectMany(c => c.Text).SelectMany(p => p.Runs)
             .Any(r => !r.Look.Bold && !string.IsNullOrWhiteSpace(r.Text));
 
-        static bool SameHeading(List<Cell> first, List<Cell> next) => first.Count > 0 && first.Count == next.Count && first.Zip(next).All(pair =>
-            pair.First.Column == pair.Second.Column && pair.First.Span == pair.Second.Span && Label(pair.First) && Label(pair.Second)
+        static bool SameHeading(List<Cell> first, List<Cell> next) => SameText(first, next) && first.All(Label) && next.All(Label);
+
+        static bool SameText(List<Cell> first, List<Cell> next) => first.Count > 0 && first.Count == next.Count && first.Zip(next).All(pair =>
+            pair.First.Column == pair.Second.Column && pair.First.Span == pair.Second.Span
             && pair.First.Text.Select(p => p.Text).SequenceEqual(pair.Second.Text.Select(p => p.Text)));
 
         // Bold codes and values, including superscripts, may identify a record.
