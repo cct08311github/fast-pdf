@@ -27,11 +27,11 @@ public sealed class OddFileTests : IDisposable
         return PdfDocument.OpenAsync(path);
     }
 
-    private Task<PdfDocument> OpenWithCharacter(string character)
+    private Task<PdfDocument> OpenWithCharacter(string character, string suffix = "")
     {
         var hex = Convert.ToHexString(Encoding.BigEndianUnicode.GetBytes(character));
         var map = $"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /A def /CMapType 2 def\n1 begincodespacerange <00> <FF> endcodespacerange\n1 beginbfchar <41> <{hex}> endbfchar\nendcmap end end";
-        return Open("", new() { [6] = Stream("", map) }, "BT /F 18 Tf 20 150 Td (xyA) Tj ET", "/ToUnicode 6 0 R");
+        return Open("", new() { [6] = Stream("", map) }, $"BT /F 18 Tf 20 150 Td (xyA{suffix}) Tj ET", "/ToUnicode 6 0 R");
     }
 
     [Fact]
@@ -54,14 +54,16 @@ public sealed class OddFileTests : IDisposable
     [InlineData("\uFAD7", "\U00027ED3")]
     public async Task Compatibility_ideographs_match_in_search_and_comparison(string compatibility, string unified)
     {
-        var first = await OpenWithCharacter(compatibility);
+        var first = await OpenWithCharacter(compatibility, "z");
         PdfDocument? second = null;
         try
         {
-            second = await OpenWithCharacter(unified);
+            second = await OpenWithCharacter(unified, "z");
             await Assert.MultipleAsync(
                 () => CheckHit(first, unified, compatibility),
                 () => CheckHit(second, compatibility, unified),
+                () => CheckHit(first, unified + "z", compatibility + "z"),
+                () => CheckHit(second, compatibility + "z", unified + "z"),
                 async () =>
                 {
                     var result = await Comparison.RunAsync(first, second, ct: TestContext.Current.CancellationToken);
@@ -96,19 +98,55 @@ public sealed class OddFileTests : IDisposable
     }
 
     [Fact]
-    public async Task A_compatibility_ideograph_adds_no_digit_to_the_folder_search_cache()
+    public async Task A_compatibility_ideograph_does_not_shift_a_change_after_it()
     {
-        var doc = await OpenWithCharacter("\uFAD6");
-        var path = doc.FilePath;
-        await doc.CloseAsync();
-        var search = new FolderSearch();
-        foreach (var query in new[] { "0", "\U00025CD0", "0" })
+        var first = await OpenWithCharacter("\uFAD6", "z");
+        PdfDocument? second = null;
+        try
         {
-            var files = await search.SearchAsync(query, [path]).ToListAsync();
-            var file = Assert.Single(files);
-            Assert.Null(file.Problem);
-            if (query == "0") Assert.Empty(file.Hits);
-            else Assert.Single(file.Hits);
+            second = await OpenWithCharacter("\U00025CD0", "w");
+            var result = await Comparison.RunAsync(first, second, ct: TestContext.Current.CancellationToken);
+            var diff = Assert.Single(result.Differences);
+            Assert.Equal((DifferenceKind.Changed, "z", "w"), (diff.Kind, diff.OldText, diff.NewText));
+            await CheckPosition(first, "z", Assert.Single(diff.Old));
+            await CheckPosition(second, "w", Assert.Single(diff.New));
+        }
+        finally
+        {
+            await first.CloseAsync();
+            if (second is not null) await second.CloseAsync();
+        }
+
+        static async Task CheckPosition(PdfDocument doc, string letter, DifferencePlace place)
+        {
+            var hit = Assert.Single((await doc.SearchPageAsync(0, letter)).Hits);
+            Assert.Equal(letter, hit.Snippet.Substring(hit.MatchStart, hit.MatchLength));
+            Assert.Equal(0, place.Page);
+            Assert.Equal(Assert.Single(hit.Rects), Assert.Single(place.Rects));
+        }
+    }
+
+    [Theory]
+    [InlineData("\uFAD6", "\U00025CD0", "0")]
+    [InlineData("\uFA6C", "\U000242EE", "e")]
+    public async Task Compatibility_ideographs_add_no_extra_text_to_the_folder_search_cache(string compatibility, string unified, string extra)
+    {
+        await CheckCache(compatibility, unified);
+        await CheckCache(unified, compatibility);
+
+        async Task CheckCache(string original, string match)
+        {
+            var doc = await OpenWithCharacter(original);
+            var path = doc.FilePath;
+            await doc.CloseAsync();
+            var search = new FolderSearch();
+            foreach (var query in new[] { extra, match, extra })
+            {
+                var file = Assert.Single(await search.SearchAsync(query, [path]).ToListAsync());
+                Assert.Null(file.Problem);
+                if (query == extra) Assert.Empty(file.Hits);
+                else Assert.Single(file.Hits);
+            }
         }
     }
 
