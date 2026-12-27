@@ -16,7 +16,7 @@ internal static partial class Repeating
         for (var i = 0; i < pages.Count; i++)
             foreach (var line in Letters.Lines(segments[i]))
                 if (line.Baseline < pages[i].Size.Height * 0.13 || line.Baseline > pages[i].Size.Height * 0.87)
-                    if (line.Text.Length > 7 && !line.Text.Any(char.IsLetterOrDigit) && !InGrid(pages[i], line)) segments[i].RemoveAll(line.Parts.Contains);
+                    if (line.Text.Length > 7 && !line.Text.Any(char.IsLetterOrDigit) && !InGrid(pages[i], line, segments[i])) segments[i].RemoveAll(line.Parts.Contains);
         if (pages.Count == 1) Alone(pages[0], segments[0], result[0].Footer);
         if (pages.Count < 2) return result;
         foreach (var top in new[] { true, false })
@@ -34,7 +34,7 @@ internal static partial class Repeating
             for (var i = 0; i < candidates.Length; i++)
             {
                 // Only from the edge inwards, so that text of the page itself is never taken from the middle.
-                var found = candidates[i].TakeWhile(l => counts[Key(l)] >= needed && !InGrid(pages[i], l)).ToList();
+                var found = candidates[i].TakeWhile(l => counts[Key(l)] >= needed && !InGrid(pages[i], l, segments[i])).ToList();
                 if (!top) found.Reverse();
                 var taken = found.SelectMany(l => l.Parts).ToHashSet();
                 segments[i].RemoveAll(taken.Contains);
@@ -46,24 +46,49 @@ internal static partial class Repeating
         static string Key(TextLine line) => $"{Number.Replace(line.Text, "#")}|{line.Baseline / 6:0}";
     }
 
-    // A single box can be a running head, even on a framed page. Look for an adjacent
-    // row sharing a divider. Open-sided tables need no vertical border.
-    private static bool InGrid(PageLayout page, TextLine line)
+    // A box can be a running head. Look for a shared divider and an occupied row next to
+    // it, not just another rule somewhere inside the page frame.
+    private static bool InGrid(PageLayout page, TextLine line, List<Segment> segments)
     {
+        const double near = 2.5;
         return HasRows(line.Parts[0].Middle) || line.Parts.Count > 1 && HasRows(line.Parts[^1].Middle);
 
         bool HasRows(double x)
         {
-            double top = double.NegativeInfinity, bottom = double.PositiveInfinity;
-            foreach (var rule in page.Rules)
+            Rule? top = null, bottom = null;
+            foreach (var r in page.Rules)
             {
-                if (!rule.IsLevel || rule.X1 >= x || rule.X2 <= x) continue;
-                if (rule.Y1 < line.Baseline) top = Math.Max(top, rule.Y1);
-                else bottom = Math.Min(bottom, rule.Y1);
+                if (!r.IsLevel || r.X1 >= x || r.X2 <= x) continue;
+                if (r.Y1 < line.Baseline)
+                {
+                    if (top is null || r.Y1 > top.Value.Y1) top = r;
+                }
+                else if (bottom is null || r.Y1 < bottom.Value.Y1) bottom = r;
             }
-            if (bottom - top > 300) return false;
-            return page.Rules.Any(r => r.IsLevel && r.X1 < x && r.X2 > x
-                && (top - r.Y1 is > 3 and <= 300 || r.Y1 - bottom is > 3 and <= 300));
+            return top is { } upper && Adjacent(upper, bottom, -1) || bottom is { } lower && Adjacent(lower, top, 1);
+        }
+
+        bool Adjacent(Rule divider, Rule? outer, int direction)
+        {
+            // An internal column crossing the divider suffices even if a page break
+            // left the top or bottom border open. Ignore the sides of the page frame.
+            if (page.Rules.Any(r => !r.IsLevel && r.X1 > divider.X1 + near && r.X1 < divider.X2 - near
+                && r.Y1 < Math.Min(line.Baseline, divider.Y1 - near) && r.Y2 > Math.Max(line.Baseline, divider.Y1 + near))) return true;
+            if (outer is not { } border || !Aligned(border)) return false;
+            var height = Math.Abs(border.Y1 - divider.Y1);
+            if (height is < 3 or > 300) return false;
+            var gap = double.PositiveInfinity;
+            foreach (var r in page.Rules)
+            {
+                if (!r.IsLevel || !Aligned(r)) continue;
+                var delta = direction * (r.Y1 - divider.Y1);
+                if (delta > near) gap = Math.Min(delta, gap);
+            }
+            return gap >= height * 0.6 && gap <= height * 1.6 && segments.Any(s =>
+                s.Middle > divider.X1 && s.Middle < divider.X2 && direction * (s.Baseline - divider.Y1) > 0
+                && direction * (s.Baseline - divider.Y1) < gap);
+
+            bool Aligned(Rule rule) => Math.Abs(rule.X1 - divider.X1) <= near && Math.Abs(rule.X2 - divider.X2) <= near;
         }
     }
 
@@ -72,7 +97,7 @@ internal static partial class Repeating
     {
         var lines = Letters.Lines(segments);
         if (lines.Count < 3 || lines[^1] is var last && (last.Baseline < page.Size.Height * 0.88 || last.Top - lines[^2].Baseline < last.Size * 1.2)) return;
-        if (InGrid(page, last)) return;
+        if (InGrid(page, last, segments)) return;
         footer.Add(last);
         segments.RemoveAll(last.Parts.Contains);
     }

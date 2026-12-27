@@ -92,9 +92,10 @@ internal static class Flow
         if (one.Rows.Count == 0 || two.Rows.Count == 0) return false;
         var first = one.Rows[0].Cells;
         var next = two.Rows[0].Cells;
-        var matches = SameText(first, next) && first.Any(c => c.Text.Any(p => !string.IsNullOrWhiteSpace(p.Text)));
+        var matches = SameText(first, next) && first.Any(Filled);
         if (!matches && (!atBottom || two.Area.Y > height * 0.25
-            || two.Rows.Count > 1 && Labels(next) && HasPlainText(two.Rows[1].Cells))) return false;
+            || two.Rows.Count > 1 && Labels(first) && Labels(next) && HasPlainText(two.Rows[1].Cells)
+                && first.Select(Filled).SequenceEqual(next.Select(Filled)))) return false;
         // Matching bold text can be data too. Only a visibly grouped title provides evidence
         // that the labels below it also belong to the heading.
         var limit = one.HeadRows > 0 ? one.HeadRows : 5;
@@ -122,15 +123,10 @@ internal static class Flow
             pair.First.Column == pair.Second.Column && pair.First.Span == pair.Second.Span
             && pair.First.Text.Select(p => p.Text).SequenceEqual(pair.Second.Text.Select(p => p.Text)));
 
-        static bool Group(Table table, int i)
-        {
-            var above = table.Rows[i - 1].Cells;
-            var below = table.Rows[i].Cells;
-            return above.Count < below.Count || Size(above) > Size(below) * 1.1;
+        static bool Filled(Cell cell) => cell.Text.Any(p => !string.IsNullOrWhiteSpace(p.Text));
 
-            static double Size(List<Cell> cells) => cells.SelectMany(c => c.Text).SelectMany(p => p.Runs)
-                .Where(r => !string.IsNullOrWhiteSpace(r.Text)).Max(r => r.Look.Size);
-        }
+        static bool Group(Table table, int i) => table.Rows[i - 1].Cells.Count < table.Rows[i].Cells.Count
+            && table.Rows[i - 1].Cells.Any(c => c.Span > 1);
 
         // A blank corner or a % column is common. Require a letter somewhere, no numeric
         // codes (including superscripts) and no cells that continue into the next row.
