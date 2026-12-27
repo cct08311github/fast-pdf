@@ -6,15 +6,16 @@ Codex 直接讀這份檔案；Claude Code 經由 `CLAUDE.md` 讀同一份。只�
 
 Windows 用的 PDF 閱讀與編輯工具。.NET 10、Avalonia、Native AOT；PDFium 負責顯示，qpdf 負責頁面與內容。專案內容、資料安全的規則與限制見 [README](README.md)。
 
-**主責：** Codex（排在 fast-files 與 fast-edit 之後）
+**主責：** Codex（2026-12-27 起額度用完，由 Claude 接手，直到使用者說 Codex 回來）
 
-**工作分支：** [#22](https://github.com/cct08311github/fast-pdf/issues/22) 合併前為 `codex/22-han-folding`，合併後以 `main` 為準。
+**工作分支：** [#22](https://github.com/cct08311github/fast-pdf/issues/22) 合併前為 `claude/project-thread-1xgwqz`，合併後以 `main` 為準。
 
-**現況與下一步：** [docs/HANDOFF.md](docs/HANDOFF.md)
+**現況與下一步：** [docs/HANDOFF.md](docs/HANDOFF.md)，以前的紀錄在 [docs/history.md](docs/history.md)
 
 ## 建置與測試
 
 - 測試：`dotnet test --project tests/FastPdf.Tests`（需要 .NET SDK 10.0.1xx，見 `global.json`）。頁面工具與文字辨識的測試要設環境變數，否則會略過，見 README。
+- Linux 雲端環境：`apt-get install dotnet-sdk-10.0`（10.0.116 可通過鎖定還原），qpdf 用官方發佈的 12.4.4 Linux 版，放在 `artifacts/tools/`。
 - 還原套件：`dotnet restore FastPdf.slnx --locked-mode`。
 - 正式建置與操作檢查只能在 Windows：`./tools/pack.ps1`、`./tools/check-windows.ps1`。沒有 Windows 時，開 PR 讓 GitHub Actions 檢查。
 - **合併到 `main` 時，若 `Directory.Build.props` 的 `Version` 是新的，會自動發佈。** 審查沒完成前不要改版本號再合併。
