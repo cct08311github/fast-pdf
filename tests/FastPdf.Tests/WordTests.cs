@@ -159,9 +159,7 @@ public sealed class WordTests
     [InlineData(163.75, -1)]
     public void A_word_at_a_horizontal_rule_belongs_to_exactly_one_place(double baseline, int row)
     {
-        var font = new TextLook("Helvetica", 10, false, false, default);
-        var probe = new Segment([new Glyph("X", 60, 70, baseline, font)]);
-        var text = new List<Segment> { probe, new([new Glyph("A", 60, 70, 117, font)]) };
+        var text = new List<Segment> { Label("X", 60, baseline), Label("A", 60, 117) };
         var table = TableFinder.FromRules([
             new(50, 100, 150, 100, 1, default), new(50, 130, 150, 130, 1, default),
             new(50, 160, 150, 160, 1, default), new(50, 100, 50, 160, 1, default),
@@ -175,6 +173,52 @@ public sealed class WordTests
             var cell = Assert.Single(table.Rows[i].Cells);
             Assert.Equal(i == row ? 1 : 0, cell.Text.Sum(p => p.Text.Count(c => c == 'X')));
         }
+    }
+
+    private static List<Rule> Box() =>
+    [
+        new(50, 100, 150, 100, 1, default), new(50, 190, 150, 190, 1, default),
+        new(50, 100, 50, 190, 1, default), new(150, 100, 150, 190, 1, default),
+    ];
+
+    private static Segment Label(string text, double x, double baseline) =>
+        new([new Glyph(text, x, x + 10, baseline, new TextLook("Helvetica", 10, false, false, default))]);
+
+    [Fact]
+    public void A_box_beside_its_label_is_a_field_not_a_table()
+    {
+        var text = new List<Segment> { Label("L", 20, 104), Label("A", 60, 104) };
+        Assert.Null(TableFinder.FromRules(Box(), text, []));
+        Assert.Equal(["L", "A"], text.Select(s => s.Text));
+    }
+
+    [Fact]
+    public void An_empty_box_does_not_take_text_from_above_or_below()
+    {
+        var text = new List<Segment> { Label("T", 70, 101), Label("N", 70, 195) };
+        Assert.Null(TableFinder.FromRules(Box(), text, []));
+        Assert.Equal(["T", "N"], text.Select(s => s.Text));
+    }
+
+    [Theory]
+    [InlineData(2, 1)]
+    [InlineData(3, 2)]
+    public void Only_text_inside_a_box_can_establish_a_missing_column(int lines, int columns)
+    {
+        // Two columns are inferred from at least three lines. The title must not count as one.
+        var text = new List<Segment> { Label("T", 60, 102), Label("U", 130, 102) };
+        for (var i = 0; i < lines; i++)
+        {
+            text.Add(Label("L", 60, 120 + 20 * i));
+            text.Add(Label("R", 130, 120 + 20 * i));
+        }
+        var table = TableFinder.FromRules(Box(), text, []);
+        Assert.NotNull(table);
+        Assert.Equal(columns, table.Widths.Length);
+        Assert.Equal(["T", "U"], text.Select(s => s.Text));
+        var exported = string.Concat(table.Rows.SelectMany(r => r.Cells).SelectMany(c => c.Text).Select(p => p.Text));
+        Assert.Equal(lines, exported.Count(c => c == 'L'));
+        Assert.Equal(lines, exported.Count(c => c == 'R'));
     }
 
     [Fact]

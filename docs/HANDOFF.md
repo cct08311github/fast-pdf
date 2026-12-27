@@ -1,12 +1,12 @@
 # FastPdf 交接
 
-**接力棒：** 進行中。Codex（2026-12-27 10:05 UTC+8）在 `codex/22-han-folding` 處理 [#22](https://github.com/cct08311github/fast-pdf/issues/22) 的七個相容漢字搜尋與比對修正。從 1.8.1 的 `eed2a58` 開始。
+**接力棒：** 可接手。Codex（2026-12-27 00:44 UTC+8）完成 [#20](https://github.com/cct08311github/fast-pdf/issues/20) 的 1.8.1 本機錯誤與非預期結束紀錄。合併前看 [PR #21](https://github.com/cct08311github/fast-pdf/pull/21) 的 `codex/20-local-diagnostics`，合併後從 `main` 接手。
 
 最後更新於 2026-12-27，Codex。接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。
 
 ## 現況
 
-- [#25](https://github.com/cct08311github/fast-pdf/issues/25) 的 `codex/25-word-table-text` 統一以同一位置判定表格與儲存格的上下界。表外的標題和附註交回段落處理。舊程式在 9 項新測試中有 5 項失敗，修正後 9 項及全部 22 項 Word 測試通過。合成 PDF 的內容未變，已核對輸出 DOCX 的段落及表格，未在 Microsoft Word 實機開啟。macOS 分批執行 330 項，201 通過、3 失敗、126 略過。原有 321 項逐項結果與 1.8.1 一致。
+- [#25](https://github.com/cct08311github/fast-pdf/issues/25) 的 `codex/25-word-table-text` 以同一位置判定表格與儲存格的上下界。表外的標題和附註交回段落處理。首輪 9 項新測試在舊程式有 5 項失敗，補足單格、空表與推斷欄位後，新增 13 項及全部 26 項 Word 測試通過。合成 PDF 的內容未變，已核對輸出 DOCX 的段落及表格，未在 Microsoft Word 實機開啟。macOS 分批執行 334 項，205 通過、3 失敗、126 略過。原有 321 項逐項結果與 1.8.1 一致。
 
 - 1.8.1 從 [1.8.0](https://github.com/cct08311github/fast-pdf/releases/tag/v1.8.0)（`aff9db9`）接續。1.8.0 的工具互開及固定的共用庫提交維持不變。發佈與正式下載核對結果見 [#20](https://github.com/cct08311github/fast-pdf/issues/20)。
 - 遇到錯誤時，使用「⋯」→「時間與錯誤紀錄」查看說明。請只取出 `%LOCALAPPDATA%\FastPdf\errors.log` 及需要時的 `errors.previous.log`，每份上限 256 KiB。一般取消和密碼提示不算錯誤。使用者資料夾還有開檔歷史，不能整個傳送。
