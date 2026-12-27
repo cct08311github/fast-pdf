@@ -56,7 +56,7 @@ Native AOT 必須在 Windows 上建置，需要 Visual Studio 的 C++ 工具。�
 
 `dotnet test --project tests/FastPdf.Tests` 執行測試。頁面工具與編輯的測試需要環境變數 `FASTPDF_TEST_QPDF` 指向 qpdf 執行檔，文字辨識的測試另外需要 `FASTPDF_TEST_OCR` 指向模型資料夾（`tools/pack.ps1` 產生的 `artifacts/FastPdf/ocr`）。沒有設定時會略過。
 
-每個 pull request 由 GitHub Actions 建置並檢查。檢查會在同一台 Windows 主機交替啟動 1.8.0 與候選版，分別量測一般與顯示卡繪製模式開啟 300 頁文件的時間。每個版本、每種模式各量 21 次。原始時間、中位數與候選版首頁預讀使用次數在 `check-results` 的 `startup.txt`，測試用成品在 `FastPdf-win-x64`。
+每個 pull request 由 GitHub Actions 建置並檢查。檢查會在同一台 Windows 主機交替啟動 1.8.1 與候選版，分別量測一般與顯示卡繪製模式開啟 300 頁文件的時間。每個版本、每種模式各量 21 次。原始時間、中位數與候選版首頁預讀使用次數在 `check-results` 的 `startup.txt`，測試用成品在 `FastPdf-win-x64`。
 
 ## 發佈新版
 

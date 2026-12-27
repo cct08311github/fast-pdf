@@ -6,6 +6,9 @@
 
 ## 現況
 
+- 1.8.2 從 [1.8.1](https://github.com/cct08311github/fast-pdf/releases/tag/v1.8.1)（`eed2a58`）接續。以 Python 的 Unicode 16.0.0 資料執行 `python3 tools/make-folding.py` 產生字表。七個相容漢字的替代字超出基本多文種平面，C# 需要八位數的 `\U` 跳脫序列。2,241 筆中僅這七筆變更，搜尋與比對共用同一張表。
+- `08a800c` 新增七組雙向搜尋與文字比對、原字位置及資料夾快取測試。舊表九項失敗，重新產生後九項全過。macOS arm64 以同版 PDFium 和固定順序逐項比對，原有 321 項與 1.8.1 一致（3 項失敗、126 項略過）。
+
 - 1.8.1 從 [1.8.0](https://github.com/cct08311github/fast-pdf/releases/tag/v1.8.0)（`aff9db9`）接續。1.8.0 的工具互開及固定的共用庫提交維持不變。發佈與正式下載核對結果見 [#20](https://github.com/cct08311github/fast-pdf/issues/20)。
 - 遇到錯誤時，使用「⋯」→「時間與錯誤紀錄」查看說明。請只取出 `%LOCALAPPDATA%\FastPdf\errors.log` 及需要時的 `errors.previous.log`，每份上限 256 KiB。一般取消和密碼提示不算錯誤。使用者資料夾還有開檔歷史，不能整個傳送。
 - `ProblemLog` 只記錄 UTC 時間、版本、階段、例外類型或數值代碼和可取得的堆疊位置。致命例外同步寫入，程式無法執行處理常式時，下次開啟可能只有 `Interrupted` 和前次啟動時間。不能據此判斷是斷電、強制關閉或哪個元件故障。經 UAC 提權時不寫入這份日誌。無寫入權限、磁碟已滿、寫入鎖逾時或啟動過早中止時可能沒有紀錄。

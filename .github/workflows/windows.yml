@@ -59,9 +59,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $file = 'FastPdf-1.8.0-win-x64.zip'
-          gh release download v1.8.0 --pattern $file --dir artifacts/reference
-          if ($LASTEXITCODE -ne 0 -or (Get-FileHash "artifacts/reference/$file").Hash -ne '7779957d27865f4e90e36e7c01f3279f0a9221460c45baf39a60706125016f2d') {
+          $file = 'FastPdf-1.8.1-win-x64.zip'
+          gh release download v1.8.1 --pattern $file --dir artifacts/reference
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash "artifacts/reference/$file").Hash -ne 'a1cd5ebc03ed82585e108cf10184bbcee148f5a0fd4ef957b2adadd030c12666') {
             throw 'The reference download does not match the release.'
           }
           Expand-Archive "artifacts/reference/$file" -DestinationPath artifacts/reference
