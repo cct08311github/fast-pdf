@@ -46,29 +46,25 @@ internal static partial class Repeating
         static string Key(TextLine line) => $"{Number.Replace(line.Text, "#")}|{line.Baseline / 6:0}";
     }
 
-    // Repeated grid cells must stay in their rows, even when all that changes is a number.
+    // A single box can be a running head, even on a framed page. Look for an adjacent
+    // row sharing a divider. Open-sided tables need no vertical border.
     private static bool InGrid(PageLayout page, TextLine line)
     {
-        var x = line.Parts[0].Middle;
-        double top = double.NegativeInfinity, bottom = double.PositiveInfinity;
-        var left = false;
-        var right = false;
-        foreach (var rule in page.Rules)
+        return HasRows(line.Parts[0].Middle) || line.Parts.Count > 1 && HasRows(line.Parts[^1].Middle);
+
+        bool HasRows(double x)
         {
-            if (rule.IsLevel)
+            double top = double.NegativeInfinity, bottom = double.PositiveInfinity;
+            foreach (var rule in page.Rules)
             {
-                if (rule.X1 >= x || rule.X2 <= x) continue;
+                if (!rule.IsLevel || rule.X1 >= x || rule.X2 <= x) continue;
                 if (rule.Y1 < line.Baseline) top = Math.Max(top, rule.Y1);
                 else bottom = Math.Min(bottom, rule.Y1);
             }
-            else if (rule.Y1 < line.Baseline && rule.Y2 > line.Baseline)
-            {
-                if (rule.X1 < x) left = true;
-                if (rule.X1 > x) right = true;
-            }
+            if (bottom - top > 300) return false;
+            return page.Rules.Any(r => r.IsLevel && r.X1 < x && r.X2 > x
+                && (top - r.Y1 is > 3 and <= 300 || r.Y1 - bottom is > 3 and <= 300));
         }
-        // Exclude a frame around the whole page.
-        return left && right && bottom - top <= 300;
     }
 
     /// <summary>On a single page, short text far below everything else is its footer.</summary>

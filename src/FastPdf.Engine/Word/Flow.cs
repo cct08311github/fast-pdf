@@ -90,14 +90,23 @@ internal static class Flow
         // Equal widths alone do not connect separate short tables. A repeated row is evidence of
         // continuation, but it is not necessarily a heading.
         if (one.Rows.Count == 0 || two.Rows.Count == 0) return false;
-        if ((!atBottom || two.Area.Y > height * 0.25) && !SameText(one.Rows[0].Cells, two.Rows[0].Cells)) return false;
-        // Equal rows can be data. Establish a heading only when bold labels stand out on both pages.
+        var first = one.Rows[0].Cells;
+        var next = two.Rows[0].Cells;
+        var matches = SameText(first, next) && first.Any(c => c.Text.Any(p => !string.IsNullOrWhiteSpace(p.Text)));
+        if (!matches && (!atBottom || two.Area.Y > height * 0.25
+            || two.Rows.Count > 1 && Labels(next) && HasPlainText(two.Rows[1].Cells))) return false;
+        // Matching bold text can be data too. Only a visibly grouped title provides evidence
+        // that the labels below it also belong to the heading.
         var limit = one.HeadRows > 0 ? one.HeadRows : 5;
         var headings = 0;
         while (headings < Math.Min(limit, Math.Min(one.Rows.Count, two.Rows.Count) - 1)
             && SameHeading(one.Rows[headings].Cells, two.Rows[headings].Cells)) headings++;
         if (one.HeadRows == 0 && headings > 0 && HasPlainText(one.Rows[headings].Cells) && HasPlainText(two.Rows[headings].Cells))
-            one.HeadRows = headings;
+        {
+            var established = 1;
+            while (established < headings && Group(one, established) && Group(two, established)) established++;
+            one.HeadRows = headings = established;
+        }
         // A later page can end with just the heading and a bold total. Keep partial matches as data.
         if (headings != one.HeadRows) headings = 0;
         one.Rows.AddRange(two.Rows.Skip(headings));
@@ -107,16 +116,27 @@ internal static class Flow
         static bool HasPlainText(List<Cell> row) => row.SelectMany(c => c.Text).SelectMany(p => p.Runs)
             .Any(r => !r.Look.Bold && !string.IsNullOrWhiteSpace(r.Text));
 
-        static bool SameHeading(List<Cell> first, List<Cell> next) => SameText(first, next) && first.All(Label) && next.All(Label);
+        static bool SameHeading(List<Cell> first, List<Cell> next) => SameText(first, next) && Labels(first) && Labels(next);
 
         static bool SameText(List<Cell> first, List<Cell> next) => first.Count > 0 && first.Count == next.Count && first.Zip(next).All(pair =>
             pair.First.Column == pair.Second.Column && pair.First.Span == pair.Second.Span
             && pair.First.Text.Select(p => p.Text).SequenceEqual(pair.Second.Text.Select(p => p.Text)));
 
-        // Bold codes and values, including superscripts, may identify a record.
-        static bool Label(Cell cell) => !cell.StartsMerge && !cell.ContinuesAbove
-            && cell.Text.SelectMany(p => p.Runs).All(r => string.IsNullOrWhiteSpace(r.Text)
-                || r.Look.Bold && !r.Text.EnumerateRunes().Any(Rune.IsNumber))
-            && cell.Text.Any(p => p.Text.EnumerateRunes().Any(Rune.IsLetter));
+        static bool Group(Table table, int i)
+        {
+            var above = table.Rows[i - 1].Cells;
+            var below = table.Rows[i].Cells;
+            return above.Count < below.Count || Size(above) > Size(below) * 1.1;
+
+            static double Size(List<Cell> cells) => cells.SelectMany(c => c.Text).SelectMany(p => p.Runs)
+                .Where(r => !string.IsNullOrWhiteSpace(r.Text)).Max(r => r.Look.Size);
+        }
+
+        // A blank corner or a % column is common. Require a letter somewhere, no numeric
+        // codes (including superscripts) and no cells that continue into the next row.
+        static bool Labels(List<Cell> cells) => !cells.Any(c => c.StartsMerge || c.ContinuesAbove)
+            && cells.SelectMany(c => c.Text).Any(p => p.Text.EnumerateRunes().Any(Rune.IsLetter))
+            && cells.SelectMany(c => c.Text).SelectMany(p => p.Runs).All(r => string.IsNullOrWhiteSpace(r.Text)
+                || r.Look.Bold && !r.Text.EnumerateRunes().Any(Rune.IsNumber));
     }
 }
