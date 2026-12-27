@@ -32,36 +32,47 @@ internal static class PageEdges
         foreach (var kind in before.Select(g => g.Key).Union(after.Select(g => g.Key)))
         {
             List<Line> left = [.. before[kind]], right = [.. after[kind]];
-            if (Counter(left, right) is { } counter && Aligned(left, right)) known.Add(kind, counter);
+            if (Counter(left, right) is { } counter && Aligned(left, right, counter)) known.Add(kind, counter);
         }
         return (Take(old.Pages, a, known), Take(@new.Pages, b, known));
 
-        bool Aligned(List<Line> left, List<Line> right)
+        bool Aligned(List<Line> left, List<Line> right, int counter)
         {
-            // If a whole title changed it will be compared as an edge. For a shared title
-            // never lose an isolated omission, even if the document also gained a page.
-            var shared = Math.Min(old.Pages.Count, @new.Pages.Count);
-            if (left.Count == 0 || right.Count == 0 || Positions(left).SequenceEqual(Positions(right))) return true;
+            // A complete replacement is compared once as an edge. Otherwise compare
+            // the actual pages, not just the prefix shared by two differently sized files.
+            if (left.Count == 0 || right.Count == 0 || left.Count == old.Pages.Count && right.Count == @new.Pages.Count) return true;
+            if (old.Pages.Count == @new.Pages.Count && left.Select(l => l.Page).SequenceEqual(right.Select(l => l.Page))) return true;
+            if (Alternates(left) && Alternates(right) && left[0].Page == right[0].Page
+                && Math.Abs((old.Pages.Count - left[^1].Page) - (@new.Pages.Count - right[^1].Page)) <= 1)
+            {
+                // Odd and even heads must have the same partner, with no missing occurrence.
+                var side = left[0].Kind[0];
+                var p = left[0].Page;
+                var partner = oldAt[(p + 1, side)].Except(oldAt[(p, side)]).Intersect(newAt[(p + 1, side)].Except(newAt[(p, side)]));
+                return partner.Any(k => left.SkipLast(1).All(l => oldAt[(l.Page + 1, side)].Contains(k))
+                    && right.SkipLast(1).All(l => newAt[(l.Page + 1, side)].Contains(k)));
+            }
             if (!Contiguous(left) || !Contiguous(right)) return false;
-            return Boundary(left[0], right[0], -1) && Boundary(left[^1], right[^1], 1);
+            if (counter >= 0 && PageOnly(left[0].Words, counter)) return true;
 
-            IEnumerable<int> Positions(List<Line> lines) => lines.TakeWhile(l => l.Page < shared).Select(l => l.Page);
+            // Chapter boundaries can move. The words carrying this title must still be
+            // the same, in order, even if they crossed a page break. In doubt keep the row.
+            var was = left.SelectMany(l => Body(old.Pages[l.Page], old.Sizes[l.Page]));
+            var now = right.SelectMany(l => Body(@new.Pages[l.Page], @new.Sizes[l.Page]));
+            return was.Any() && was.SequenceEqual(now);
+
             static bool Contiguous(List<Line> lines) => lines.Count == lines[^1].Page - lines[0].Page + 1;
-        }
-
-        bool Boundary(Line was, Line now, int step)
-        {
-            // A run can keep its distance from either end. Inside a document of the same
-            // length a moving boundary must meet the same adjacent chapter in both versions.
-            if (was.Page == now.Page || old.Pages.Count - was.Page == @new.Pages.Count - now.Page) return true;
-            var edge = was.Kind[0];
-            var previous = oldAt[(was.Page + step, edge)].Except(oldAt[(was.Page, edge)]);
-            var current = newAt[(now.Page + step, edge)].Except(newAt[(now.Page, edge)]);
-            if (!previous.Intersect(current).Any()) return false;
-            if (old.Pages.Count != @new.Pages.Count) return true;
-            // Replacing a code on an otherwise unchanged page is not a chapter moving.
-            var page = step < 0 ? Math.Min(was.Page, now.Page) : Math.Max(was.Page, now.Page);
-            return !Body(old.Pages[page], old.Sizes[page]).SequenceEqual(Body(@new.Pages[page], @new.Sizes[page]));
+            static bool Alternates(List<Line> lines) => lines.Count >= 2 && lines.Select((l, i) => l.Page - i * 2).All(p => p == lines[0].Page);
+            static bool PageOnly(string[] words, int i)
+            {
+                for (var j = 0; j < words.Length; j++)
+                {
+                    if (j == i || !words[j].Any(char.IsDigit)) continue;
+                    if (j > 0 && words[j - 1] == "共" && j + 1 < words.Length && words[j + 1] is "頁" or "页") continue;
+                    if (j != i + 2 || !(words[j - 1] == "/" || words[j - 1].Equals("of", StringComparison.OrdinalIgnoreCase))) return false;
+                }
+                return true;
+            }
         }
 
         static IEnumerable<string> Body(PageWords page, PageSize size)
@@ -170,7 +181,9 @@ internal static class PageEdges
         // A section may restart at 1. Unexplained gaps must match exactly.
         return Counts(longer) && (Counts(shorter) || Subsequence())
             || a.Count == b.Count && a.All(l => Number(l) > 0) && a.Select(Number).SequenceEqual(b.Select(Number))
-            || Sections(a) is var count && count > 1 && count == Sections(b);
+            || Sections(a) is var count && count > 1 && count == Sections(b)
+            || shorter.Count >= 2 && longer.Count >= shorter.Count + 2 && Number(longer[shorter.Count]) == 1
+                && Sections(longer) > 1 && shorter.Select(Number).SequenceEqual(longer.Take(shorter.Count).Select(Number));
 
         static bool Page(string word) => word.Equals("Page", StringComparison.OrdinalIgnoreCase);
         int Number(Line line) => PageEdges.Number(line, i);

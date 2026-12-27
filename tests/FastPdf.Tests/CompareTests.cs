@@ -540,6 +540,57 @@ public sealed class CompareTests(ITestOutputHelper output)
         Assert.Equal(("2A", "2B", 2), (change.OldText, change.NewText, change.Old[0].Page));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Edits_or_added_pages_do_not_explain_a_changed_identifier(bool added)
+    {
+        (string, string)[] left = [("A", "ID 2A"), ("B", "ID 2A"), ("C", "ID 2A"), ("D", "ID 2B"), ("E", "ID 2B")];
+        (string, string)[] right = [.. left];
+        right[2] = (added ? "C" : "C edited", "ID 2B");
+        if (added) right = [.. right, ("F", "ID 2B")];
+        var forward = (await CompareEdges(32, left, right)).Differences;
+        var reverse = (await CompareEdges(32, right, left)).Differences;
+        Assert.Contains(forward, d => d.OldText.Contains("2A") && d.Old.Any(p => p.Page == 2));
+        Assert.Contains(reverse, d => d.NewText.Contains("2A") && d.New.Any(p => p.Page == 2));
+    }
+
+    [Fact]
+    public async Task A_front_insertion_does_not_hide_an_amount_missing_at_the_end()
+    {
+        (string, string)[] a = [("A", "Total 10"), ("B", "Total 10"), ("C", "Total 10")];
+        (string, string)[] b = [("X", "Total 10"), ("A", "Total 10"), ("B", "Total 10"), ("C", "")];
+        Assert.Contains((await CompareEdges(32, a, b)).Differences, d => d.OldText.Contains("10") && d.Old.Any(p => p.Page == 2));
+        Assert.Contains((await CompareEdges(32, b, a)).Differences, d => d.NewText.Contains("10") && d.New.Any(p => p.Page == 2));
+        (string, string)[] cover = [.. a, ("End", "")];
+        Assert.Equal("End", Assert.Single((await CompareEdges(32, a, cover)).Differences).NewText);
+    }
+
+    [Fact]
+    public async Task Alternating_heads_can_end_before_a_back_cover()
+    {
+        (string, string)[] a = [("A", "Report"), ("B", "Note"), ("C D", "Report"), ("E", "Note"), ("End", "")];
+        (string, string)[] b = [("A", "Report"), ("B", "Note"), ("C", "Report"), ("D", "Note"), ("E", "Report"), ("End", "")];
+        Assert.Empty((await CompareEdges(800, a, b)).Differences);
+        Assert.Empty((await CompareEdges(800, b, a)).Differences);
+        b[2] = ("C", "");
+        Assert.Contains((await CompareEdges(800, a, b)).Differences, d => d.OldText.Contains("Report"));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void A_complete_numbered_section_can_be_appended_or_removed(int sections)
+    {
+        var labels = Enumerable.Range(0, sections * 4 + 3).Select(i => new[] { "body", $"Page {i % 4 + 1}" }).ToArray();
+        var sizes = Enumerable.Repeat(new PageSize(595, 842), labels.Length).ToArray();
+        var a = (Pages(labels[..^3]), sizes[..^3]);
+        var b = (Pages(labels), sizes);
+        var (first, second) = PageEdges.Find(a, b);
+        var (reverse, original) = PageEdges.Find(b, a);
+        Assert.All(first.Skip.Concat(second.Skip).Concat(reverse.Skip).Concat(original.Skip), skip => Assert.True(skip[^1]));
+    }
+
     [Fact]
     public void Changing_the_offset_of_unlabeled_numbers_is_a_difference()
     {
