@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace FastPdf.Engine.Word;
 
 /// <param name="PicturePages">Pages, counted from 0, that have no text that can be read, such as scans. They are pictures in the new document.</param>
@@ -117,7 +119,8 @@ public static class WordExport
     private static double[] Headings(List<Paragraph> all, double body)
     {
         const int levels = 3, longest = 80;
-        var found = all.Where(p => !p.Bullet && p.LineCount <= 2 && p.Size >= body * 1.12 && p.Text.Length <= longest && p.Text.Any(char.IsLetter)).ToList();
+        var found = all.Where(p => !p.Bullet && p.LineCount <= 2 && p.Size >= body * 1.12 &&
+            p.Text.Length <= 2 * longest && p.Text.EnumerateRunes().Count() <= longest && p.Text.EnumerateRunes().Any(Rune.IsLetter)).ToList();
         var sizes = found.Select(p => p.Size).Distinct().OrderDescending().Take(levels).ToArray();
         foreach (var paragraph in found) paragraph.Heading = Array.IndexOf(sizes, paragraph.Size) + 1;
         return sizes;

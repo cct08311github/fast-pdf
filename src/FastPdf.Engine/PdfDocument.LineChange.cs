@@ -37,7 +37,7 @@ public sealed partial class PdfDocument
         private DrawOperator[]? _ready;
         private int _used;
         private nint[] _objects = [];
-        private Dictionary<nint, List<(uint Unicode, double X, double Y)>> _characters = [];
+        private Dictionary<nint, ObjectCharacters> _characters = [];
 
         /// <summary>The only place that may look different afterwards.</summary>
         public PageRect Area { get; private set; } = line.Bounds;
@@ -120,6 +120,8 @@ public sealed partial class PdfDocument
                 return shift;
             }
 
+            // Do not retype a supplementary character when the source codes are ambiguous.
+            if (glyphs.Codes is null && part.Text.Any(char.IsSurrogate)) throw new ContentChangeException(NotSafe);
             var codes = FontOf(part.Index);
             var font = FontHandleOf(part);
             double Advance(byte[] code, uint unicode) =>
@@ -232,6 +234,7 @@ public sealed partial class PdfDocument
             TextElement[] tail = op.Text.All(IsRoom) ? [] : [.. op.Text.Reverse().TakeWhile(IsRoom).Reverse()];
             var unclear = new Glyphs(op, null, lead, tail);
             if (!_characters.TryGetValue(_objects[index], out var characters)) return unclear;
+            if (characters.HasSplitPair) throw new ContentChangeException(NotSafe);
             CheckDirection(index, characters);
             var size = CodeSizeOf(op, characters);
             if (size == 0 || CodeSizeOf(index) is var usual && usual != Mixed && usual != size) return unclear;
@@ -256,8 +259,9 @@ public sealed partial class PdfDocument
         private const int Mixed = -1;
 
         /// <summary>The size with which each character of an operator has its own code, or 0.</summary>
-        private static int CodeSizeOf(DrawOperator op, List<(uint Unicode, double X, double Y)> characters)
+        private static int CodeSizeOf(DrawOperator op, ObjectCharacters characters)
         {
+            if (characters.HasSplitPair) return 0;
             var total = op.Text.Sum(e => e.Text?.Length ?? 0);
             var size = characters.Count == total ? 1 : characters.Count * 2 == total ? 2 : 0;
             if (size == 0 || op.Text.Any(e => e.Text is { } t && t.Length % size != 0)) return 0;

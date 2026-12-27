@@ -55,6 +55,114 @@ public sealed class WordTests
         finally { await doc.CloseAsync(); }
     }
 
+    private static async Task WithMappedText(string map, string content, Func<PdfDocument, Task> check)
+    {
+        static byte[] Bytes(string s) => System.Text.Encoding.Latin1.GetBytes(s);
+        var pdf = MadeFile.Pdf(new()
+        {
+            [1] = Bytes("<< /Type /Catalog /Pages 2 0 R >>"),
+            [2] = Bytes("<< /Type /Pages /Count 1 /Kids [3 0 R] >>"),
+            [3] = Bytes("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F 4 0 R >> >> /Contents 5 0 R >>"),
+            [4] = Bytes("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /ToUnicode 6 0 R >>"),
+            [5] = MadeFile.Stream("", Bytes(content)),
+            [6] = MadeFile.Stream("", Bytes("/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /A def /CMapType 2 def " +
+                $"1 begincodespacerange <00> <FF> endcodespacerange {map} endcmap end end")),
+        });
+        var path = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.pdf");
+        try
+        {
+            await File.WriteAllBytesAsync(path, pdf, TestContext.Current.CancellationToken);
+            var doc = await PdfDocument.OpenAsync(path);
+            try { await check(doc); }
+            finally { await doc.CloseAsync(); }
+            Assert.Equal(pdf, await File.ReadAllBytesAsync(path, TestContext.Current.CancellationToken));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Theory]
+    [InlineData("\uFA6C", "\U000242EE")]
+    [InlineData("\uFACF", "\U0002284A")]
+    [InlineData("\uFAD0", "\U00022844")]
+    [InlineData("\uFAD1", "\U000233D5")]
+    [InlineData("\uFAD5", "\U00025249")]
+    [InlineData("\uFAD6", "\U00025CD0")]
+    [InlineData("\uFAD7", "\U00027ED3")]
+    public Task Word_and_editable_text_keep_the_original_ideographs(string compatibility, string supplementary)
+    {
+        static string Hex(string s) => System.Convert.ToHexString(System.Text.Encoding.BigEndianUnicode.GetBytes(s));
+        return WithMappedText($"2 beginbfchar <41> <{Hex(compatibility)}> <42> <{Hex(supplementary)}> endbfchar",
+            "BT /F 20 Tf 96 500 Td (xABy) Tj ET", async doc =>
+            {
+                var expected = $"x{compatibility}{supplementary}y";
+                var line = Assert.Single((await doc.GetContentAsync(0)).Lines);
+                Assert.Equal(expected, line.Text);
+                Assert.Equal([(0, 0), (0, 1), (0, 2), (0, 2), (0, 3)], line.Map);
+                var glyphs = (await doc.ReadLayoutAsync(0)).Glyphs;
+                Assert.Equal(["x", compatibility, supplementary, "y"], glyphs.Select(g => g.Text));
+                var g = glyphs[2];
+                Assert.True(g.X > glyphs[1].X && g.Right > g.X && g.X < glyphs[3].X);
+                var point = ((g.X + glyphs[3].X) / 2, g.Baseline - 6);
+                var selected = await doc.SelectTextAsync(0, point, point);
+                Assert.NotNull(selected);
+                Assert.Equal(supplementary, await doc.GetTextAsync(selected));
+                var word = await Convert(doc);
+                Assert.Empty(word.Summary.PicturePages);
+                Assert.Empty(word.Summary.DamagedPages);
+                Assert.Equal(expected, word.Text);
+            });
+    }
+
+    [Fact]
+    public Task Ideographs_near_the_page_edges_are_not_ornaments() =>
+        WithMappedText("1 beginbfchar <41> <D840DC0B> endbfchar",
+            "BT /F 16 Tf 96 740 Td (AAAA) Tj 0 -700 Td (AAAA) Tj ET", async doc =>
+            {
+                var word = await Convert(doc);
+                Assert.Equal(string.Concat(Enumerable.Repeat("\U0002000B", 8)), word.Text);
+            });
+
+    [Fact]
+    public Task Two_units_can_share_one_character_but_not_across_text_objects() =>
+        WithMappedText("2 beginbfchar <41> <D840> <42> <DC0B> endbfchar",
+            "BT /F 16 Tf 96 500 Td (AB) Tj 0 -40 Td (pA) Tj 0 -40 Td (Bq) Tj ET", async doc =>
+            {
+                var glyphs = (await doc.ReadLayoutAsync(0)).Glyphs;
+                Assert.Equal(["\U0002000B", "p", "\uFFFD", "\uFFFD", "q"], glyphs.Select(g => g.Text));
+                Assert.True(glyphs[0].Right - glyphs[0].X > 16);
+                foreach (var x in new[] { glyphs[0].X + 5, glyphs[0].Right - 5 })
+                {
+                    var point = (x, glyphs[0].Baseline - 5);
+                    var selection = await doc.SelectTextAsync(0, point, point);
+                    Assert.NotNull(selection);
+                    Assert.Equal("\U0002000B", await doc.GetTextAsync(selection));
+                }
+                Assert.Equal(["\U0002000B", "p\uFFFD", "\uFFFDq"], (await doc.GetContentAsync(0)).Lines.Select(l => l.Text));
+                Assert.Equal("\U0002000Bp\uFFFD\uFFFDq", (await Convert(doc)).Text);
+            });
+
+    [Fact]
+    public Task Adjacent_text_objects_cannot_complete_each_others_broken_character() =>
+        WithMappedText("2 beginbfchar <41> <D840> <42> <DC0B> endbfchar",
+            "BT /F 16 Tf 96 500 Td (pA) Tj (Bq) Tj ET", async doc =>
+            {
+                const string expected = "p\uFFFD\uFFFDq";
+                var line = Assert.Single((await doc.GetContentAsync(0)).Lines);
+                Assert.Equal(2, line.Parts.Length);
+                Assert.Equal(expected, line.Text);
+                Assert.Equal(expected, (await Convert(doc)).Text);
+                Assert.Empty((await doc.SearchPageAsync(0, "\U0002000B")).Hits);
+                var words = await doc.ReadWordsAsync(0, TestContext.Current.CancellationToken);
+                Assert.Equal(expected, string.Concat(words.Words.Select(w => w.Text)));
+                Assert.Equal(expected, await doc.GetTextAsync((await doc.SelectPageAsync(0))!));
+            });
+
+    [Fact]
+    public Task A_heading_can_consist_entirely_of_supplementary_characters() =>
+        WithMappedText("1 beginbfchar <41> <D840DC0B> endbfchar",
+            "BT /F 24 Tf 96 650 Td (AAAA) Tj /F 12 Tf 0 -60 Td (The body of the document) Tj ET", async doc =>
+                Assert.Equal(string.Concat(Enumerable.Repeat("\U0002000B", 4)), Assert.Single((await Convert(doc)).Styled("Heading1"))));
+
     [Theory(Timeout = 60_000)]
     [InlineData("40000000000000000")]
     [InlineData("90000000")]

@@ -24,8 +24,9 @@ public sealed class LineCodeTests : IDisposable
     /// <summary>One page. Font F has one byte for a character, and font W has two. In both, code 1 is "fi" in one.</summary>
     private async Task<PdfDocument> Open(string content)
     {
-        const string wide = "1 beginbfchar <0001> <00660069> endbfchar 1 beginbfrange <0020> <007E> <0020> endbfrange";
-        const string narrow = "3 beginbfchar <01> <00660069> <02> <FFFD> <03> <FFFD> endbfchar 1 beginbfrange <20> <7E> <0020> endbfrange";
+        const string wide = "3 beginbfchar <0001> <00660069> <0004> <D840DC0B> <0005> <D840DC0C> endbfchar 1 beginbfrange <0020> <007E> <0020> endbfrange";
+        const string narrow = "7 beginbfchar <01> <00660069> <02> <FFFD> <03> <FFFD> <04> <D840DC0B> <05> <D840DC0C> <06> <D840> <07> <DC0B> endbfchar " +
+                              "1 beginbfrange <20> <7E> <0020> endbfrange";
         static string Map(string codes, string range) =>
             $"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /A def /CMapType 2 def 1 begincodespacerange {range} endcodespacerange {codes} endcmap end end";
         var path = Path.Combine(_dir, "line.pdf");
@@ -81,6 +82,63 @@ public sealed class LineCodeTests : IDisposable
             // PDFium writes whole thousandths.
             return Math.Floor(Short(metrics + 4 * Math.Min(glyph, wide - 1)) * 1000.0 / perEm) / 1000;
         });
+    }
+
+    [Theory]
+    [InlineData("F", "78047905")]
+    [InlineData("W", "0078000400790005")]
+    public async Task Editing_next_to_an_ideograph_keeps_its_code_after_saving(string font, string hex)
+    {
+        const string first = "\U0002000B", second = "\U0002000C";
+        var doc = await Open($"BT /{font} 20 Tf 40 150 Td <{hex}> Tj ET");
+        var source = Path.Combine(_dir, "line.pdf");
+        var original = await File.ReadAllBytesAsync(source);
+        var copy = Path.Combine(_dir, "copy.pdf");
+        try
+        {
+            var line = await Line(doc, "x");
+            Assert.Equal($"x{first}y{second}", line.Text);
+            Assert.Single((await doc.SearchPageAsync(0, first)).Hits);
+            await doc.ChangeLineAsync(line, $"x{first}x{second}", Choose);
+            Assert.Equal($"x{first}x{second}", (await Line(doc, "x")).Text);
+            await doc.ChangeLineAsync(await Line(doc, "x"), $"x{second}x{second}", Choose);
+            Assert.Empty((await doc.SearchPageAsync(0, first)).Hits);
+            await doc.UndoAsync();
+            Assert.Equal($"x{first}x{second}", (await Line(doc, "x")).Text);
+            await doc.RedoAsync();
+            Assert.Equal($"x{second}x{second}", (await Line(doc, "x")).Text);
+            await doc.ChangeLineAsync(await Line(doc, "x"), $"x{second}x", Choose);
+            Assert.Empty(_asked);
+            await doc.SaveAsAsync(copy, overwrite: false);
+        }
+        finally { await doc.CloseAsync(); }
+
+        var saved = await PdfDocument.OpenAsync(copy);
+        try
+        {
+            Assert.Equal($"x{second}x", (await Line(saved, "x")).Text);
+            Assert.Single((await saved.SearchPageAsync(0, second)).Hits);
+            Assert.Equal($"x{second}x", await saved.GetTextAsync((await saved.SelectPageAsync(0))!));
+        }
+        finally { await saved.CloseAsync(); }
+        Assert.Equal(original, await File.ReadAllBytesAsync(source));
+    }
+
+    [Theory]
+    [InlineData("<78060779> Tj")]
+    [InlineData("[<7806> 600 <0779>] TJ")]
+    public async Task Two_codes_are_read_together_but_not_rewritten_as_one(string show)
+    {
+        var doc = await Open($"BT /F 20 Tf 40 150 Td {show} ET");
+        try
+        {
+            var line = await Line(doc, "x");
+            Assert.Equal("x\U0002000By", line.Text);
+            await Assert.ThrowsAsync<ContentChangeException>(() => doc.ChangeLineAsync(line, "x\U0002000Bx", Choose));
+            Assert.Empty(_asked);
+            Assert.Equal(line.Text, (await Line(doc, "x")).Text);
+        }
+        finally { await doc.CloseAsync(); }
     }
 
     [Fact]
