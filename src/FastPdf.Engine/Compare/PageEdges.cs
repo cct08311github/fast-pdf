@@ -15,8 +15,8 @@ internal static class PageEdges
     private const int EdgeRows = 2;
     private const double SameRow = 3;
 
-    /// <summary>A line at an edge. Kind is its text with # for each number; Numbers are what stood there.</summary>
-    private sealed record Line(int Page, int First, int End, string Kind, double[] Numbers);
+    /// <summary>Group similar lines by Kind, but keep the exact spelling of their numbers.</summary>
+    private sealed record Line(int Page, int First, string Kind, string[] Words);
 
     /// <summary>A repeating line: the words of its first occurrence, with # for the number of the page.</summary>
     public sealed record Edge(int Page, bool Top, int First, IReadOnlyList<string> Words);
@@ -24,13 +24,12 @@ internal static class PageEdges
     /// <returns>For each document: which words of each page are edges, and every repeating line once.</returns>
     public static ((List<bool[]> Skip, List<Edge> Edges) Old, (List<bool[]> Skip, List<Edge> Edges) New) Find((List<PageWords> Pages, PageSize[] Sizes) old, (List<PageWords> Pages, PageSize[] Sizes) @new)
     {
-        var lines = new[] { Lines(old.Pages, old.Sizes), Lines(@new.Pages, @new.Sizes) };
-        // Which numbers of a kind of line count the pages. A line that one document repeats is one in the other, too.
-        var known = new Dictionary<string, bool[]>();
-        foreach (var document in lines)
-            foreach (var group in document.GroupBy(l => l.Kind))
-                if (Counting([.. group]) is { } counting) known[group.Key] = known.TryGetValue(group.Key, out var other) ? [.. counting.Zip(other, (a, b) => a || b)] : counting;
-        return (Take(old.Pages, lines[0], known), Take(@new.Pages, lines[1], known));
+        var (a, b) = (Lines(old.Pages, old.Sizes), Lines(@new.Pages, @new.Sizes));
+        var (before, after) = (a.ToLookup(l => l.Kind), b.ToLookup(l => l.Kind));
+        var known = new Dictionary<string, int>();
+        foreach (var kind in before.Select(g => g.Key).Union(after.Select(g => g.Key)))
+            if (Counter([.. before[kind]], [.. after[kind]]) is { } counter) known.Add(kind, counter);
+        return (Take(old.Pages, a, known), Take(@new.Pages, b, known));
     }
 
     private static List<Line> Lines(List<PageWords> pages, PageSize[] sizes)
@@ -49,52 +48,72 @@ internal static class PageEdges
                 var end = i + 1 < lines.Count ? lines[i + 1].First : words.Count;
                 var (first, down) = (lines[i].First, lines[i].Bottom / sizes[p].Height);
                 if (end - first is 0 or > MostWords || down is > EdgePart and < 1 - EdgePart) continue;
-                var text = words.GetRange(first, end - first).ConvertAll(w => w.Text);
-                result.Add(new Line(p, first, end, (down < 0.5 ? "^" : "_") + string.Join(' ', text.Select(t => Number(t) is not null ? "#" : t.StartsWith('#') ? "#" + t : t)), [.. text.Select(Number).OfType<double>()]));
+                var text = words.GetRange(first, end - first).Select(w => w.Text).ToArray();
+                var kind = string.Join(' ', text.Select(t => char.IsAsciiDigit(t[0]) ? "#" : t.StartsWith('#') ? "#" + t : t));
+                result.Add(new Line(p, first, (down < 0.5 ? "^" : "_") + kind, text));
             }
         }
         return result;
     }
 
-    private static double? Number(string text) => char.IsAsciiDigit(text[0]) && double.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var number) ? number : null;
-
     /// <summary>
-    /// For each number of the line, whether it counts the pages. No result when the line does not repeat often enough,
-    /// or a number changes in another way: then it is an ordinary line, such as a total.
+    /// Index of the page number, or -1 for a fixed line. Keep a line in the text (null) if any other value varies
+    /// in either document. Comparing such lines just once would lose both the place and the order of the values.
     /// </summary>
-    private static bool[]? Counting(List<Line> group)
+    private static int? Counter(List<Line> a, List<Line> b)
     {
-        const double oftenEnough = 0.4, mostSteps = 0.7;
-        var lines = group.DistinctBy(l => l.Page).ToList();
-        if (lines.Count < 2 || lines.Count != group.Count || lines.Count < oftenEnough * (lines[^1].Page - lines[0].Page + 1)) return null;
-        var counting = new bool[lines[0].Numbers.Length];
-        for (var i = 0; i < counting.Length; i++)
+        if (!Repeats(a) && !Repeats(b)) return null;
+        var words = (a.FirstOrDefault() ?? b[0]).Words;
+        var counter = -1;
+        for (var i = 0; i < words.Length; i++)
         {
-            if (lines.All(l => l.Numbers[i] == lines[0].Numbers[i])) continue;
-            var right = 0;
-            for (var n = 1; n < lines.Count; n++)
-            {
-                var step = lines[n].Numbers[i] - lines[n - 1].Numbers[i];
-                if (step == lines[n].Page - lines[n - 1].Page) right++;
-            }
-            if (right < mostSteps * (lines.Count - 1)) return null;
-            counting[i] = true;
+            if (!char.IsAsciiDigit(words[i][0]) || Fixed(a, i) && Fixed(b, i)) continue;
+            if (counter >= 0 || !IsPageNumber(words, i, a, b)) return null;
+            counter = i;
         }
-        return counting;
+        return counter;
+
+        static bool Fixed(List<Line> lines, int i) => lines.Count < 2 || lines.All(l => l.Words[i] == lines[0].Words[i]);
+        static bool Repeats(List<Line> lines) => lines.Count >= 2 && lines.Count >= 0.4 * (lines[^1].Page - lines[0].Page + 1)
+            && lines.DistinctBy(l => l.Page).Count() == lines.Count;
     }
 
-    private static (List<bool[]>, List<Edge>) Take(List<PageWords> pages, List<Line> lines, Dictionary<string, bool[]> known)
+    private static bool IsPageNumber(string[] words, int i, List<Line> a, List<Line> b)
+    {
+        var labeled = i > 0 && (words[i - 1].Equals("Page", StringComparison.OrdinalIgnoreCase) ||
+            words[i - 1] == "第" && i + 1 < words.Length && words[i + 1] is "頁" or "页");
+        if (!labeled)
+        {
+            // With no label, insist on a page format and the actual page number in both versions.
+            var plain = words.Length == 1 || i == 0 && words is [_, "/" or "of", _] || i == 1 && words is ["-", _, "-"];
+            return plain && a.Concat(b).All(l => Number(l) == l.Page + 1);
+        }
+        // A page may have been removed without renumbering the rest of the document.
+        return a.Concat(b).All(l => Number(l) > 0) && (Counts(a) || Counts(b));
+
+        int Number(Line line) => int.TryParse(line.Words[i], NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 0;
+        bool Counts(List<Line> lines)
+        {
+            if (lines.Count < 2) return false;
+            var right = 0;
+            for (var n = 1; n < lines.Count; n++)
+                if (Number(lines[n]) - Number(lines[n - 1]) == lines[n].Page - lines[n - 1].Page) right++;
+            return right >= 0.7 * (lines.Count - 1);
+        }
+    }
+
+    private static (List<bool[]>, List<Edge>) Take(List<PageWords> pages, List<Line> lines, Dictionary<string, int> known)
     {
         var skip = pages.ConvertAll(p => new bool[p.Words.Count]);
         var edges = new List<Edge>();
         var seen = new HashSet<string>();
         foreach (var line in lines)
         {
-            if (!known.TryGetValue(line.Kind, out var counting)) continue;
-            skip[line.Page].AsSpan(line.First, line.End - line.First).Fill(true);
-            var number = 0;
-            var words = pages[line.Page].Words.GetRange(line.First, line.End - line.First).ConvertAll(w => Number(w.Text) is null || !counting[number++] ? w.Text : "#");
-            if (seen.Add(line.Kind[0] + string.Join(' ', words))) edges.Add(new Edge(line.Page, line.Kind[0] == '^', line.First, words));
+            if (!known.TryGetValue(line.Kind, out var counter)) continue;
+            skip[line.Page].AsSpan(line.First, line.Words.Length).Fill(true);
+            if (!seen.Add(line.Kind)) continue;
+            if (counter >= 0) line.Words[counter] = "#";
+            edges.Add(new Edge(line.Page, line.Kind[0] == '^', line.First, line.Words));
         }
         return (skip, edges);
     }

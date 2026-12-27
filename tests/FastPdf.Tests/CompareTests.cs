@@ -17,7 +17,7 @@ public sealed class CompareTests(ITestOutputHelper output)
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
             var result = await Comparison.RunAsync(a, b, ct: TestContext.Current.CancellationToken);
-            output.WriteLine($"{old} {@new} {clock.ElapsedMilliseconds} ms, {result.Differences.Count} differences");
+            output.WriteLine($"{Path.GetFileName(old)} {Path.GetFileName(@new)} {clock.ElapsedMilliseconds} ms, {result.Differences.Count} differences");
             foreach (var d in result.Differences.Take(60)) output.WriteLine($"{d.Kind}{(d.IsEdge ? " edge" : "")}{(d.IsPicture ? " picture" : "")} [{d.OldText}] -> [{d.NewText}] {Where(d.Old)} -> {Where(d.New)}");
             return result;
         }
@@ -147,6 +147,67 @@ public sealed class CompareTests(ITestOutputHelper output)
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(30));
     }
 
+    private async Task<ComparisonResult> CompareEdges(int y, string oldFirst, string oldLast, string newFirst, string newLast)
+    {
+        var folder = Directory.CreateTempSubdirectory("fastpdf").FullName;
+        async Task<string> Make(string name, string first, string last)
+        {
+            static byte[] Bytes(string s) => System.Text.Encoding.Latin1.GetBytes(s);
+            byte[] Content(string line) => MadeFile.Stream("", Bytes($"BT /F 12 Tf 80 400 Td (Body) Tj ET\nBT /F 12 Tf 80 {y} Td ({line}) Tj ET"));
+            var pdf = MadeFile.Pdf(new()
+            {
+                [1] = Bytes("<< /Type /Catalog /Pages 2 0 R >>"),
+                [2] = Bytes("<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] /MediaBox [0 0 595 842] /Resources << /Font << /F 5 0 R >> >> >>"),
+                [3] = Bytes("<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>"),
+                [4] = Bytes("<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>"),
+                [5] = Bytes("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+                [6] = Content(first),
+                [7] = Content(last),
+            });
+            var path = Path.Combine(folder, name);
+            await File.WriteAllBytesAsync(path, pdf, TestContext.Current.CancellationToken);
+            return path;
+        }
+        try { return await Compare(await Make("old.pdf", oldFirst, oldLast), await Make("new.pdf", newFirst, newLast)); }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    [Theory]
+    [InlineData(32, "Total 10", "Total 11", "Total 99", "11", "99")]
+    [InlineData(800, "Total 10", "Total 99", "Total 11", "99", "11")]
+    [InlineData(32, "Total 10", "Total 10", "Total 11", "10", "11")]
+    [InlineData(32, "1", "2", "99", "2", "99")]
+    [InlineData(32, "Amount 10.50", "Amount 11.50", "Amount 19.50", "11.50", "19.50")]
+    [InlineData(32, "Amount 1,000", "Amount 1,000", "Amount 1,001", "1,000", "1,001")]
+    [InlineData(32, "ID 9007199254740992", "ID 9007199254740993", "ID 9007199254740992", "9007199254740993", "9007199254740992")]
+    [InlineData(800, "2026-01-01", "2026-01-02", "2026-01-09", "02", "09")]
+    [InlineData(32, "Total 1 Page 1", "Total 2 Page 2", "Total 9 Page 2", "2", "9")]
+    public async Task A_value_changed_on_the_second_page_is_found_at_its_place(int y, string first, string before, string after, string was, string now)
+    {
+        var change = Assert.Single((await CompareEdges(y, first, before, first, after)).Differences);
+        Assert.Equal(DifferenceKind.Changed, change.Kind);
+        Assert.Equal((was, now), (change.OldText, change.NewText));
+        Assert.Equal((1, 1), (Assert.Single(change.Old).Page, Assert.Single(change.New).Page));
+    }
+
+    [Theory]
+    [InlineData("20", "21")]
+    [InlineData("11", "10")]
+    public async Task Totals_can_count_up_or_change_places(string first, string last)
+    {
+        var result = await CompareEdges(32, "Total 10", "Total 11", $"Total {first}", $"Total {last}");
+        Assert.Equal([("10", first, 0, 0), ("11", last, 1, 1)], result.Differences.Select(d => (d.OldText, d.NewText, d.Old[0].Page, d.New[0].Page)));
+    }
+
+    [Fact]
+    public async Task A_fixed_value_beside_a_page_number_is_reported_once()
+    {
+        var result = await CompareEdges(32, "Version 7 Page 1", "Version 7 Page 2", "Version 8 Page 1", "Version 8 Page 2");
+        var change = Assert.Single(result.Differences);
+        Assert.True(change.IsEdge);
+        Assert.Equal(("Version 7 Page 1", "Version 8 Page 1"), (change.OldText, change.NewText));
+    }
+
     private static List<PageWords> Pages(params string[][] pages) => [.. pages.Select(lines =>
     {
         var page = new PageWords([], []);
@@ -170,6 +231,20 @@ public sealed class CompareTests(ITestOutputHelper output)
         Assert.All(first.Skip.Concat(second.Skip), skip => Assert.False(skip[^5] || skip[^6]));
         Assert.Contains(first.Edges, e => !e.Top && e.Words.SequenceEqual(["Page", "#", "of", "3"]));
         Assert.Contains(second.Edges, e => !e.Top && e.Words.SequenceEqual(["Page", "#", "of", "3"]));
+    }
+
+    [Theory]
+    [InlineData("1", "2", "#")]
+    [InlineData("第 1 頁", "第 2 頁", "第 # 頁")]
+    [InlineData("PAGE 11", "PAGE 12", "PAGE #")]
+    [InlineData("1 / 2", "2 / 2", "# / 2")]
+    [InlineData("- 1 -", "- 2 -", "- # -")]
+    public void Only_the_page_number_is_replaced_on_a_repeated_line(string first, string last, string expected)
+    {
+        var pages = Pages(["text", first], ["text", last]);
+        var sizes = Enumerable.Repeat(new PageSize(595, 842), 2).ToArray();
+        var (old, _) = PageEdges.Find((pages, sizes), (pages, sizes));
+        Assert.Equal(expected.Split(' '), Assert.Single(old.Edges, e => !e.Top).Words);
     }
 
     [Fact]
