@@ -31,18 +31,26 @@ internal static partial class Repeating
             for (var i = 0; i < candidates.Length; i++)
                 foreach (var key in candidates[i].Select(Key).Distinct()) counts[key] = counts.GetValueOrDefault(key) + 1;
             var needed = pages.Count < 4 ? pages.Count : Math.Max(3, pages.Count * 2 / 5);
-            // Only the leading grid belongs to the numbered box. A body line can be
-            // inside the margin as well, without being part of the grid.
-            var grids = candidates.Select((lines, i) => lines.Count < 2 ? []
-                : lines.TakeWhile(l => InGrid(pages[i], l, segments[i])).ToList()).ToArray();
-            var boxes = grids.Select((lines, i) => NumberedBox(pages[i], lines, i, top)).ToArray();
+            // A separate title may stand above the box, or body text just below it.
+            var exact = candidates.SelectMany(lines => lines.Select(l => l.Text).Distinct()).GroupBy(t => t)
+                .Where(g => g.Count() >= needed).Select(g => g.Key).ToHashSet();
+            var grids = candidates.Select((lines, i) => lines.SkipWhile(l => !InGrid(pages[i], l, segments[i]))
+                .TakeWhile(l => InGrid(pages[i], l, segments[i])).ToList()).ToArray();
+            var boxes = grids.Select((lines, i) =>
+            {
+                var box = NumberedBox(pages[i], lines, i, top);
+                if (box != null || lines.Count != 3) return box;
+                // The third row can belong to another table starting inside the margin.
+                lines.RemoveAt(2);
+                return NumberedBox(pages[i], lines, i, top);
+            }).ToArray();
             var repeated = boxes.OfType<string>().GroupBy(key => key).Where(g => g.Count() >= needed).Select(g => g.Key).ToHashSet();
             for (var i = 0; i < candidates.Length; i++)
             {
                 // Only from the edge inwards, so that text of the page itself is never taken from the middle.
                 var running = boxes[i] is { } key && repeated.Contains(key);
-                var found = running ? grids[i]
-                    : candidates[i].TakeWhile(l => counts[Key(l)] >= needed && !InGrid(pages[i], l, segments[i])).ToList();
+                var found = candidates[i].TakeWhile(l => running && grids[i].Contains(l)
+                    || counts[Key(l)] >= needed && (!running || exact.Contains(l.Text)) && !InGrid(pages[i], l, segments[i])).ToList();
                 if (!top) found.Reverse();
                 var taken = found.SelectMany(l => l.Parts).ToHashSet();
                 segments[i].RemoveAll(taken.Contains);
@@ -74,11 +82,14 @@ internal static partial class Repeating
         var limit = page.Size.Height * (top ? 0.13 : 0.87);
         var inner = lines[^1];
         var x = inner.Parts[0].Middle;
-        if (!page.Rules.Any(r => r.IsLevel && r.X1 < x && r.X2 > x
-            && (top ? r.Y1 > inner.Baseline && r.Y1 < limit : r.Y1 < inner.Baseline && r.Y1 > limit))) return null;
+        var border = page.Rules.Where(r => r.IsLevel && r.X1 < x && r.X2 > x
+            && (top ? r.Y1 > inner.Baseline && r.Y1 < limit : r.Y1 < inner.Baseline && r.Y1 > limit))
+            .OrderBy(r => Math.Abs(inner.Baseline - r.Y1)).FirstOrDefault();
+        if (border.X2 <= border.X1) return null;
         var left = lines.Min(l => l.X);
         var right = lines.Max(l => l.Right);
-        if (page.Rules.Any(r => !r.IsLevel && r.Y1 < limit && r.Y2 > limit
+        if (page.Rules.Any(r => !r.IsLevel && r.X1 >= border.X1 && r.X1 <= border.X2
+            && r.Y1 < border.Y1 - 2.5 && r.Y2 > border.Y1 + 2.5
             && (r.Y2 - r.Y1 <= page.Size.Height * 0.74 || r.X1 > left && r.X1 < right))) return null;
         var positions = string.Join(',', lines.Select(l => Math.Round(l.Baseline / 6)));
         return positions + "|" + text.Remove(digits.Index, digits.Length).Insert(digits.Index, $"[{number - index}]");

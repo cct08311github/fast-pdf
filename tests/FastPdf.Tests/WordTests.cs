@@ -591,6 +591,37 @@ public sealed class WordTests
         Assert.Equal(["Total １０", "Total ９９"], text.Select(t => Assert.Single(t).Text));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    public void Only_the_numbered_grid_and_its_running_text_are_taken(int placement)
+    {
+        var top = placement is not (2 or 3);
+        var y = top ? 20 : 700;
+        List<Rule> rules = [new(40, y, 550, y, 1, default), new(40, y + 30, 550, y + 30, 1, default),
+            new(40, y + 60, 550, y + 60, 1, default), new(200, y, 200, y + 60, 1, default)];
+        if (placement < 4)
+        {
+            int border = top ? 92 : 696;
+            rules.AddRange([new(40, border, 550, border, 1, default),
+                new(200, Math.Min(border, 400), 200, Math.Max(border, 400), 1, default)]);
+        }
+        var page = new PageLayout(new PageSize(612, 792), [], rules, [], [], [], 0);
+        List<Segment> Text(int n) => [Label("Title", 60, y + 18), Label("Edition", 220, y + 18),
+            Label("Note", 60, y + 48), Label("Page " + n, 220, y + 48),
+            Label(placement < 4 ? "Row " + n : "Book", 70, placement switch { 0 => 112, 1 => 99, 2 => 670, 3 => 691, 4 => 12, _ => 96 }),
+            Label("Body", 60, 350)];
+        List<Segment>[] text = [Text(1), Text(2)];
+        var parts = Repeating.Take([page, page], text);
+        Assert.All(parts, p => Assert.Equal(placement < 4 ? 2 : 3, (top ? p.Header : p.Footer).Count));
+        Assert.All(text, t => Assert.Equal(placement < 4 ? 2 : 1, t.Count));
+        if (placement < 4) Assert.All(text, t => Assert.Contains(t, s => s.Text.StartsWith("Row ", StringComparison.Ordinal)));
+    }
+
     [Fact]
     public async Task A_grid_can_continue_at_the_top_without_repeating_the_first_row()
     {
