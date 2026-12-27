@@ -73,6 +73,7 @@ public sealed partial class PdfDocument
     private static Dictionary<nint, ObjectCharacters> CharactersOf(nint text)
     {
         var characters = new Dictionary<nint, ObjectCharacters>();
+        nint continuation = 0;
         var count = CountChars(text);
         for (var i = 0; i < count; i++)
         {
@@ -83,8 +84,16 @@ public sealed partial class PdfDocument
             var (unicode, paired) = UnicodeAt(text, i, count);
             ref var list = ref CollectionsMarshal.GetValueRefOrAddDefault(characters, obj, out _);
             (list ??= []).Add((unicode, x, y));
+            if (obj == continuation) list.HasSplitPair = true;
             if (!paired) continue;
             i++;
+            var next = Native.FPDFText_GetTextObject(text, i);
+            if (next != obj)
+            {
+                // A pair carried by two OCR boxes can be read, but neither box is safe to rewrite.
+                list.HasSplitPair = true;
+                continuation = next;
+            }
             // Two origins (e.g. an OCR text layer) mean we cannot assume a single PDF code.
             if (origin == 0 || Native.FPDFText_GetCharOrigin(text, i, out var x2, out var y2) == 0 || x != x2 || y != y2)
                 list.HasSplitPair = true;

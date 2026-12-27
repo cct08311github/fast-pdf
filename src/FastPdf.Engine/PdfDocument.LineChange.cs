@@ -237,7 +237,10 @@ public sealed partial class PdfDocument
             if (characters.HasSplitPair) throw new ContentChangeException(NotSafe);
             CheckDirection(index, characters);
             var size = CodeSizeOf(op, characters);
-            if (size == 0 || CodeSizeOf(index) is var usual && usual != Mixed && usual != size) return unclear;
+            if (size == 0) return unclear;
+            var usual = CodeSizeOf(index);
+            if (usual != Mixed && usual != size) return unclear;
+            if (usual == Mixed && AmbiguousPairs(size, characters)) return unclear;
             var glyphs = new List<Glyph>();
             var before = 0.0;
             foreach (var element in op.Text)
@@ -257,6 +260,11 @@ public sealed partial class PdfDocument
         }
 
         private const int Mixed = -1;
+
+        // A pair at the same origin can be a single wide code or two overlapping
+        // narrow ones. Such a run needs evidence from other text in the same font.
+        private static bool AmbiguousPairs(int size, ObjectCharacters characters) =>
+            size == 2 && characters.TrueForAll(c => c.Unicode > 0xFFFF);
 
         /// <summary>The size with which each character of an operator has its own code, or 0.</summary>
         private static int CodeSizeOf(DrawOperator op, ObjectCharacters characters)
@@ -281,7 +289,11 @@ public sealed partial class PdfDocument
             if (_codeSizes.TryGetValue(font, out var known)) return known;
             var counts = new int[3];
             for (var i = 0; i < _objects.Length; i++)
-                if (Native.FPDFTextObj_GetFont(_objects[i]) == font && _characters.TryGetValue(_objects[i], out var characters)) counts[CodeSizeOf(_content.Texts[i], characters)] += characters.Count;
+            {
+                if (Native.FPDFTextObj_GetFont(_objects[i]) != font || !_characters.TryGetValue(_objects[i], out var characters)) continue;
+                var size = CodeSizeOf(_content.Texts[i], characters);
+                if (!AmbiguousPairs(size, characters)) counts[size] += characters.Count;
+            }
             return _codeSizes[font] = (counts[1], counts[2]) switch { (0, 0) => 0, var (one, two) when one >= 3 * two => 1, var (one, two) when two >= 3 * one => 2, _ => Mixed };
         }
 

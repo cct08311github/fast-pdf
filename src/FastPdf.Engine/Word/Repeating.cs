@@ -17,7 +17,7 @@ internal static partial class Repeating
         for (var i = 0; i < pages.Count; i++)
             foreach (var line in Letters.Lines(segments[i]))
                 if (line.Baseline < pages[i].Size.Height * 0.13 || line.Baseline > pages[i].Size.Height * 0.87)
-                    if (line.Text.Length > 7 && !line.Text.EnumerateRunes().Any(Rune.IsLetterOrDigit)) segments[i].RemoveAll(line.Parts.Contains);
+                    if (line.Text.EnumerateRunes().Count() > 7 && !line.Text.EnumerateRunes().Any(Rune.IsLetterOrDigit)) segments[i].RemoveAll(line.Parts.Contains);
         if (pages.Count == 1) Alone(pages[0], segments[0], result[0].Footer);
         if (pages.Count < 2) return result;
         foreach (var top in new[] { true, false })

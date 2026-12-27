@@ -174,7 +174,7 @@ public sealed partial class PdfDocument
     }
 
     // A ToUnicode mapping may expose one character as two PDFium indices.
-    // Never join unrelated text objects or cross a generated space or line break.
+    // Never cross a generated space or line break, or join unrelated objects.
     private static (uint Unicode, bool Paired) UnicodeAt(nint text, int index, int count)
     {
         var high = Native.FPDFText_GetUnicode(text, index);
@@ -182,9 +182,31 @@ public sealed partial class PdfDocument
         var low = Native.FPDFText_GetUnicode(text, index + 1);
         if (low is < 0xDC00 or > 0xDFFF) return (high, false);
         var obj = Native.FPDFText_GetTextObject(text, index);
-        if (obj == 0 || Native.FPDFText_GetTextObject(text, index + 1) != obj ||
-            Native.FPDFText_IsGenerated(text, index) != 0 || Native.FPDFText_IsGenerated(text, index + 1) != 0) return (high, false);
+        if (obj == 0 || Native.FPDFText_IsGenerated(text, index) != 0 ||
+            Native.FPDFText_IsGenerated(text, index + 1) != 0) return (high, false);
+        var second = Native.FPDFText_GetTextObject(text, index + 1);
+        if (obj != second && !ReadLayerPair(text, index, obj, second)) return (high, false);
         return ((uint)char.ConvertToUtf32((char)high, (char)low), true);
+    }
+
+    // Older FastPdf OCR layers positioned each UTF-16 unit separately. Only join
+    // adjacent boxes along the same baseline in that invisible, fixed-width font.
+    private static bool ReadLayerPair(nint text, int index, nint first, nint second)
+    {
+        const int invisible = 3;
+        if (second == 0 || Native.FPDFTextObj_GetTextRenderMode(first) != invisible ||
+            Native.FPDFTextObj_GetTextRenderMode(second) != invisible) return false;
+        var font = Native.FPDFTextObj_GetFont(first);
+        if (font == 0 || Native.FPDFTextObj_GetFont(second) != font || FontNameOf(font) != "FastPdfRead") return false;
+        var size = Native.FPDFText_GetFontSize(text, index);
+        if (size <= 0 || Native.FPDFText_GetFontSize(text, index + 1) != size ||
+            Native.FPDFText_GetMatrix(text, index, out var a) == 0 ||
+            Native.FPDFText_GetMatrix(text, index + 1, out var b) == 0 ||
+            a.C != b.C || a.D != b.D || Native.FPDFText_GetCharOrigin(text, index, out var x, out var y) == 0 ||
+            Native.FPDFText_GetCharOrigin(text, index + 1, out var u, out var v) == 0) return false;
+        // The matrices are rounded to three decimals when the layer is written.
+        var tolerance = 0.002 + size * 0.001;
+        return Math.Abs(u - x - size * a.A) <= tolerance && Math.Abs(v - y - size * a.B) <= tolerance;
     }
 
     private static int CountChars(nint text) => Math.Clamp(Native.FPDFText_CountChars(text), 0, MaxCharsPerPage);

@@ -6,7 +6,7 @@
 
 ## 現況
 
-- [#29](https://github.com/cct08311github/fast-pdf/issues/29) 保留 Word、編輯、選取、搜尋和比對中的擴充漢字。同一文字物件內的有效配對共用一個字元，來源字碼不明時拒絕改寫。macOS 的 43 項 Word 測試及 70 份合成 PDF 通過，核對 DOCX 文字及原檔，未操作 Microsoft Word。完整 355 項有 222 通過、3 項既有失敗、130 項略過，含 4 項待 Windows 用 qpdf 驗證的編輯測試。審查與最新 Windows 結果見該票，版本由 [#22](https://github.com/cct08311github/fast-pdf/issues/22) 整合。
+- [#29](https://github.com/cct08311github/fast-pdf/issues/29) 保留 Word、編輯、選取、搜尋和比對中的擴充漢字。一般文字物件分開判讀，舊版 FastPdf 的隱形辨識文字層另核對同字型、基線及相鄰位置。來源字碼寬度不明時拒絕改寫。[首次 Windows 驗收](https://github.com/cct08311github/fast-pdf/actions/runs/52073736685) 的兩項辨識層搜尋失敗已在 macOS 重現並補測。47 項 Word 測試通過，未操作 Microsoft Word。macOS 全套 362 項有 226 通過、3 項既有失敗、133 項略過，含 7 項待 Windows 用 qpdf 驗證的新增編輯測試。審查與最新 Windows 結果見 [PR #30](https://github.com/cct08311github/fast-pdf/pull/30)，版本由 [#22](https://github.com/cct08311github/fast-pdf/issues/22) 整合。
 
 - [#25](https://github.com/cct08311github/fast-pdf/issues/25) 的 `codex/25-word-table-text` 以同一位置判定表格與儲存格的上下界。表外的標題和附註交回段落處理，欄位左右的標籤維持原有的高度重疊判斷。首輪 9 項新測試在舊程式有 5 項失敗，補足單格、偏位標籤、空表、合併儲存格與推斷欄位後，新增 19 項及全部 32 項 Word 測試通過。合成 PDF 的內容未變，已核對輸出 DOCX 的段落及表格，未在 Microsoft Word 實機開啟。[首輪 Windows 驗收](https://github.com/cct08311github/fast-pdf/actions/runs/52059926004) 337 項全過，32 位元預覽截圖受遮擋。整合 [#27](https://github.com/cct08311github/fast-pdf/pull/27) 並加入 3 項推斷欄列邊界測試後，macOS 單次跑完 340 項，211 通過、3 項既有字型與文字選取差異、126 略過。原有 321 項逐項結果與 1.8.1 一致。最新 Windows 結果見 [PR #28](https://github.com/cct08311github/fast-pdf/pull/28)。
 
