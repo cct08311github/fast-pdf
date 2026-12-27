@@ -43,14 +43,127 @@ internal sealed partial class RequestConnections
         }
     }
 
+    /// <summary>Reads the disk to follow links, so not on the UI thread.</summary>
     public static string[] Check(string[] paths)
     {
-        var locations = Locations(paths, IsLocal).ToArray();
+        if (!OperatingSystem.IsWindows()) return [];
+        var locations = LinkedLocations(paths, IsLocal, LinkAt);
         if (locations.Length == 0) return [];
         var connections = new RequestConnections();
-        if (OperatingSystem.IsWindows()) connections.ReadConnections();
+        connections.ReadConnections();
         return [.. connections.ToConfirm(locations)];
     }
+
+    /// <summary>The locations of where the paths lead. A drive with a path that cannot be told is unknown.</summary>
+    internal static string[] LinkedLocations(string[] paths, Func<string, bool> isLocal, Func<string, string?> linkAt)
+    {
+        var known = new List<string>();
+        var unknown = new List<string>();
+        foreach (var path in paths)
+        {
+            if (Follow(path, isLocal, linkAt) is { } end) known.Add(end);
+            else unknown.Add(path[..2]);
+        }
+        // Apart, because Locations looks at each drive only once, and another path on this one may be local.
+        return [.. Locations(known, isLocal), .. unknown.Distinct(StringComparer.OrdinalIgnoreCase)];
+    }
+
+    /// <summary>
+    /// Where the path leads when all links are followed: a local path, or the first one that is not local. Null when
+    /// that cannot be told. Plain work on text with Windows separators, and nothing is asked about a place that is not
+    /// local, because that alone could sign in.
+    /// </summary>
+    internal static string? Follow(string path, Func<string, bool> isLocal, Func<string, string?> linkAt)
+    {
+        if (!isLocal(path)) return path;
+        if (!IsOnDrive(path)) return null;
+        var drive = path[..2];
+        var parts = Parts(path[3..]);
+        var walked = drive;
+        var links = 0;
+        for (var i = 0; i < parts.Count; i++)
+        {
+            var next = $@"{walked}\{parts[i]}";
+            string? target;
+            try { target = linkAt(next); }
+            // Nothing there, so there is no link below either.
+            catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { break; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+            if (target is null)
+            {
+                walked = next;
+                continue;
+            }
+            // The limit ends a loop.
+            if (++links > 63) return null;
+            var rest = parts[(i + 1)..];
+            if (target.StartsWith(@"\??\", StringComparison.Ordinal) || target.StartsWith(@"\\?\", StringComparison.Ordinal))
+            {
+                target = target[4..];
+                if (target.StartsWith(@"UNC\", StringComparison.OrdinalIgnoreCase)) target = @"\\" + target[4..];
+                // What had the prefix is absolute: any other name, such as GLOBALROOT, can lead anywhere.
+                else if (!IsOnDrive(target)) return null;
+            }
+            if (target.Contains('/')) return null;
+            if (target.StartsWith(@"\\", StringComparison.Ordinal))
+                return rest.Count == 0 ? target : $@"{target.TrimEnd('\\')}\{string.Join('\\', rest)}";
+            if (target.Length == 0 || IsDeviceName(target.Split('\\', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault())) return null;
+            if (target is [_, ':', ..])
+            {
+                if (!IsOnDrive(target)) return null;
+                drive = target[..2];
+                parts = [.. Parts(target[3..]), .. rest];
+                if (!isLocal(target)) return Join(drive, parts);
+            }
+            else parts = [.. Parts(target[0] == '\\' ? target : $@"{walked[2..]}\{target}"), .. rest];
+            // The new path may have links anywhere, so from its root again.
+            walked = drive;
+            i = -1;
+        }
+        return Join(drive, parts);
+    }
+
+    // Names of the system's own that lead out of the disk, when they are not merely folders.
+    private static bool IsDeviceName(string? name) => name is not null
+        && (name.StartsWith("Volume{", StringComparison.OrdinalIgnoreCase)
+            || name.ToUpperInvariant() is "GLOBALROOT" or "GLOBAL" or "GLOBAL??" or "UNC");
+
+    private static bool IsOnDrive(string path) => path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] == '\\';
+
+    private static string Join(string drive, List<string> parts) => $@"{drive}\{string.Join('\\', parts)}";
+
+    /// <summary>The names in a path, with "." and ".." worked out. ".." never climbs above the root.</summary>
+    private static List<string> Parts(string path)
+    {
+        var parts = new List<string>();
+        foreach (var part in path.Split('\\', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (part == "..")
+            {
+                if (parts.Count > 0) parts.RemoveAt(parts.Count - 1);
+            }
+            else if (part != ".") parts.Add(part);
+        }
+        return parts;
+    }
+
+    // The attributes are those of the last part itself, and LinkTarget opens the link, not where it leads. It is null
+    // for cloud placeholders and the like, which are not links.
+    private static string? LinkAt(string path)
+    {
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0) return null;
+        var target = new FileInfo(path).LinkTarget;
+        // LinkTarget drops the \??\ of an absolute target. One that then starts with a device's name gets it back.
+        if (target is null or "" or ['\\', ..] or [_, ':', ..]) return target;
+        return TargetOf(target.Split('\\')[0]) is null ? target : @"\??\" + target;
+    }
+
+    /// <summary>
+    /// Local, and so is where its links lead. Reads the disk, so not on the UI thread, except at the start before there
+    /// is a window.
+    /// </summary>
+    public static bool IsLocalFile(string path) =>
+        !OperatingSystem.IsWindows() || Follow(path, IsLocal, LinkAt) is { } end && IsLocal(end);
 
     /// <summary>A drive can change while a question is open. Recheck all paths after the last answer.</summary>
     internal static async Task<bool> ConfirmAsync(Func<Task<string[]>> inspect, Func<string, Task<bool>> ask,

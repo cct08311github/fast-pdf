@@ -102,14 +102,14 @@ public sealed class ToolRequestTests
         for (var i = 0; i < 1024; i++)
         {
             var next = new FindAction(i.ToString());
-            var answer = await receiver.Take(next);
+            var answer = await receiver.Take(new Request(next));
             if (answer.Code == Code.Busy) break;
             Assert.Equal(Code.Taken, answer.Code);
             accepted.Add(next);
         }
         Assert.Equal(512, accepted.Count);
         receiver.Stop();
-        Assert.Equal(Code.Busy, (await receiver.Take(new ShowAction())).Code);
+        Assert.Equal(Code.Busy, (await receiver.Take(new Request(new ShowAction()))).Code);
         var received = new List<RequestAction>();
         await foreach (var action in receiver.ReadAllAsync()) received.Add(action);
         Assert.Equal(accepted, received);
@@ -122,8 +122,8 @@ public sealed class ToolRequestTests
     {
         var receiver = new ToolRequests();
         var sent = Enumerable.Range(0, count).Select(i => new OpenAction([new($@"C:\work\{i}.pdf")])).ToList();
-        foreach (var action in sent) Assert.Equal(Code.Taken, (await receiver.Take(action)).Code);
-        if (count == 512) Assert.Equal(Code.Busy, (await receiver.Take(sent[0])).Code);
+        foreach (var action in sent) Assert.Equal(Code.Taken, (await receiver.Take(new Request(action))).Code);
+        if (count == 512) Assert.Equal(Code.Busy, (await receiver.Take(new Request(sent[0]))).Code);
         receiver.Stop();
         Assert.Equal(sent, await ReadAll(receiver));
         Assert.False(receiver.HasWaiting);
@@ -136,15 +136,15 @@ public sealed class ToolRequestTests
     public async Task Waiting_requests_are_limited_by_size_and_reading_makes_room()
     {
         var receiver = new ToolRequests();
-        for (var i = 0; i < 8; i++) Assert.Equal(Code.Taken, (await receiver.Take(Large())).Code);
-        Assert.Equal(Code.Busy, (await receiver.Take(Large())).Code);
-        Assert.Equal(Code.Busy, (await receiver.Take(new FindAction("a"))).Code);
+        for (var i = 0; i < 8; i++) Assert.Equal(Code.Taken, (await receiver.Take(new Request(Large()))).Code);
+        Assert.Equal(Code.Busy, (await receiver.Take(new Request(Large()))).Code);
+        Assert.Equal(Code.Busy, (await receiver.Take(new Request(new FindAction("a")))).Code);
         await using var reader = receiver.ReadAllAsync().GetAsyncEnumerator();
         Assert.True(await reader.MoveNextAsync());
-        Assert.Equal(Code.Taken, (await receiver.Take(Large())).Code);
-        Assert.Equal(Code.Busy, (await receiver.Take(Large())).Code);
+        Assert.Equal(Code.Taken, (await receiver.Take(new Request(Large()))).Code);
+        Assert.Equal(Code.Busy, (await receiver.Take(new Request(Large()))).Code);
         receiver.Stop();
-        Assert.Equal(Code.Busy, (await receiver.Take(new FindAction("a"))).Code);
+        Assert.Equal(Code.Busy, (await receiver.Take(new Request(new FindAction("a")))).Code);
     }
 
     [Fact]
@@ -156,7 +156,7 @@ public sealed class ToolRequestTests
             var taken = 0;
             void Send() => Parallel.For(0, 2000, new ParallelOptions { MaxDegreeOfParallelism = 4 }, _ =>
             {
-                if (receiver.Take(make()).Result.Code == Code.Taken) Interlocked.Increment(ref taken);
+                if (receiver.Take(new Request(make())).Result.Code == Code.Taken) Interlocked.Increment(ref taken);
             });
             Send();
             Assert.Equal(limit, taken);
@@ -207,6 +207,7 @@ public sealed class ToolRequestTests
         Assert.Equal((Handover.OwnWindow, 11, 11, 1000L), HandOver([new(Delivery.NotRunning)]));
         Assert.Equal((Handover.NoAnswer, 1, 1, 100L), HandOver([new(Delivery.NoAnswer)]));
         Assert.Equal((Handover.NoAnswer, 2, 2, 200L), HandOver([Busy, new(Delivery.NoAnswer)]));
+        Assert.Equal((Handover.NoAnswer, 1, 1, 100L), HandOver([new(Delivery.Answered, new(Code.NoAnswer))]));
         // The other window has closed meanwhile.
         Assert.Equal((Handover.Owner, 1, 1, 100L), HandOver([new(Delivery.NoAnswer)], ownAt: 1));
         Assert.Equal((Handover.Owner, 1, 1, 0L), HandOver([new(Delivery.Invalid, new(Code.TooLarge))], ownAt: 1));
@@ -246,13 +247,136 @@ public sealed class ToolRequestTests
         Assert.False(RequestConnections.IsLocalDrive("K:", drive => Chain(drive, 'P')));
     }
 
+    /// <summary>C: and D: are local disks.</summary>
+    private static bool LocalDisk(string path) => path.StartsWith(@"C:\", StringComparison.OrdinalIgnoreCase)
+        || path.StartsWith(@"D:\", StringComparison.OrdinalIgnoreCase);
+
+    private static Func<string, string?> Links(Dictionary<string, string> links) => path =>
+    {
+        Assert.True(LocalDisk(path), $"Asked about {path}");
+        return links.GetValueOrDefault(path);
+    };
+
+    [Theory]
+    [InlineData(@"C:\work\plain.pdf", @"C:\work\plain.pdf")]
+    [InlineData(@"C:\work\file.pdf", @"\\server\share\a.pdf")]
+    [InlineData(@"C:\work\folder\sub\a.pdf", @"\\server\share\sub\a.pdf")]
+    [InlineData(@"C:\work\nt\a.pdf", @"\\server\share\a.pdf")]
+    [InlineData(@"C:\work\win32\a.pdf", @"\\server\share\a.pdf")]
+    [InlineData(@"C:\work\drive\a.pdf", @"N:\docs\a.pdf")]
+    [InlineData(@"C:\work\up\a.pdf", @"C:\other\a.pdf")]
+    [InlineData(@"C:\work\above\a.pdf", @"C:\other\a.pdf")]
+    [InlineData(@"C:\work\rooted\a.pdf", @"C:\other\a.pdf")]
+    [InlineData(@"C:\work\two\a.pdf", @"\\server\share\a.pdf")]
+    [InlineData(@"C:\work\inside\a.pdf", @"\\server\share\deeper\a.pdf")]
+    [InlineData(@"C:\work\loop\a.pdf", null)]
+    [InlineData(@"C:\work\volume\a.pdf", null)]
+    [InlineData(@"C:\work\relative-drive\a.pdf", null)]
+    [InlineData(@"C:\work\empty\a.pdf", null)]
+    [InlineData(@"C:\work\globalroot\a.pdf", null)]
+    [InlineData(@"C:\work\nt-globalroot\a.pdf", null)]
+    [InlineData(@"C:\work\global\a.pdf", null)]
+    [InlineData(@"C:\work\other-prefix\a.pdf", null)]
+    [InlineData(@"C:\work\slashes\a.pdf", null)]
+    [InlineData(@"C:\work\mixed\a.pdf", null)]
+    [InlineData(@"C:\work\globally\a.pdf", @"C:\work\Globally\x\a.pdf")]
+    [InlineData(@"C:\work\uncle\a.pdf", @"C:\work\UNCLE\a.pdf")]
+    public void Links_are_followed_to_where_they_lead(string path, string? end) =>
+        Assert.Equal(end, RequestConnections.Follow(path, LocalDisk, Links(new()
+        {
+            [@"C:\work\file.pdf"] = @"\\server\share\a.pdf",
+            [@"C:\work\folder"] = @"\\server\share",
+            [@"C:\work\nt"] = @"\??\UNC\server\share",
+            [@"C:\work\win32"] = @"\\?\unc\server\share\",
+            [@"C:\work\drive"] = @"\??\N:\docs",
+            [@"C:\work\up"] = @"..\.\other",
+            [@"C:\work\above"] = @"..\..\..\other",
+            [@"C:\work\rooted"] = @"\other",
+            [@"C:\work\two"] = @"D:\next",
+            [@"D:\next"] = @"\\server\share",
+            [@"C:\work\inside"] = @"D:\a\middle\deeper",
+            [@"D:\a\middle"] = @"\\server\share",
+            [@"C:\work\loop"] = @"C:\work\loop",
+            [@"C:\work\volume"] = @"Volume{0}\",
+            [@"C:\work\relative-drive"] = "D:folder",
+            [@"C:\work\empty"] = "",
+            [@"C:\work\globalroot"] = @"GLOBALROOT\Device\Mup\server\share",
+            [@"C:\work\nt-globalroot"] = @"\??\GLOBALROOT\Device\Mup\server\share",
+            [@"C:\work\global"] = @"global\UNC\server\share",
+            [@"C:\work\other-prefix"] = @"\\?\Other\x",
+            [@"C:\work\slashes"] = "//server/share",
+            [@"C:\work\mixed"] = @"..\a/b",
+            [@"C:\work\globally"] = @"Globally\x",
+            [@"C:\work\uncle"] = "UNCLE",
+        })));
+
+    [Theory]
+    [InlineData(63, @"C:\0")]
+    [InlineData(64, null)]
+    public void Only_so_many_links_are_followed(int count, string? end) =>
+        Assert.Equal(end is null ? null : $@"C:\{count}", RequestConnections.Follow(@"C:\0", LocalDisk,
+            path => int.Parse(path[3..]) is var i && i < count ? $@"C:\{i + 1}" : null));
+
+    [Fact]
+    public void A_place_that_is_not_local_is_never_looked_into() =>
+        Assert.Equal(@"\\server\share\a.pdf", RequestConnections.Follow(@"\\server\share\a.pdf", LocalDisk, Links([])));
+
+    [Fact]
+    public void A_missing_entry_is_local_and_one_that_cannot_be_read_is_unknown()
+    {
+        foreach (var missing in new Exception[] { new FileNotFoundException(), new DirectoryNotFoundException() })
+            Assert.Equal(@"C:\gone\a.pdf", RequestConnections.Follow(@"C:\gone\a.pdf", LocalDisk, _ => throw missing));
+        foreach (var refused in new Exception[] { new UnauthorizedAccessException(), new IOException() })
+            Assert.Null(RequestConnections.Follow(@"C:\locked\a.pdf", LocalDisk, _ => throw refused));
+    }
+
+    [Fact]
+    public void Links_are_reported_as_their_servers_and_unknown_paths_as_their_drive()
+    {
+        var links = Links(new()
+        {
+            [@"C:\one"] = @"\\server\share",
+            [@"C:\two"] = @"\\SERVER\other",
+            [@"C:\lost"] = @"Volume{0}\",
+        });
+        var connections = new RequestConnections();
+        Assert.Equal(["C:"], connections.ToConfirm(RequestConnections.LinkedLocations([@"C:\a.pdf", @"C:\lost\a.pdf"], LocalDisk, links)));
+        Assert.Equal([@"\\server"], connections.ToConfirm(RequestConnections.LinkedLocations([@"C:\one\a.pdf", @"C:\two\b.pdf"], LocalDisk, links)));
+    }
+
+    [Fact]
+    public void Real_links_to_a_server_are_found_without_going_there()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Links as Windows makes them.");
+        var folder = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var normal = Directory.CreateDirectory(Path.Combine(folder, "normal")).FullName;
+            var plain = Path.Combine(normal, "plain.pdf");
+            File.WriteAllText(plain, "");
+            var link = Path.Combine(folder, "folder");
+            Directory.CreateSymbolicLink(link, normal);
+            File.CreateSymbolicLink(Path.Combine(normal, "a.pdf"), @"\\server.invalid\share\a.pdf");
+            Assert.Equal([@"\\server.invalid"], RequestConnections.Check([Path.Combine(link, "a.pdf")]));
+            Assert.Empty(RequestConnections.Check([plain]));
+            // A relative target that names a device of the system: where it leads cannot be told.
+            var device = Path.Combine(normal, "device.pdf");
+            File.CreateSymbolicLink(device, @"PIPE\x.pdf");
+            Assert.Equal([plain[..2]], RequestConnections.Check([device]));
+            Assert.Equal([plain[..2]], RequestConnections.Check([device, plain]));
+            Assert.False(RequestConnections.IsLocalFile(Path.Combine(link, "a.pdf")));
+            Assert.True(RequestConnections.IsLocalFile(Path.Combine(link, "plain.pdf")));
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
     [Fact]
     public async Task Show_can_wake_a_dialog_even_with_other_requests_pending()
     {
         var receiver = new ToolRequests();
-        Assert.Equal(Code.Taken, (await receiver.Take(new FindAction("first"))).Code);
+        Assert.Equal(Code.Taken, (await receiver.Take(new Request(new FindAction("first")))).Code);
         for (var i = 0; i < 100; i++)
-            Assert.Equal(Code.Taken, (await receiver.Take(new ShowAction())).Code);
+            Assert.Equal(Code.Taken, (await receiver.Take(new Request(new ShowAction()))).Code);
         receiver.Stop();
         var shows = 0;
         await foreach (var _ in receiver.ReadShowsAsync()) shows++;

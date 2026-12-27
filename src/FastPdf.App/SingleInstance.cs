@@ -28,7 +28,7 @@ internal sealed partial class SingleInstance : IDisposable
                 if (request is null) return result;
                 input = request;
                 // Reserve the first request before other callers can reach the server.
-                var (answer, first) = Requests.PrepareStart(input.Action, RequestConnections.IsLocal);
+                var (answer, first) = Requests.PrepareStart(input.Request.Action, RequestConnections.IsLocalFile);
                 if (answer.Code != Code.Taken)
                 {
                     input.Reply(answer);

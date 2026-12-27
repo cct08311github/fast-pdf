@@ -67,7 +67,7 @@ internal static partial class Program
         if (instance?.FirstLocalFile is { } initial) options = options with { Files = [initial] };
         var start = options.Files.FirstOrDefault() ?? (requested ? null : state.StartTab);
         options = options with { Settings = ViewSettings.Load(), StartFile = start };
-        if (start is { } file && RequestConnections.IsLocal(file))
+        if (start is { } file && RequestConnections.IsLocalFile(file))
             options.Preload = EarlyPage.Start(file, options.Settings, state.Find(file));
         var code = AppBuilder.Configure(() => new FastPdfApp(options, state, instance))
             .UsePlatformDetect()

@@ -99,7 +99,7 @@ internal abstract class ToolWindow : Window
         return async paths =>
         {
             ct.ThrowIfCancellationRequested();
-            if (paths.All(RequestConnections.IsLocal)) return;
+            if (await Task.Run(() => paths.All(RequestConnections.IsLocalFile))) return;
             var allowed = await Dispatcher.UIThread.InvokeAsync(() =>
                 MainWindow.MayConnectAsync(this, paths, () => IsVisible && !ct.IsCancellationRequested, confirmed));
             if (!allowed) throw new OperationCanceledException(ct);

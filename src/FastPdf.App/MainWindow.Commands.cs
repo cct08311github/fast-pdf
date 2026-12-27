@@ -335,9 +335,9 @@ internal sealed partial class MainWindow
     /// <summary>Suggest only a local folder. Even probing a disconnected share can sign in.</summary>
     public static async Task<IStorageFolder?> FolderOfAsync(Window owner, string path)
     {
-        if (!RequestConnections.IsLocal(path)) return null;
         var folder = Path.GetDirectoryName(path)!;
-        var there = Task.Run(() => Directory.Exists(folder));
+        // Following links reads the disk too, so it is inside the same limit.
+        var there = Task.Run(() => RequestConnections.IsLocalFile(path) && Directory.Exists(folder));
         return await Task.WhenAny(there, Task.Delay(2000)) == there && await there ? await owner.StorageProvider.TryGetFolderFromPathAsync(folder) : null;
     }
 

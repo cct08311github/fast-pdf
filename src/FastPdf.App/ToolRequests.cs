@@ -25,7 +25,7 @@ internal sealed class ToolRequests : IReceiver
 
     public bool Offers(string action) => Array.IndexOf(Actions, action) >= 0;
 
-    public ValueTask<Answer> Take(RequestAction action) => new(Enqueue(action));
+    public ValueTask<Answer> Take(Request request) => new(Enqueue(request.Action));
 
     /// <summary>Use the early drawing path or the queue, never both for the same request.</summary>
     internal (Answer Answer, string? FirstFile) PrepareStart(RequestAction action, Func<string, bool> isLocal) =>
@@ -119,7 +119,7 @@ internal sealed class ToolRequests : IReceiver
                 continue;
             }
             if (MayOpenHere(reply.Delivery)) return own() ? Handover.Owner : Handover.SecondWindow;
-            if (reply.Delivery == Delivery.NoAnswer)
+            if (reply.Delivery == Delivery.NoAnswer || reply.Answer?.Code == Code.NoAnswer)
             {
                 // With the pipe free, the window that may have had the request has closed: the file cannot open twice.
                 sleep(100);

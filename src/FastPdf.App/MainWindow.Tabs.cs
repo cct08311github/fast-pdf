@@ -56,7 +56,8 @@ internal sealed partial class MainWindow
     /// <summary>Closes the tabs of last time whose files have been deleted, moved or renamed since.</summary>
     private async Task CloseMissingAsync()
     {
-        var candidates = _state.Tabs.Except(_options.Files, StringComparer.OrdinalIgnoreCase).Where(RequestConnections.IsLocal).ToArray();
+        var last = _state.Tabs.Except(_options.Files, StringComparer.OrdinalIgnoreCase).ToArray();
+        var candidates = await Task.Run(() => last.Where(RequestConnections.IsLocalFile).ToArray());
         var closed = 0;
         await foreach (var answer in MissingFiles.FindAsync(candidates))
         {
@@ -173,6 +174,7 @@ internal sealed partial class MainWindow
         {
             Start = temporary ? default : _state.Find(path),
             Temporary = temporary,
+            // The drive only: no disk read before the first page. LoadAsync follows links before reading.
             NeedsConnectionCheck = !RequestConnections.IsLocal(path),
         };
         tab.Header.Text = tab.Name;
@@ -260,7 +262,7 @@ internal sealed partial class MainWindow
             for (var attempt = 0; ; attempt++)
             {
                 // A delayed load or password retry may now point at a different server.
-                if (tab.NeedsConnectionCheck || loading is null && !RequestConnections.IsLocal(tab.Path))
+                if (tab.NeedsConnectionCheck || loading is null && !await Task.Run(() => RequestConnections.IsLocalFile(tab.Path)))
                 {
                     if (!IsVisible) await WaitUntilShown();
                     if (!CanAskFor(tab) || !await MayConnectAsync(this, [tab.Path], () => CanAskFor(tab)))

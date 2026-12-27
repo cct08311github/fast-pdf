@@ -319,7 +319,9 @@ internal sealed class CompareWindow : Window
         string? password = null;
         for (var again = false; ; again = true)
         {
-            if (!RequestConnections.IsLocal(path))
+            var local = await Task.Run(() => RequestConnections.IsLocalFile(path));
+            if (_closed) return (null, null);
+            if (!local)
             {
                 await before;
                 if (_closed || !await MainWindow.MayConnectAsync(this, [path], () => !_closed, confirmed))

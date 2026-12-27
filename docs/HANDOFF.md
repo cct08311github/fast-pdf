@@ -1,6 +1,6 @@
 # FastPdf 交接
 
-**接力棒：** 進行中。Claude 於 2026-12-28 04:40（UTC+8）接手 1.8.2（[#22](https://github.com/cct08311github/fast-pdf/issues/22)），在 `claude/project-thread-1xgwqz` 準備換上新的 fast-common。
+**接力棒：** 進行中。Claude 於 2026-12-28 04:40（UTC+8）接手 1.8.2（[#22](https://github.com/cct08311github/fast-pdf/issues/22)），分支 `claude/project-thread-1xgwqz`。
 
 接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。以前的測試、驗收與審查紀錄在 [history.md](history.md)。
 
@@ -15,9 +15,9 @@
 
 ## 下一步
 
-1. `f0090fe` 的 Windows 檢查已全部通過（手動執行，沒有 PR，所以沒做和 1.8.1 的啟動時間比較）。目前刻意沒開 PR：審查關卡要求先有收據。
+1. 刻意還沒開 PR：審查關卡要求先有收據。Windows 檢查改用手動執行，因此沒有和 1.8.1 比較啟動時間，開 PR 後才會比較。各次結果記在 [reviews/1.8.2.md](reviews/1.8.2.md)。
 2. 完整審查，含安全審查。1.7.1（`fcb9a16`）全部程式由 Fable 與 Gemini 審過，1.8.0 與 1.8.1 只有 Gemini 審過。依 `AGENTS.md`，1.8.2 以 ai-review 技能審完並通過為準，合併的審查收據也由它產生，尚未送審。Fable 另外審過 `fcb9a16` 之後的差異，修正也複查過。等換好 fast-common、程式不再變動後再送審，避免重複。進度與結果記在 [reviews/1.8.2.md](reviews/1.8.2.md)。
-3. fast-common 審過的最終提交定案後，把子模組從 `721c7cd` 換過去（至少 `cc4c323`）。舊提交會讓工具間的互相呼叫在某些情況下失效，要重開程式才恢復。C# 專案的鎖定還原規則有變，見該庫 `docs/HANDOFF.md`。換完要重跑 Windows 檢查，並審查那段差異。
+3. 子模組已從 `721c7cd` 換到 `e21edc6` 並適應新介面，但該庫還沒定案。最終提交審過後再換一次，重跑 Linux 與 Windows 檢查，才送完整審查。
 4. 取得使用者同意後才合併到 `main`。合併就會自動發佈 1.8.2，發佈後核對 ZIP、SHA-256 與來源證明，再關閉 #22、#29、#31、#32。
 
 **之後：** PDFium 移到隔離程式 FastPage（設計提案在 fast-common 的 `page/DESIGN.md`，還沒商定），開檔到第一頁不可變慢。轉 PPT、Excel 尚未確定要做。
