@@ -192,9 +192,11 @@ public sealed partial class PdfDocument
         var looks = new Dictionary<(nint, double, uint, bool), TextLook>();
         var known = new HashSet<TextLook>();
         var count = CountChars(text);
-        for (var i = 0; i < count; i++)
+        for (var next = 0; next < count;)
         {
-            var unicode = Native.FPDFText_GetUnicode(text, i);
+            var i = next++;
+            var (unicode, paired) = UnicodeAt(text, i, count);
+            if (paired) next++;
             if (Native.FPDFText_IsGenerated(text, i) == 1)
             {
                 space |= unicode == ' ';
@@ -209,6 +211,7 @@ public sealed partial class PdfDocument
             var obj = Native.FPDFText_GetTextObject(text, i);
             if (obj == 0 || Native.FPDFText_GetMatrix(text, i, out var m) == 0) continue;
             if (Native.FPDFText_GetCharOrigin(text, i, out var x, out var y) == 0 || Native.FPDFText_GetLooseCharBox(text, i, out var box) == 0) continue;
+            if (paired && Native.FPDFText_GetLooseCharBox(text, i + 1, out var second) != 0) box = Union([box, second]);
             var matrix = new Affine(m.A, m.B, m.C, m.D, 0, 0).Then(toDisplay with { E = 0, F = 0 });
             var size = Native.FPDFText_GetFontSize(text, i) * Math.Sqrt(matrix.C * matrix.C + matrix.D * matrix.D);
             // Nobody can read smaller letters. Some programs hide their name that way.

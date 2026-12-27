@@ -29,7 +29,14 @@ public sealed partial class PdfDocument
         {
             var a = CharAt(page, text, pageIndex, from, maxDistance: 40);
             var b = CharAt(page, text, pageIndex, to, maxDistance: double.MaxValue);
-            return a < 0 || b < 0 ? null : MakeRange(page, text, pageIndex, Math.Min(a, b), Math.Abs(a - b) + 1);
+            if (a < 0 || b < 0) return null;
+            var count = CountChars(text);
+            var start = Math.Min(a, b);
+            var end = Math.Max(a, b) + 1;
+            if (end > count) return null;
+            if (start > 0 && UnicodeAt(text, start - 1, count).Paired) start--;
+            if (end < count && UnicodeAt(text, end - 1, count).Paired) end++;
+            return MakeRange(page, text, pageIndex, start, end - start);
         }), ct);
 
     /// <summary>All text of a page. Null when there is none.</summary>
@@ -61,7 +68,30 @@ public sealed partial class PdfDocument
         fixed (char* p = buffer)
         {
             var written = Native.FPDFText_GetText(text, start, count, p);
-            return new string(buffer, 0, Math.Clamp(written - 1, 0, count)).Replace("\u0002\r\n", "").Replace("\u0002", "").Replace("\uFFFE", "");
+            var copy = buffer.AsSpan(0, Math.Clamp(written - 1, 0, count));
+            if (copy.ContainsAnyInRange('\uD800', '\uDFFF')) CheckPairs(text, start, end, copy);
+            return copy.ToString().Replace("\u0002\r\n", "").Replace("\u0002", "").Replace("\uFFFE", "");
+        }
+    }
+
+    // GetText omits some indices. Match just the surrogate units, not buffer offsets.
+    private static void CheckPairs(nint text, int start, int end, Span<char> copy)
+    {
+        for (var i = 0; i < copy.Length; i++)
+        {
+            if (!char.IsSurrogate(copy[i])) continue;
+            uint scalar = 0;
+            while (start < end)
+            {
+                var (code, paired) = UnicodeAt(text, start, end);
+                start += paired ? 2 : 1;
+                if (code is < 0xD800 or >= 0xE000 and <= 0xFFFF) continue;
+                scalar = code;
+                break;
+            }
+            if (i + 1 < copy.Length && char.IsSurrogatePair(copy[i], copy[i + 1]) &&
+                char.ConvertToUtf32(copy[i], copy[i + 1]) == scalar) i++;
+            else copy[i] = '\uFFFD';
         }
     }
 
@@ -114,7 +144,7 @@ public sealed partial class PdfDocument
         return new SearchHit(pageIndex, rects, before + match + after, before.Length, match.Length);
 
         // Rare characters take two places, and the map has the first one.
-        int LastOf(int place) => Native.FPDFText_GetUnicode(text, place) is >= 0xD800 and <= 0xDBFF && Native.FPDFText_GetUnicode(text, place + 1) is >= 0xDC00 and <= 0xDFFF ? place + 1 : place;
+        int LastOf(int place) => UnicodeAt(text, place, CountChars(text)).Paired ? place + 1 : place;
     }
 
     private static bool SplitsPair(string text, int at) => at > 0 && at < text.Length && char.IsSurrogatePair(text[at - 1], text[at]);
@@ -122,7 +152,8 @@ public sealed partial class PdfDocument
     private FoldedText FoldedTextOf(int pageIndex, nint text)
     {
         if (_textCache.TryGetValue(pageIndex, out var known)) return known;
-        var folded = FoldedText.Fold(CountChars(text), i => Native.FPDFText_GetUnicode(text, i));
+        var count = CountChars(text);
+        var folded = FoldedText.Fold(count, i => TextUnit(text, i, count));
         if (_textCacheSize + folded.Text.Length > TextCacheLimit)
         {
             _textCache.Clear();
@@ -131,6 +162,51 @@ public sealed partial class PdfDocument
         _textCache[pageIndex] = folded;
         _textCacheSize += folded.Text.Length;
         return folded;
+    }
+
+    // Folding needs both original indices to keep the match and its rectangles aligned.
+    private static uint TextUnit(nint text, int index, int count)
+    {
+        var unit = Native.FPDFText_GetUnicode(text, index);
+        if (unit is < 0xD800 or > 0xDFFF) return unit;
+        var first = unit < 0xDC00 ? index : index - 1;
+        return first >= 0 && UnicodeAt(text, first, count).Paired ? unit : 0xFFFD;
+    }
+
+    // A ToUnicode mapping may expose one character as two PDFium indices.
+    // Never cross a generated space or line break, or join unrelated objects.
+    private static (uint Unicode, bool Paired) UnicodeAt(nint text, int index, int count)
+    {
+        var high = Native.FPDFText_GetUnicode(text, index);
+        if (high is < 0xD800 or > 0xDBFF || index + 1 >= count) return (high, false);
+        var low = Native.FPDFText_GetUnicode(text, index + 1);
+        if (low is < 0xDC00 or > 0xDFFF) return (high, false);
+        var obj = Native.FPDFText_GetTextObject(text, index);
+        if (obj == 0 || Native.FPDFText_IsGenerated(text, index) != 0 ||
+            Native.FPDFText_IsGenerated(text, index + 1) != 0) return (high, false);
+        var second = Native.FPDFText_GetTextObject(text, index + 1);
+        if (obj != second && !ReadLayerPair(text, index, obj, second)) return (high, false);
+        return ((uint)char.ConvertToUtf32((char)high, (char)low), true);
+    }
+
+    // Older FastPdf OCR layers positioned each UTF-16 unit separately. Only join
+    // adjacent boxes along the same baseline in that invisible, fixed-width font.
+    private static bool ReadLayerPair(nint text, int index, nint first, nint second)
+    {
+        const int invisible = 3;
+        if (second == 0 || Native.FPDFTextObj_GetTextRenderMode(first) != invisible ||
+            Native.FPDFTextObj_GetTextRenderMode(second) != invisible) return false;
+        var font = Native.FPDFTextObj_GetFont(first);
+        if (font == 0 || Native.FPDFTextObj_GetFont(second) != font || FontNameOf(font) != "FastPdfRead") return false;
+        var size = Native.FPDFText_GetFontSize(text, index);
+        if (size <= 0 || Native.FPDFText_GetFontSize(text, index + 1) != size ||
+            Native.FPDFText_GetMatrix(text, index, out var a) == 0 ||
+            Native.FPDFText_GetMatrix(text, index + 1, out var b) == 0 ||
+            a.C != b.C || a.D != b.D || Native.FPDFText_GetCharOrigin(text, index, out var x, out var y) == 0 ||
+            Native.FPDFText_GetCharOrigin(text, index + 1, out var u, out var v) == 0) return false;
+        // The matrices are rounded to three decimals when the layer is written.
+        var tolerance = 0.002 + size * 0.001;
+        return Math.Abs(u - x - size * a.A) <= tolerance && Math.Abs(v - y - size * a.B) <= tolerance;
     }
 
     private static int CountChars(nint text) => Math.Clamp(Native.FPDFText_CountChars(text), 0, MaxCharsPerPage);

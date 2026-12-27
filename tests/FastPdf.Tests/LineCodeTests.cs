@@ -8,13 +8,14 @@ namespace FastPdf.Tests;
 /// <summary>Changing lines whose character codes are not one for one with their characters.</summary>
 public sealed class LineCodeTests : IDisposable
 {
-    private readonly string _dir = Directory.CreateTempSubdirectory("fastpdf").FullName;
+    private readonly string _dir;
 
     public LineCodeTests()
     {
         var path = Environment.GetEnvironmentVariable("FASTPDF_TEST_QPDF");
         Assert.SkipWhen(path is null, "FASTPDF_TEST_QPDF is not set.");
         Qpdf.Shared = new Qpdf(path!);
+        _dir = Directory.CreateTempSubdirectory("fastpdf").FullName;
     }
 
     public void Dispose() => Directory.Delete(_dir, true);
@@ -22,10 +23,14 @@ public sealed class LineCodeTests : IDisposable
     private static byte[] Text(string text) => Encoding.Latin1.GetBytes(text);
 
     /// <summary>One page. Font F has one byte for a character, and font W has two. In both, code 1 is "fi" in one.</summary>
-    private async Task<PdfDocument> Open(string content)
+    private async Task<PdfDocument> Open(string content, bool overlapping = false)
     {
-        const string wide = "1 beginbfchar <0001> <00660069> endbfchar 1 beginbfrange <0020> <007E> <0020> endbfrange";
-        const string narrow = "3 beginbfchar <01> <00660069> <02> <FFFD> <03> <FFFD> endbfchar 1 beginbfrange <20> <7E> <0020> endbfrange";
+        const string wide = "3 beginbfchar <0001> <00660069> <0004> <D840DC0B> <0005> <D840DC0C> endbfchar 1 beginbfrange <0020> <007E> <0020> endbfrange";
+        var narrow = overlapping
+            ? "4 beginbfchar <01> <00660069> <04> <D840DC0B> <41> <D840> <42> <DC0B> endbfchar"
+            : "7 beginbfchar <01> <00660069> <02> <FFFD> <03> <FFFD> <04> <D840DC0B> <05> <D840DC0C> <06> <D840> <07> <DC0B> endbfchar " +
+              "1 beginbfrange <20> <7E> <0020> endbfrange";
+        var widths = Enumerable.Range(1, 126).Select(i => overlapping && i == 65 ? 0 : 600);
         static string Map(string codes, string range) =>
             $"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /A def /CMapType 2 def 1 begincodespacerange {range} endcodespacerange {codes} endcmap end end";
         var path = Path.Combine(_dir, "line.pdf");
@@ -36,7 +41,7 @@ public sealed class LineCodeTests : IDisposable
             [3] = Text("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 200] /Resources << /Font << /F 5 0 R /W 6 0 R /B 11 0 R >> >> /Contents 4 0 R >>"),
             [4] = MadeFile.Stream("", Text(content)),
             [5] = Text("<< /Type /Font /Subtype /TrueType /BaseFont /Arial /Encoding /WinAnsiEncoding /ToUnicode 9 0 R /FontDescriptor 10 0 R " +
-                       $"/FirstChar 1 /LastChar 126 /Widths [{string.Join(' ', Enumerable.Repeat(600, 126))}] >>"),
+                       $"/FirstChar 1 /LastChar 126 /Widths [{string.Join(' ', widths)}] >>"),
             [6] = Text("<< /Type /Font /Subtype /Type0 /BaseFont /Arial /Encoding /Identity-H /DescendantFonts [7 0 R] /ToUnicode 8 0 R >>"),
             [7] = Text("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Arial /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 600 /FontDescriptor 10 0 R >>"),
             [8] = MadeFile.Stream("", Text(Map(wide, "<0000> <FFFF>"))),
@@ -81,6 +86,99 @@ public sealed class LineCodeTests : IDisposable
             // PDFium writes whole thousandths.
             return Math.Floor(Short(metrics + 4 * Math.Min(glyph, wide - 1)) * 1000.0 / perEm) / 1000;
         });
+    }
+
+    [Theory]
+    [InlineData("F", "78047905")]
+    [InlineData("W", "0078000400790005")]
+    public async Task Editing_next_to_an_ideograph_keeps_its_code_after_saving(string font, string hex)
+    {
+        const string first = "\U0002000B", second = "\U0002000C";
+        var doc = await Open($"BT /{font} 20 Tf 40 150 Td <{hex}> Tj ET");
+        var source = Path.Combine(_dir, "line.pdf");
+        var original = await File.ReadAllBytesAsync(source);
+        var copy = Path.Combine(_dir, "copy.pdf");
+        try
+        {
+            var line = await Line(doc, "x");
+            Assert.Equal($"x{first}y{second}", line.Text);
+            Assert.Single((await doc.SearchPageAsync(0, first)).Hits);
+            await doc.ChangeLineAsync(line, $"x{first}x{second}", Choose);
+            Assert.Equal($"x{first}x{second}", (await Line(doc, "x")).Text);
+            await doc.ChangeLineAsync(await Line(doc, "x"), $"x{second}x{second}", Choose);
+            Assert.Empty((await doc.SearchPageAsync(0, first)).Hits);
+            await doc.UndoAsync();
+            Assert.Equal($"x{first}x{second}", (await Line(doc, "x")).Text);
+            await doc.RedoAsync();
+            Assert.Equal($"x{second}x{second}", (await Line(doc, "x")).Text);
+            await doc.ChangeLineAsync(await Line(doc, "x"), $"x{second}x", Choose);
+            Assert.Empty(_asked);
+            await doc.SaveAsAsync(copy, overwrite: false);
+        }
+        finally { await doc.CloseAsync(); }
+
+        var saved = await PdfDocument.OpenAsync(copy);
+        try
+        {
+            Assert.Equal($"x{second}x", (await Line(saved, "x")).Text);
+            Assert.Single((await saved.SearchPageAsync(0, second)).Hits);
+            Assert.Equal($"x{second}x", await saved.GetTextAsync((await saved.SelectPageAsync(0))!));
+        }
+        finally { await saved.CloseAsync(); }
+        Assert.Equal(original, await File.ReadAllBytesAsync(source));
+    }
+
+    [Theory]
+    [InlineData("<78060779> Tj")]
+    [InlineData("[<7806> 600 <0779>] TJ")]
+    public async Task Two_codes_are_read_together_but_not_rewritten_as_one(string show)
+    {
+        var doc = await Open($"BT /F 20 Tf 40 150 Td {show} ET");
+        try
+        {
+            var line = await Line(doc, "x");
+            Assert.Equal("x\U0002000By", line.Text);
+            await Assert.ThrowsAsync<ContentChangeException>(() => doc.ChangeLineAsync(line, "x\U0002000Bx", Choose));
+            Assert.Empty(_asked);
+            Assert.Equal(line.Text, (await Line(doc, "x")).Text);
+        }
+        finally { await doc.CloseAsync(); }
+    }
+
+    [Theory]
+    [InlineData("4142", "\U0002000B")]
+    [InlineData("0104", "fi\U0002000B")]
+    public async Task Uncertain_code_boundaries_do_not_allow_rewriting_an_ideograph(string hex, string expected)
+    {
+        // A and B share an origin but are separate one-byte codes. Code 1 is a ligature.
+        var doc = await Open($"BT /F 20 Tf 40 150 Td <{hex}> Tj ET", overlapping: true);
+        try
+        {
+            var line = await Line(doc, "\U0002000B");
+            Assert.Equal(expected, line.Text);
+            await Assert.ThrowsAsync<ContentChangeException>(() => doc.ChangeLineAsync(line, expected + "\U0002000B", Choose));
+            Assert.Empty(_asked);
+            Assert.Equal(expected, (await Line(doc, "\U0002000B")).Text);
+            Assert.False(doc.IsModified);
+        }
+        finally { await doc.CloseAsync(); }
+    }
+
+    [Fact]
+    public async Task Another_line_can_establish_the_code_width_for_a_line_of_ideographs()
+    {
+        const string first = "\U0002000B", second = "\U0002000C";
+        var doc = await Open("BT /W 20 Tf 40 150 Td <00040005> Tj 0 -50 Td <00780079> Tj ET");
+        try
+        {
+            var line = await Line(doc, first);
+            Assert.Equal(first + second, line.Text);
+            await doc.ChangeLineAsync(line, second + second, Choose);
+            Assert.Empty(_asked);
+            Assert.Equal(second + second, (await Line(doc, second)).Text);
+            Assert.Equal("xy", (await Line(doc, "xy")).Text);
+        }
+        finally { await doc.CloseAsync(); }
     }
 
     [Fact]

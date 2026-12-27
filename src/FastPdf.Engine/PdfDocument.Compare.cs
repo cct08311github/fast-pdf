@@ -16,7 +16,7 @@ public sealed partial class PdfDocument
     private PageWords ReadWords(nint page, nint text, int pageIndex)
     {
         var count = CountChars(text);
-        var content = FoldedText.Fold(count, i => Native.FPDFText_GetUnicode(text, i), exact: true);
+        var content = FoldedText.Fold(count, i => TextUnit(text, i, count), exact: true);
         var words = new List<PageWord>();
         var lines = new List<WordLine>();
         var newLine = true;
@@ -39,7 +39,7 @@ public sealed partial class PdfDocument
                 newLine = false;
             }
             var end = content.Map[at + length - 1];
-            if (Native.FPDFText_GetUnicode(text, end) is >= 0xD800 and <= 0xDBFF) end++;
+            if (UnicodeAt(text, end, count).Paired) end++;
             words.Add(new PageWord(content.Text.Substring(at, length), start, end));
             at += length;
         }

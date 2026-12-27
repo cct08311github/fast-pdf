@@ -64,18 +64,39 @@ public sealed partial class PdfDocument
     private static Affine MatrixOf(nint obj) =>
         Native.FPDFPageObj_GetMatrix(obj, out var m) != 0 ? new Affine(m.A, m.B, m.C, m.D, m.E, m.F) : new Affine(1, 0, 0, 1, 0, 0);
 
-    /// <summary>The characters that each text object shows, with where they start.</summary>
-    private static Dictionary<nint, List<(uint Unicode, double X, double Y)>> CharactersOf(nint text)
+    private sealed class ObjectCharacters : List<(uint Unicode, double X, double Y)>
     {
-        var characters = new Dictionary<nint, List<(uint, double, double)>>();
-        for (var i = 0; i < CountChars(text); i++)
+        public bool HasSplitPair { get; set; }
+    }
+
+    /// <summary>The characters that each text object shows, with where they start.</summary>
+    private static Dictionary<nint, ObjectCharacters> CharactersOf(nint text)
+    {
+        var characters = new Dictionary<nint, ObjectCharacters>();
+        nint continuation = 0;
+        var count = CountChars(text);
+        for (var i = 0; i < count; i++)
         {
             if (Native.FPDFText_IsGenerated(text, i) == 1) continue;
             var obj = Native.FPDFText_GetTextObject(text, i);
             if (obj == 0) continue;
-            Native.FPDFText_GetCharOrigin(text, i, out var x, out var y);
+            var origin = Native.FPDFText_GetCharOrigin(text, i, out var x, out var y);
+            var (unicode, paired) = UnicodeAt(text, i, count);
             ref var list = ref CollectionsMarshal.GetValueRefOrAddDefault(characters, obj, out _);
-            (list ??= []).Add((Native.FPDFText_GetUnicode(text, i), x, y));
+            (list ??= []).Add((unicode, x, y));
+            if (obj == continuation) list.HasSplitPair = true;
+            if (!paired) continue;
+            i++;
+            var next = Native.FPDFText_GetTextObject(text, i);
+            if (next != obj)
+            {
+                // A pair carried by two OCR boxes can be read, but neither box is safe to rewrite.
+                list.HasSplitPair = true;
+                continuation = next;
+            }
+            // Two origins (e.g. an OCR text layer) mean we cannot assume a single PDF code.
+            if (origin == 0 || Native.FPDFText_GetCharOrigin(text, i, out var x2, out var y2) == 0 || x != x2 || y != y2)
+                list.HasSplitPair = true;
         }
         return characters;
     }
