@@ -1,6 +1,6 @@
 # FastPdf 交接
 
-**接力棒：** 可接手主線維護（2026-12-28 22:56 UTC+8 核對）。頁碼修正已由 [PR #34](https://github.com/cct08311github/fast-pdf/pull/34) 併入 `main`。1.8.2 由 Codex 在 `claude/project-thread-mg5att` 整合，見[交接快照 `34b40b4`](https://github.com/cct08311github/fast-pdf/blob/34b40b44a721ab24fddd8f25d951757ca1913a22/docs/HANDOFF.md)。接手前先核對該任務最新的接力棒。
+**接力棒：** 可接手主線維護（2026-12-28 22:56 UTC+8 核對）。頁碼修正已由 [PR #34](https://github.com/cct08311github/fast-pdf/pull/34) 併入 `main`。1.8.2 由 Codex 在 `claude/project-thread-mg5att` 整合（核對至 `34b40b4`）。見下方的議題與順序。接手前先核對該任務最新的交接文件，合併後從 `main` 接續。
 
 接手與交棒見 [AGENTS.md](../AGENTS.md)，合併與分支清理依[工作方式](workflow.md)辦理。
 
@@ -55,7 +55,9 @@ FastPdf 每次正式發版前，須依 `ai-review` 技能完成該版全部程�
 ## 下一步
 
 1. [PR #21](https://github.com/cct08311github/fast-pdf/pull/21) 保留 1.8.1 的 Windows 驗收與同機比較。[#20](https://github.com/cct08311github/fast-pdf/issues/20) 記錄合併後的 `main` 建置、正式版 ZIP、SHA-256 與來源證明。操作檢查只在全新的隔離環境執行，`check-diagnostics.ps1` 只在 GitHub 託管的 Windows 測試機執行。
-2. 1.8.2 的 [#22](https://github.com/cct08311github/fast-pdf/issues/22)、#29、#31、#32 已在交接分支整合。保留草稿 PR #23、#30，待整合版併入主線後核對結果再關閉。已取得 1.8.2 通過全部關卡後合併並自動發佈的同意。fast-common 主線 `1b4d7cf` 仍待全版審查。先等共用元件定案，再更新釘選提交、驗收並進行全版審查。
+2. 2026-12-28 已取得使用者同意，僅限 1.8.2 已在交接分支整合的 [#22](https://github.com/cct08311github/fast-pdf/issues/22)、[#29](https://github.com/cct08311github/fast-pdf/issues/29)、[#31](https://github.com/cct08311github/fast-pdf/issues/31)、[#32](https://github.com/cct08311github/fast-pdf/issues/32) 與必要的共用元件更新及驗收修正，通過全部關卡後合併並自動發佈。超出此版本範圍須另獲同意。
+   - FastPdf 1.8.2 的全版審查須等 fast-common 定案。`1b4d7cf` 的交接文件仍標示待審。核對定案結果後更新釘選提交，完成驗收、全版審查及複驗。
+   - 保留草稿 [PR #23](https://github.com/cct08311github/fast-pdf/pull/23)、[PR #30](https://github.com/cct08311github/fast-pdf/pull/30)，整合版併入主線後核對內容再關閉。
 3. 在目標電腦抽查下方仍待確認的項目。
 
 **之後：** PDFium 移到隔離程式 FastPage（設計提案在 fast-common 的 `page/DESIGN.md`，兩邊還沒商定），開檔到第一頁不可變慢。轉 PPT、Excel 使用者提過，尚未確定要做。

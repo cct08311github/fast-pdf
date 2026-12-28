@@ -17,7 +17,7 @@ Windows 用的 PDF 閱讀與編輯工具。.NET 10、Avalonia、Native AOT；PDF
 - 測試：`dotnet test --project tests/FastPdf.Tests`（需要 .NET SDK 10.0.1xx，見 `global.json`）。頁面工具與文字辨識的測試要設環境變數，否則會略過，見 README。
 - 還原套件：`dotnet restore FastPdf.slnx --locked-mode`。
 - 正式建置與操作檢查只能在 Windows：`./tools/pack.ps1`、`./tools/check-windows.ps1`。沒有 Windows 時，開 PR 讓 GitHub Actions 檢查。
-- **合併到 `main` 時，若 `Directory.Build.props` 的 `Version` 是新的，會自動發佈。** 審查沒完成前不要改版本號再合併。
+- **合併到 `main` 時，若 `Directory.Build.props` 的 `Version` 是新的，會自動發佈。** 必須先核對該版本的明確同意、驗收和審查結果。1.8.2 的全版審查要等 fast-common 定案。
 
 ## 這個儲存庫要注意的事
 
@@ -35,7 +35,7 @@ Claude 與 Codex 輪流開發，只靠儲存庫內容交接。對話、記憶與
 
 **接手**
 
-1. 先執行一次 `git config core.hooksPath .githooks`，推送前會檢查有沒有私人內容；被擋下時改掉那個提交，不可用 `--no-verify` 跳過。
+1. 先核對 `git config --get core.hooksPath`。已指向這份副本的公開內容檢查時保留原設定，尚未設定時執行 `git config core.hooksPath .githooks`。其他設定需先查明，確保推送前會檢查私人內容。被擋下時修正問題，不可用 `--no-verify` 跳過。
 2. `git fetch origin`，核對遠端的交接文件與開放 PR。接續同一任務時切到其工作分支並快轉到最新提交。新任務從最新的 `origin/main` 開議題分支。
 3. 讀工作分支上的 `docs/HANDOFF.md`。已合併的工作分支只供查閱歷史，接手時不重建舊分支。
 4. 看最上面的「接力棒」：
@@ -57,7 +57,7 @@ Claude 與 Codex 輪流開發，只靠儲存庫內容交接。對話、記憶與
 
 1. 測試通過後推送。沒通過也可以交棒，但要寫明哪一項失敗、查到哪裡，不可略過或刪除測試。
 2. 更新 `docs/HANDOFF.md`：現況、下一步、已試過不要重做的事、哪些還沒審查。只寫確認過的事，推測要標明。
-3. 把接力棒改成「可接手」，提交並推送。
+3. 交棒時把接力棒改成「可接手」，提交並推送。準備合併時，在凍結前寫清楚接手條件與合併後的位置。凍結後只在 PR 補記最終結果。若未合併就要交棒，先解除本次凍結，更新交接文件並推送，之後須依新提交重新驗收和送審。
 
 ## 使用者的長期規則
 
@@ -77,7 +77,7 @@ Claude 與 Codex 輪流開發，只靠儲存庫內容交接。對話、記憶與
 - PR 說明與提交訊息不寫使用者的名字或電子郵件。提交用 GitHub 的 noreply 信箱。
 - 公司名稱、個人資料、主機位址、帳號、密碼、使用者貼過的工作內容，任何儲存庫都不可放。測試資料一律自造。
 - 所有操作都在專案目錄內，不用系統的暫存目錄。工具鏈與暫存放在不提交的 `.work/` 或 `artifacts/`。
-- 發佈、改變儲存庫的公開狀態或規則、建立或更換金鑰，須先得到使用者同意。
+- 發佈（含會自動發佈的合併）、改變儲存庫的公開狀態或規則、建立或更換金鑰，都須先取得使用者同意。
 
 ## 全家桶
 
