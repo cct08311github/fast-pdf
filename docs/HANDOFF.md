@@ -12,7 +12,7 @@
   - `main` 的 #25、#26、#33
 - 接手後另外修正：改內文時保留相鄰的空隙、轉 Word 時接續佔滿整頁的段落，以及 Fable 審查查證屬實的問題（見 [reviews/1.8.2.md](reviews/1.8.2.md)）。
 - Codex 的四個 `codex/` 分支都已完整合入，不要再從那些分支開工。草稿 PR #23、#30 還開著但已被取代，不要合併；1.8.2 合併後再關閉。
-- 最後改到程式的提交是 `e14d93e`：Linux 638 項通過，[Windows 檢查](https://github.com/cct08311github/fast-pdf/actions/workflows/windows.yml)通過。之後只改文件。
+- 最後改到程式的提交是 `e14d93e`：Linux 638 項、0 失敗、1 項限 Windows 而略過，[Windows 檢查](https://github.com/cct08311github/fast-pdf/actions/workflows/windows.yml)通過。之後只改文件。
 
 ## 下一步
 
