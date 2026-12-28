@@ -1,8 +1,8 @@
 # FastPdf 交接
 
-**接力棒：** 可接手（2026-12-28）。1.8.2（[#22](https://github.com/cct08311github/fast-pdf/issues/22)）的程式已完成，在分支 `claude/project-thread-1xgwqz`。從「下一步」第 1 項接著做。
+**接力棒：** 可接手，請 Codex 接（2026-12-28，Claude 交回）。1.8.2（[#22](https://github.com/cct08311github/fast-pdf/issues/22)）的程式已完成，從分支 `claude/project-thread-mg5att` 接手，它含 `claude/project-thread-1xgwqz` 的全部內容。從「下一步」第 1 項接著做；第 1 項的條件還沒成立時，不要先送審，也不要開 PR。
 
-接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。以前的測試、驗收與審查紀錄在 [history.md](history.md)。
+接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)，做事方式見 [workflow.md](workflow.md)。以前的測試、驗收與審查紀錄在 [history.md](history.md)。
 
 ## 現況
 
@@ -11,11 +11,12 @@
   - #31 轉 Word 的跨頁表格、#32 文件比對的頁首頁尾數值（原本沒有 PR）
   - `main` 的 #25、#26、#33
 - 接手後另外修正：改內文時保留相鄰的空隙、轉 Word 時接續佔滿整頁的段落，以及 Fable 審查查證屬實的問題（見 [reviews/1.8.2.md](reviews/1.8.2.md)）。
-- Codex 的四個 `codex/` 分支都已完整合入，不要再從那些分支開工。
+- Codex 的四個 `codex/` 分支都已完整合入，不要再從那些分支開工。草稿 PR #23、#30 還開著但已被取代，不要合併；1.8.2 合併後再關閉。
+- 最後改到程式的提交是 `e14d93e`：Linux 638 項通過，[Windows 檢查](https://github.com/cct08311github/fast-pdf/actions/workflows/windows.yml)通過。之後只改文件。
 
 ## 下一步
 
-1. 等 fast-common 審過並定案，把子模組從 `e21edc6` 換到最終提交。新介面已適應好，換之前先看該庫 `docs/HANDOFF.md` 之後又改了什麼。
+1. 等 fast-common 審過並定案（定案的提交編號會寫在 [fast-common PR #1](https://github.com/cct08311github/fast-common/pull/1) 的說明；2026-12-28 還在審查），把子模組從 `e21edc6` 換到最終提交。新介面已適應好，換之前先看該庫 `docs/HANDOFF.md` 之後又改了什麼。
 2. 重跑 Linux 全套測試與 Windows 檢查。沒有 PR 時，Windows 檢查用 `workflow_dispatch` 手動執行。
 3. 用 ai-review 技能審完全版，含安全審查，一次送完，再修正屬實的問題。這是發佈條件，合併的審查收據也由它產生，尚未送審。以前審過的範圍見 [reviews/1.8.2.md](reviews/1.8.2.md)。拿到收據後才開 PR，開了之後才會和 1.8.1 比較啟動時間。
 4. 取得使用者同意後才合併到 `main`。合併就會自動發佈 1.8.2，發佈後核對 ZIP、SHA-256 與來源證明，再關閉 #22、#29、#31、#32。

@@ -6,18 +6,20 @@ Codex 直接讀這份檔案；Claude Code 經由 `CLAUDE.md` 讀同一份。只�
 
 Windows 用的 PDF 閱讀與編輯工具。.NET 10、Avalonia、Native AOT；PDFium 負責顯示，qpdf 負責頁面與內容。專案內容、資料安全的規則與限制見 [README](README.md)。
 
-**主責：** Codex（2026-12-27 起額度用完，由 Claude 接手，直到使用者說 Codex 回來）
+**主責：** Codex（2026-12-28 起由 Codex 接回）
 
-**工作分支：** [#22](https://github.com/cct08311github/fast-pdf/issues/22) 合併前為 `claude/project-thread-1xgwqz`，合併後以 `main` 為準。
+**工作分支：** [#22](https://github.com/cct08311github/fast-pdf/issues/22) 合併前為 `claude/project-thread-mg5att`（含 `claude/project-thread-1xgwqz` 的全部內容），合併後以 `main` 為準。
 
 **現況與下一步：** [docs/HANDOFF.md](docs/HANDOFF.md)，以前的紀錄在 [docs/history.md](docs/history.md)
+
+**工作方式：** [docs/workflow.md](docs/workflow.md)（分工、規格、審查、推送檢查，開工前先讀）
 
 ## 建置與測試
 
 - 測試：`dotnet test --project tests/FastPdf.Tests`（需要 .NET SDK 10.0.1xx，見 `global.json`）。頁面工具與文字辨識的測試要設環境變數，否則會略過，見 README。
 - Linux 雲端環境：`apt-get install dotnet-sdk-10.0`（10.0.116 可通過鎖定還原），qpdf 用官方發佈的 12.4.4 Linux 版，放在 `artifacts/tools/`。
 - 還原套件：`dotnet restore FastPdf.slnx --locked-mode`。
-- 正式建置與操作檢查只能在 Windows：`./tools/pack.ps1`、`./tools/check-windows.ps1`。沒有 Windows 時，開 PR 讓 GitHub Actions 檢查。
+- 正式建置與操作檢查只能在 Windows：`./tools/pack.ps1`、`./tools/check-windows.ps1`。沒有 Windows 時，用 GitHub Actions 手動執行 `Windows build`（workflow_dispatch），不必先開 PR。
 - **合併到 `main` 時，若 `Directory.Build.props` 的 `Version` 是新的，會自動發佈。** 審查沒完成前不要改版本號再合併。
 
 ## 這個儲存庫要注意的事
@@ -47,11 +49,11 @@ Claude 與 Codex 輪流開發，只靠儲存庫內容交接。對話、記憶與
 **進行中**
 
 - 小步提交，每完成一段就推送。用量用完時，已推送的部分才接得下去。
-- 沿用工作分支與它的 PR。工具只能推自己的分支時，從工作分支開 `codex/<主題>` 或 `claude/<主題>`，PR 的目標設為工作分支，不是 `main`，並把分支名稱寫進接力棒。GitHub 上只有 PR 與 `main` 會跑檢查。
+- 沿用工作分支與它的 PR。工具只能推自己的分支時，從工作分支開 `codex/<主題>` 或 `claude/<主題>`，PR 的目標設為工作分支，不是 `main`，並把分支名稱寫進接力棒。公開內容檢查每次推送都會跑；`Windows build` 在 PR 與 `main` 會跑，也可以手動執行。
 - 不強制推送，不改寫已推送的歷史，不刪對方的分支。
 - 每個儲存庫有一個主責方，寫在本檔開頭。另一方不主動開工；主責方額度用完並交棒後，才可以接手。
 - 需要改 `fast-common` 時，Codex 把需求寫進自己儲存庫 `docs/HANDOFF.md` 的「未解決與待確認」，由 Claude 統一改。
-- 功能完成後，依下方的 FastPdf 正式發版規則安排獨立審查。合併、發佈仍須有使用者針對該版本的授權。
+- 功能完成後，照 [docs/workflow.md](docs/workflow.md) 整批送審。合併、發佈仍須有使用者針對該版本的授權。
 - 不同儲存庫可以同時由不同工具進行；同一個儲存庫一次只有一方。
 
 **交棒**
