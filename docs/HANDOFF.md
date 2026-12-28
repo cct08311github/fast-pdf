@@ -2,6 +2,8 @@
 
 **接力棒：** 可接手，請 Codex 接（2026-12-28，Claude 交回）。1.8.2（[#22](https://github.com/cct08311github/fast-pdf/issues/22)）的程式已完成，從分支 `claude/project-thread-mg5att` 接手，它含 `claude/project-thread-1xgwqz` 的全部內容。從「下一步」第 1 項接著做；第 1 項的條件還沒成立時，不要先送審，也不要開 PR。
 
+**文件同步：** 進行中，Codex（2026-12-29 01:41 UTC+8）。本次只將[主線文件 PR #35](https://github.com/cct08311github/fast-pdf/pull/35) 的工作規則與交接指引從 `codex/22-sync-workflow` 同步到 `claude/project-thread-mg5att`。1.8.2 仍依「下一步」第 1 項等待 fast-common 定案。
+
 接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)，做事方式見 [workflow.md](workflow.md)。以前的測試、驗收與審查紀錄在 [history.md](history.md)。
 
 ## 現況
