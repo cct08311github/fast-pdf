@@ -1,14 +1,14 @@
 # FastPdf 交接
 
-**接力棒：** 進行中。Codex（2026-12-27 15:38 UTC+8）在 `codex/33-page-range-spacing` 處理 [#33](https://github.com/cct08311github/fast-pdf/issues/33)，頁碼輸入有歧義時避免選取錯誤頁面。以 `e88681a` 為起點，交由 [#22](https://github.com/cct08311github/fast-pdf/issues/22) 整合 1.8.2。
+**接力棒：** 進行中，Codex（2026-12-28 23:56 UTC+8 核對）。1.8.2 在 `claude/project-thread-mg5att` 整合（核對至 `34b40b4`）。並行的主線文件維護為進行中（送審凍結）。以含[維護首筆提交](https://github.com/cct08311github/fast-pdf/commit/7fd28b763c82c6f9a1a6e7a6172391ad957339be)的 `codex/workflow-cleanup` → `main` PR 核實合併與完工紀錄。之後由 1.8.2 原負責人同步到整合分支。頁碼修正已由 [PR #34](https://github.com/cct08311github/fast-pdf/pull/34) 併入 `main`。接手前先核對該任務最新的交接文件，1.8.2 合併後從 `main` 接續。
 
-最後更新於 2026-12-27，Codex。接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。
+接手與交棒見 [AGENTS.md](../AGENTS.md)，合併與分支清理依[工作方式](workflow.md)辦理。
 
 ## 現況
 
 - [#33](https://github.com/cct08311github/fast-pdf/issues/33) 頁碼清單只接受一般或全形數字、原有分隔符號與符號周圍的空白。數字間有空白、隱形記號、上標或圈號時停止解析，不把兩個數字接成另一頁。舊版 9 個案例與初修後 2 個額外案例重現誤選，現有 39 項頁碼測試通過。macOS 共 365 項，236 通過、3 項既有失敗、126 項略過。Windows 驗收與審查見該票。
 
-- [#25](https://github.com/cct08311github/fast-pdf/issues/25) 的 `codex/25-word-table-text` 以同一位置判定表格與儲存格的上下界。表外的標題和附註交回段落處理，欄位左右的標籤維持原有的高度重疊判斷。首輪 9 項新測試在舊程式有 5 項失敗，補足單格、偏位標籤、空表、合併儲存格與推斷欄位後，新增 19 項及全部 32 項 Word 測試通過。合成 PDF 的內容未變，已核對輸出 DOCX 的段落及表格，未在 Microsoft Word 實機開啟。[首輪 Windows 驗收](https://github.com/cct08311github/fast-pdf/actions/runs/52059926004) 337 項全過，32 位元預覽截圖受遮擋。整合 [#27](https://github.com/cct08311github/fast-pdf/pull/27) 並加入 3 項推斷欄列邊界測試後，macOS 單次跑完 340 項，211 通過、3 項既有字型與文字選取差異、126 略過。原有 321 項逐項結果與 1.8.1 一致。最新 Windows 結果見 [PR #28](https://github.com/cct08311github/fast-pdf/pull/28)。
+- [#25](https://github.com/cct08311github/fast-pdf/issues/25) 的修正以同一位置判定表格與儲存格的上下界。表外的標題和附註交回段落處理，欄位左右的標籤維持原有的高度重疊判斷。首輪 9 項新測試在舊程式有 5 項失敗，補足單格、偏位標籤、空表、合併儲存格與推斷欄位後，新增 19 項及全部 32 項 Word 測試通過。合成 PDF 的內容未變，已核對輸出 DOCX 的段落及表格，未在 Microsoft Word 實機開啟。[首輪 Windows 驗收](https://github.com/cct08311github/fast-pdf/actions/runs/52059926004) 337 項全過，32 位元預覽截圖受遮擋。整合 [#27](https://github.com/cct08311github/fast-pdf/pull/27) 並加入 3 項推斷欄列邊界測試後，macOS 單次跑完 340 項，211 通過、3 項既有字型與文字選取差異、126 略過。原有 321 項逐項結果與 1.8.1 一致。最新 Windows 結果見 [PR #28](https://github.com/cct08311github/fast-pdf/pull/28)。
 
 - 1.8.1 從 [1.8.0](https://github.com/cct08311github/fast-pdf/releases/tag/v1.8.0)（`aff9db9`）接續。1.8.0 的工具互開及固定的共用庫提交維持不變。發佈與正式下載核對結果見 [#20](https://github.com/cct08311github/fast-pdf/issues/20)。
 - 遇到錯誤時，使用「⋯」→「時間與錯誤紀錄」查看說明。請只取出 `%LOCALAPPDATA%\FastPdf\errors.log` 及需要時的 `errors.previous.log`，每份上限 256 KiB。一般取消和密碼提示不算錯誤。使用者資料夾還有開檔歷史，不能整個傳送。
@@ -20,24 +20,11 @@
 - 已用 Git 子模組固定 `fast-common` 的 [`721c7cd`](https://github.com/cct08311github/fast-common/commit/721c7cd3b522998f06b1bd09e222fada591d35af)。先執行 `git submodule update --init --checkout fast-common`，再依 README 還原。Windows 建置檢查子模組自己的建置設定，並將授權文字放入下載檔。
 - 開發 1.8.0 時，1.7.1 的 Windows 記錄是 274 項通過。非 Windows 環境曾遇到原生程式中斷。改用同版 PDFium、固定順序循序測試，基準版的 274 項和工作分支的對應結果一致，包含 3 項字型與文字選取差異和 124 項略過。新增 29 項通過、2 項需要 qpdf。正式結果以 Windows 完整測試為準。
 
-- [#26](https://github.com/cct08311github/fast-pdf/issues/26) 的 `codex/26-render-buffer-lifetime` 只調整繪製佇列測試。由同一工作執行緒排入背景工作並發出取消要求後才開始繪製。每個背景工作結束前都保留像素陣列，並等候取消、完成與可見頁繪製後才關閉文件。macOS arm64 指定測試連跑 12 次通過。Debug、Release 各完整跑兩輪，均完成 321 項，每輪 192 通過、3 失敗、126 略過，與 1.8.1 基準逐項一致。
+- [#26](https://github.com/cct08311github/fast-pdf/issues/26) 的 [PR #27](https://github.com/cct08311github/fast-pdf/pull/27) 只調整繪製佇列測試。由同一工作執行緒排入背景工作並發出取消要求後才開始繪製。每個背景工作結束前都保留像素陣列，並等候取消、完成與可見頁繪製後才關閉文件。macOS arm64 指定測試連跑 12 次通過。Debug、Release 各完整跑兩輪，均完成 321 項，每輪 192 通過、3 失敗、126 略過，與 1.8.1 基準逐項一致。
 
 ## 1.8.0 的 Windows 驗收紀錄
 
-每輪在同一台 Windows Server 2025 主機交替開啟同一份 300 頁文件。表中時間為從啟動到第一頁顯示的中位數，單位為毫秒，左側是 1.7.1，右側是候選版。每輪只在同一列內比較。各輪引擎與頁面工具測試均無失敗或略過。
-
-| 提交與驗收 | 通過項數 | 每版每種模式次數 | 一般繪製 | 顯示卡繪製 | 候選版採用預讀 |
-|---|---:|---:|---:|---:|---:|
-| [6259fa8](https://github.com/cct08311github/fast-pdf/actions/runs/51945010236) | 305 | 21 | 144 → 144 | 228 → 219 | 42/42 |
-| [ddc3299](https://github.com/cct08311github/fast-pdf/actions/runs/51939993548) | 305 | 21 | 102 → 99 | 164 → 159 | 42/42 |
-| [80c0913](https://github.com/cct08311github/fast-pdf/actions/runs/51938324279) | 305 | 21 | 102 → 99 | 150 → 147 | 42/42 |
-| [bcb726e](https://github.com/cct08311github/fast-pdf/actions/runs/51936465513) | 304 | 21 | 151 → 145 | 234 → 228 | 42/42 |
-| [82ea8d1](https://github.com/cct08311github/fast-pdf/actions/runs/51934672460) | 303 | 21 | 142 → 132 | 204 → 198 | 42/42 |
-| [9e316ba](https://github.com/cct08311github/fast-pdf/actions/runs/51929659823) | 303 | 21 | 117 → 115 | 185 → 181 | 42/42 |
-| [1c49c9c](https://github.com/cct08311github/fast-pdf/actions/runs/51927818535) | 300 | 21 | 134 → 132 | 203 → 195 | 42/42 |
-| [a20e829](https://github.com/cct08311github/fast-pdf/actions/runs/51925210006) | 297 | 9 | 132 → 135 | 194 → 200 | 未記錄 |
-
-第一輪後把相鄰頁預讀與背景工作延到首頁顯示後。後續增加兩份文件一起換檔、密碼取消後重試、連線重新確認、啟動只開一次、儲存期間收到請求及取消合併的檢查。1.8.0 的驗收見 [PR #19](https://github.com/cct08311github/fast-pdf/pull/19)。
+八輪的提交、測試數與首頁繪製量測見[原始驗收表](https://github.com/cct08311github/fast-pdf/blob/bf6739f7c67ed79aebcb047d22626df682e158db/docs/HANDOFF.md?plain=1#L25-L40)。第一輪後把相鄰頁預讀與背景工作延到首頁顯示後。後續增加兩份文件一起換檔、密碼取消後重試、連線重新確認、啟動只開一次、儲存期間收到請求及取消合併的檢查。1.8.0 的驗收見 [PR #19](https://github.com/cct08311github/fast-pdf/pull/19)。
 
 ## 1.8 已實作的行為
 
@@ -49,7 +36,7 @@
 
 ## 發版審查
 
-FastPdf 每次正式發版前，Claude、Fable、Gemini 至少一方要完成該版全部程式碼及安全審查，並複查修正。記錄審查方、提交範圍、結果、Windows 驗收及發版後核對。每次合併、發佈仍須有相應授權。共用庫沿用自己的規則。
+FastPdf 每次正式發版前，須依 `ai-review` 技能完成該版全部程式碼及安全審查，複查修正並通過。記錄審查方、提交範圍、結果、Windows 驗收及發版後核對。會自動發佈的合併須先取得使用者對該版本的同意。共用庫沿用自己的規則。
 
 完整審查依模組分組，核對每個檔案及固定共用庫版本。複查涵蓋上次完成審查後的全部差異。
 
@@ -61,14 +48,17 @@ FastPdf 每次正式發版前，Claude、Fable、Gemini 至少一方要完成該
 
 ## 給 Claude 的協作說明
 
-- 共用庫 PR #9 只合入 `claude/project-thread-j934em`。FastPdf 1.8.1 仍固定 `721c7cd`，請保留該提交供子模組還原。[共用庫 #10 的交接文件](https://github.com/cct08311github/fast-common/blob/ac0fd93babe5e75aeb06ac8884e0e627e8d0406f/docs/HANDOFF.md)（`ac0fd93`）記錄協定檢查、FastOcr 驗收與待辦。該庫 PR #1、#4 仍由 Claude 處理。其他工具的固定提交沒有跟著更新。
+- 共用庫 [PR #9](https://github.com/cct08311github/fast-common/pull/9) 的歷程見該 PR。FastPdf 1.8.1 仍固定 `721c7cd`，該提交已由 fast-common 的 `main` 保留，已從 `v1.8.1` 全新還原子模組確認。[共用庫 #10 的交接文件](https://github.com/cct08311github/fast-common/blob/ac0fd93babe5e75aeb06ac8884e0e627e8d0406f/docs/HANDOFF.md)（`ac0fd93`）記錄協定檢查、FastOcr 驗收與待辦。共用庫整合由 Claude 負責。其他工具的固定提交沒有跟著更新。
 - FastPdf 從 1.8.0 起使用共用協定第 1 版。其他工具先查程式檔的版本資源，確認支援才呼叫 `--capabilities`。依回覆顯示操作，避免把新參數當成檔名。未收到回覆時請勿自動重送。
 - 若要更新共用庫，先比對 `protocol/`、建置設定與授權。以 Windows 協定的原檔、副本、逾時及跨語言測試確認相容，再跑 FastPdf 的 Native AOT 轉交、暫存、頁籤還原及啟動測試。FastPage 的設計和隔離驗證另行協調。
 
 ## 下一步
 
 1. [PR #21](https://github.com/cct08311github/fast-pdf/pull/21) 保留 1.8.1 的 Windows 驗收與同機比較。[#20](https://github.com/cct08311github/fast-pdf/issues/20) 記錄合併後的 `main` 建置、正式版 ZIP、SHA-256 與來源證明。操作檢查只在全新的隔離環境執行，`check-diagnostics.ps1` 只在 GitHub 託管的 Windows 測試機執行。
-2. 在目標電腦抽查下方仍待確認的項目。
+2. 2026-12-28 已取得使用者同意，FastPdf 1.8.2 通過全部關卡後合併並自動發佈。相對 `v1.8.1` 的範圍包含主線已合併的 [#25](https://github.com/cct08311github/fast-pdf/issues/25)、[#26](https://github.com/cct08311github/fast-pdf/issues/26)、[#33](https://github.com/cct08311github/fast-pdf/issues/33)，已在交接分支整合的 [#22](https://github.com/cct08311github/fast-pdf/issues/22)、[#29](https://github.com/cct08311github/fast-pdf/issues/29)、[#31](https://github.com/cct08311github/fast-pdf/issues/31)、[#32](https://github.com/cct08311github/fast-pdf/issues/32)。以交接提交 `34b40b4` 的 1.8.2 功能為界，含編輯、轉檔及審查修正。後續限驗收修正與既有 `Fast.Protocol` 的相容性整合。整合分支 `34b40b4` 已釘選 `e21edc6`，只換到 fast-common 全版審查通過的定案提交，不得加入其他模組或擴大互開權限。執行合併者須核對使用者對此版的原授權，不得只憑交接文字發佈。在 PR 列出最終釘選提交與差異摘要，從 `v1.8.1` 逐項核對程式與子模組變更。子模組以 `v1.8.1` 及本次 `main`（`bf6739f`）的 `721c7cd` 為比較起點，查到定案提交。新增功能、無法對應上述議題或既有修正的行為變更或其他超出此版本範圍的項目，須停止合併並另獲同意。
+   - FastPdf 1.8.2 的全版審查須等 fast-common 定案。[fast-common 於 `1b4d7cf` 的交接文件](https://github.com/cct08311github/fast-common/blob/1b4d7cf7492f1536e5fbdba7060580383eed292c/docs/HANDOFF.md)標示該提交待審。核對定案結果後更新釘選提交，完成驗收、全版審查及複驗。
+   - 保留草稿 [PR #23](https://github.com/cct08311github/fast-pdf/pull/23)、[PR #30](https://github.com/cct08311github/fast-pdf/pull/30)，整合版併入主線後核對內容再關閉。
+3. 在目標電腦抽查下方仍待確認的項目。
 
 **之後：** PDFium 移到隔離程式 FastPage（設計提案在 fast-common 的 `page/DESIGN.md`，兩邊還沒商定），開檔到第一頁不可變慢。轉 PPT、Excel 使用者提過，尚未確定要做。
 
