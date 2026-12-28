@@ -1,6 +1,6 @@
 # FastPdf 交接
 
-**接力棒：** 進行中，Codex（2026-12-28 23:56 UTC+8 核對）。1.8.2 在 `claude/project-thread-mg5att` 整合（核對至 `34b40b4`）。只並行已協調的主線文件維護，先合併文件再同步到整合分支。頁碼修正已由 [PR #34](https://github.com/cct08311github/fast-pdf/pull/34) 併入 `main`。接手前先核對該任務最新的交接文件，1.8.2 合併後從 `main` 接續。
+**接力棒：** 進行中，Codex（2026-12-28 23:56 UTC+8 核對）。1.8.2 在 `claude/project-thread-mg5att` 整合（核對至 `34b40b4`）。只並行已協調的主線文件維護，目前為進行中（送審凍結），先合併文件再同步到整合分支。文件 PR 併入並記錄完工後結束維護，1.8.2 仍由原負責人接續。頁碼修正已由 [PR #34](https://github.com/cct08311github/fast-pdf/pull/34) 併入 `main`。接手前先核對該任務最新的交接文件，1.8.2 合併後從 `main` 接續。
 
 接手與交棒見 [AGENTS.md](../AGENTS.md)，合併與分支清理依[工作方式](workflow.md)辦理。
 
@@ -55,7 +55,7 @@ FastPdf 每次正式發版前，須依 `ai-review` 技能完成該版全部程�
 ## 下一步
 
 1. [PR #21](https://github.com/cct08311github/fast-pdf/pull/21) 保留 1.8.1 的 Windows 驗收與同機比較。[#20](https://github.com/cct08311github/fast-pdf/issues/20) 記錄合併後的 `main` 建置、正式版 ZIP、SHA-256 與來源證明。操作檢查只在全新的隔離環境執行，`check-diagnostics.ps1` 只在 GitHub 託管的 Windows 測試機執行。
-2. 2026-12-28 已取得使用者同意，FastPdf 1.8.2 通過全部關卡後合併並自動發佈。相對 `v1.8.1` 的範圍包含主線已合併的 [#25](https://github.com/cct08311github/fast-pdf/issues/25)、[#26](https://github.com/cct08311github/fast-pdf/issues/26)、[#33](https://github.com/cct08311github/fast-pdf/issues/33)，已在交接分支整合的 [#22](https://github.com/cct08311github/fast-pdf/issues/22)、[#29](https://github.com/cct08311github/fast-pdf/issues/29)、[#31](https://github.com/cct08311github/fast-pdf/issues/31)、[#32](https://github.com/cct08311github/fast-pdf/issues/32)，以及該版既有修正與必要的共用元件更新、驗收修正。合併前逐項核對自 `v1.8.1` 起的完整差異，超出此版本範圍須另獲同意。
+2. 2026-12-28 已取得使用者同意，FastPdf 1.8.2 通過全部關卡後合併並自動發佈。相對 `v1.8.1` 的範圍包含主線已合併的 [#25](https://github.com/cct08311github/fast-pdf/issues/25)、[#26](https://github.com/cct08311github/fast-pdf/issues/26)、[#33](https://github.com/cct08311github/fast-pdf/issues/33)，已在交接分支整合的 [#22](https://github.com/cct08311github/fast-pdf/issues/22)、[#29](https://github.com/cct08311github/fast-pdf/issues/29)、[#31](https://github.com/cct08311github/fast-pdf/issues/31)、[#32](https://github.com/cct08311github/fast-pdf/issues/32)。以交接提交 `34b40b4` 的 1.8.2 功能為界，後續限該版的共用元件整合及驗收修正。合併前在 PR 列出最終釘選提交與差異摘要，從 `v1.8.1` 逐項核對程式與子模組變更。新增功能、無法對應上述議題的行為變更或其他超出此版本範圍的項目，須停止合併並另獲同意。
    - FastPdf 1.8.2 的全版審查須等 fast-common 定案。[fast-common 於 `1b4d7cf` 的交接文件](https://github.com/cct08311github/fast-common/blob/1b4d7cf7492f1536e5fbdba7060580383eed292c/docs/HANDOFF.md)標示該提交待審。核對定案結果後更新釘選提交，完成驗收、全版審查及複驗。
    - 保留草稿 [PR #23](https://github.com/cct08311github/fast-pdf/pull/23)、[PR #30](https://github.com/cct08311github/fast-pdf/pull/30)，整合版併入主線後核對內容再關閉。
 3. 在目標電腦抽查下方仍待確認的項目。
