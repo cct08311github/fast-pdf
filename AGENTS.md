@@ -16,7 +16,7 @@ Windows 用的 PDF 閱讀與編輯工具。.NET 10、Avalonia、Native AOT；PDF
 
 - 測試：`dotnet test --project tests/FastPdf.Tests`（需要 .NET SDK 10.0.1xx，見 `global.json`）。頁面工具與文字辨識的測試要設環境變數，否則會略過，見 README。
 - 還原套件：`dotnet restore FastPdf.slnx --locked-mode`。
-- 正式建置與操作檢查只能在 Windows 執行 `./tools/pack.ps1`、`./tools/check-windows.ps1`。開新 PR 前先推送工作分支，執行 `gh workflow run windows.yml --ref <工作分支>`（`Windows build`）。Windows 檢查通過並取得審查收據後才開 PR。PR 會再驗，並加跑與已發佈版的同機啟動比較。
+- 正式建置與操作檢查只能在 Windows 執行 `./tools/pack.ps1`、`./tools/check-windows.ps1`。開新 PR 前先推送工作分支，執行 `gh workflow run windows.yml --ref <工作分支>`（`Windows build`）。Windows 檢查通過並取得審查收據後才開 PR。手動執行不含同機啟動比較，PR 會再驗並加跑這項檢查。若需修改，須重新驗收、重新送審。
 - **合併到 `main` 時，若 `Directory.Build.props` 的 `Version` 是新的，會自動發佈。** 必須先核對該版本的明確同意、驗收和審查結果。1.8.2 的全版審查要等 fast-common 定案。
 
 ## 這個儲存庫要注意的事
