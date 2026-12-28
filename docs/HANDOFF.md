@@ -1,8 +1,8 @@
 # FastPdf 交接
 
-**接力棒：** 可接手，請 Codex 接（2026-12-28，Claude 交回）。1.8.2（[#22](https://github.com/cct08311github/fast-pdf/issues/22)）的程式已完成，從分支 `claude/project-thread-mg5att` 接手，它含 `claude/project-thread-1xgwqz` 的全部內容。從「下一步」第 1 項接著做；第 1 項的條件還沒成立時，不要先送審，也不要開 PR。
+**接力棒：** 可接手，請 Codex 接（2026-12-28，Claude 交回）。1.8.2（[#22](https://github.com/cct08311github/fast-pdf/issues/22)）的程式已完成，待文件同步完成且 fast-common 定案後，從 `claude/project-thread-mg5att` 接續「下一步」第 1 項。此前保留原釘選提交，不送 1.8.2 全版審查，也不開整合 PR。1.8.2 合併後從 `main` 接手。
 
-**文件同步：** 進行中，Codex（2026-12-29 01:41 UTC+8）。本次只將[主線文件 PR #35](https://github.com/cct08311github/fast-pdf/pull/35) 的工作規則與交接指引從 `codex/22-sync-workflow` 同步到 `claude/project-thread-mg5att`。1.8.2 仍依「下一步」第 1 項等待 fast-common 定案。
+**文件同步：** 進行中（送審凍結），Codex（2026-12-29 01:41 UTC+8）。[主線文件 PR #35](https://github.com/cct08311github/fast-pdf/pull/35) 的 `dc7ec8c` 已通過 Windows 檢查與獨立複審，合併為 `536f589`。本次只將工作規則與交接指引從 `codex/22-sync-workflow` 同步到 `claude/project-thread-mg5att`。以含[首筆提交](https://github.com/cct08311github/fast-pdf/commit/079b7cce2d38e08498e0eda063d8701172dcbe86)的同步 PR 核對合併與完工紀錄，完成後此項維護結束。1.8.2 仍依「下一步」第 1 項接手。
 
 接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)，做事方式見 [workflow.md](workflow.md)。以前的測試、驗收與審查紀錄在 [history.md](history.md)。
 
@@ -13,15 +13,19 @@
   - #31 轉 Word 的跨頁表格、#32 文件比對的頁首頁尾數值（原本沒有 PR）
   - `main` 的 #25、#26、#33
 - 接手後另外修正：改內文時保留相鄰的空隙、轉 Word 時接續佔滿整頁的段落，以及 Fable 審查查證屬實的問題（見 [reviews/1.8.2.md](reviews/1.8.2.md)）。
-- Codex 的四個 `codex/` 分支都已完整合入，不要再從那些分支開工。草稿 PR #23、#30 還開著但已被取代，不要合併；1.8.2 合併後再關閉。
+- #22、#29、#31、#32 的變更都已納入本分支。#31、#32 的工作分支已清理。保留草稿 [PR #23](https://github.com/cct08311github/fast-pdf/pull/23) 和 [PR #30](https://github.com/cct08311github/fast-pdf/pull/30)，不分別合併。
 - 最後改到程式的提交是 `e14d93e`：Linux 638 項、0 失敗、1 項限 Windows 而略過，[Windows 檢查](https://github.com/cct08311github/fast-pdf/actions/workflows/windows.yml)通過。之後只改文件。
+- 上述結果是前次驗收。這次文件同步以 `34b40b4` 為基準，鎖定還原與 Release 編譯通過。Linux arm64 共 638 項，488 通過、0 失敗，缺 qpdf 或 OCR 略過 149 項，另 1 項限 Windows。使用測試所需字型後兩項失敗已排除。換用定案提交後仍須重跑完整驗收。
 
 ## 下一步
 
-1. 等 fast-common 審過並定案（定案的提交編號會寫在 [fast-common PR #1](https://github.com/cct08311github/fast-common/pull/1) 的說明；2026-12-28 還在審查），把子模組從 `e21edc6` 換到最終提交。新介面已適應好，換之前先看該庫 `docs/HANDOFF.md` 之後又改了什麼。
+1. [fast-common PR #1](https://github.com/cct08311github/fast-common/pull/1) 已合併。2026-12-29 核對時，說明仍未明列定案提交。[主線交接](https://github.com/cct08311github/fast-common/blob/1b4d7cf7492f1536e5fbdba7060580383eed292c/docs/HANDOFF.md?plain=1#L5) 註明 `1b4d7cf` 不可發佈。等 PR #1 說明列出定案提交，再讀該庫最新的 `docs/HANDOFF.md`，確認該提交已通過全版審查，逐項核對介面變更後才把子模組從 `e21edc6` 換到定案提交。
 2. 重跑 Linux 全套測試與 Windows 檢查。沒有 PR 時，Windows 檢查用 `workflow_dispatch` 手動執行。
-3. 用 ai-review 技能審完全版，含安全審查，一次送完，再修正屬實的問題。這是發佈條件，合併的審查收據也由它產生，尚未送審。以前審過的範圍見 [reviews/1.8.2.md](reviews/1.8.2.md)。拿到收據後才開 PR，開了之後才會和 1.8.1 比較啟動時間。
-4. 取得使用者同意後才合併到 `main`。合併就會自動發佈 1.8.2，發佈後核對 ZIP、SHA-256 與來源證明，再關閉 #22、#29、#31、#32。
+3. 依[工作方式](workflow.md)更新交接，凍結提交後用 `ai-review` 審查整個版本，包含安全審查。查證並修正問題，重跑驗收與複審。核對全部收據後才開整合 PR，在同一台 Windows 測試機與 1.8.1 比較啟動時間。全版尚未送審，以前的範圍見 [1.8.2 審查紀錄](reviews/1.8.2.md)。最終審查結果、合併提交及清理紀錄寫在 PR，避免更動已送審的提交。
+4. 使用者已於 2026-12-28 同意 1.8.2 通過全部關卡後合併並自動發佈。授權限於 `34b40b4` 的功能（含上述七項及編輯、轉檔和審查修正）、既有 `Fast.Protocol` 的相容性整合及必要的驗收修正。不可新增模組或擴大互開權限。
+   - 在 PR 列出定案提交，從 `v1.8.1` 逐項比對程式和子模組（起點 `721c7cd`）的變更。合併前核對原授權、遠端提交、審查收據、啟動時間比較及必要檢查。若超出範圍，先停止合併並另獲同意。
+   - 全部通過後主動合併到 `main`，核對 ZIP、SHA-256 和來源證明。確認 #22、#29、#31、#32 的需求都已解決後再關閉。
+5. 1.8.2 併入主線後，逐一比對草稿 PR #23、#30 與主線，確認內容完整納入後再關閉。依[工作方式](workflow.md)逐支記錄與核對，再清理不再使用的分支。
 
 **之後：** PDFium 移到隔離程式 FastPage（設計提案在 fast-common 的 `page/DESIGN.md`，還沒商定），開檔到第一頁不可變慢。轉 PPT、Excel 尚未確定要做。
 
