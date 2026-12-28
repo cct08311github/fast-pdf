@@ -56,7 +56,7 @@ FastPdf 每次正式發版前，須依 `ai-review` 技能完成該版全部程�
 
 1. [PR #21](https://github.com/cct08311github/fast-pdf/pull/21) 保留 1.8.1 的 Windows 驗收與同機比較。[#20](https://github.com/cct08311github/fast-pdf/issues/20) 記錄合併後的 `main` 建置、正式版 ZIP、SHA-256 與來源證明。操作檢查只在全新的隔離環境執行，`check-diagnostics.ps1` 只在 GitHub 託管的 Windows 測試機執行。
 2. 2026-12-28 已取得使用者同意，僅限 1.8.2 已在交接分支整合的 [#22](https://github.com/cct08311github/fast-pdf/issues/22)、[#29](https://github.com/cct08311github/fast-pdf/issues/29)、[#31](https://github.com/cct08311github/fast-pdf/issues/31)、[#32](https://github.com/cct08311github/fast-pdf/issues/32) 與必要的共用元件更新及驗收修正，通過全部關卡後合併並自動發佈。超出此版本範圍須另獲同意。
-   - FastPdf 1.8.2 的全版審查須等 fast-common 定案。`1b4d7cf` 的交接文件仍標示待審。核對定案結果後更新釘選提交，完成驗收、全版審查及複驗。
+   - FastPdf 1.8.2 的全版審查須等 fast-common 定案。[fast-common 於 `1b4d7cf` 的交接文件](https://github.com/cct08311github/fast-common/blob/1b4d7cf7492f1536e5fbdba7060580383eed292c/docs/HANDOFF.md)標示該提交待審。核對定案結果後更新釘選提交，完成驗收、全版審查及複驗。
    - 保留草稿 [PR #23](https://github.com/cct08311github/fast-pdf/pull/23)、[PR #30](https://github.com/cct08311github/fast-pdf/pull/30)，整合版併入主線後核對內容再關閉。
 3. 在目標電腦抽查下方仍待確認的項目。
 
