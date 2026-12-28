@@ -1,6 +1,6 @@
 # FastPdf 交接
 
-**接力棒：** 可接手主線維護。`main` 的頁碼修正已由 [PR #34](https://github.com/cct08311github/fast-pdf/pull/34) 併入。1.8.2 請先看 `claude/project-thread-mg5att` 的[最新交接](https://github.com/cct08311github/fast-pdf/blob/claude/project-thread-mg5att/docs/HANDOFF.md)，確認接力棒後再接手。
+**接力棒：** 可接手主線維護（2026-12-28 22:56 UTC+8 核對）。頁碼修正已由 [PR #34](https://github.com/cct08311github/fast-pdf/pull/34) 併入 `main`。1.8.2 由 Codex 在 `claude/project-thread-mg5att` 整合，見[交接快照 `34b40b4`](https://github.com/cct08311github/fast-pdf/blob/34b40b44a721ab24fddd8f25d951757ca1913a22/docs/HANDOFF.md)。接手前先核對該任務最新的接力棒。
 
 接手與交棒見 [AGENTS.md](../AGENTS.md)，合併與分支清理依[工作方式](workflow.md)辦理。
 
@@ -24,20 +24,7 @@
 
 ## 1.8.0 的 Windows 驗收紀錄
 
-每輪在同一台 Windows Server 2025 主機交替開啟同一份 300 頁文件。表中時間為從啟動到第一頁顯示的中位數，單位為毫秒，左側是 1.7.1，右側是候選版。每輪只在同一列內比較。各輪引擎與頁面工具測試均無失敗或略過。
-
-| 提交與驗收 | 通過項數 | 每版每種模式次數 | 一般繪製 | 顯示卡繪製 | 候選版採用預讀 |
-|---|---:|---:|---:|---:|---:|
-| [6259fa8](https://github.com/cct08311github/fast-pdf/actions/runs/51945010236) | 305 | 21 | 144 → 144 | 228 → 219 | 42/42 |
-| [ddc3299](https://github.com/cct08311github/fast-pdf/actions/runs/51939993548) | 305 | 21 | 102 → 99 | 164 → 159 | 42/42 |
-| [80c0913](https://github.com/cct08311github/fast-pdf/actions/runs/51938324279) | 305 | 21 | 102 → 99 | 150 → 147 | 42/42 |
-| [bcb726e](https://github.com/cct08311github/fast-pdf/actions/runs/51936465513) | 304 | 21 | 151 → 145 | 234 → 228 | 42/42 |
-| [82ea8d1](https://github.com/cct08311github/fast-pdf/actions/runs/51934672460) | 303 | 21 | 142 → 132 | 204 → 198 | 42/42 |
-| [9e316ba](https://github.com/cct08311github/fast-pdf/actions/runs/51929659823) | 303 | 21 | 117 → 115 | 185 → 181 | 42/42 |
-| [1c49c9c](https://github.com/cct08311github/fast-pdf/actions/runs/51927818535) | 300 | 21 | 134 → 132 | 203 → 195 | 42/42 |
-| [a20e829](https://github.com/cct08311github/fast-pdf/actions/runs/51925210006) | 297 | 9 | 132 → 135 | 194 → 200 | 未記錄 |
-
-第一輪後把相鄰頁預讀與背景工作延到首頁顯示後。後續增加兩份文件一起換檔、密碼取消後重試、連線重新確認、啟動只開一次、儲存期間收到請求及取消合併的檢查。1.8.0 的驗收見 [PR #19](https://github.com/cct08311github/fast-pdf/pull/19)。
+八輪的提交、測試數與首頁繪製量測見[原始驗收表](https://github.com/cct08311github/fast-pdf/blob/bf6739f7c67ed79aebcb047d22626df682e158db/docs/HANDOFF.md#L25-L40)。第一輪後把相鄰頁預讀與背景工作延到首頁顯示後。後續增加兩份文件一起換檔、密碼取消後重試、連線重新確認、啟動只開一次、儲存期間收到請求及取消合併的檢查。1.8.0 的驗收見 [PR #19](https://github.com/cct08311github/fast-pdf/pull/19)。
 
 ## 1.8 已實作的行為
 
@@ -49,7 +36,7 @@
 
 ## 發版審查
 
-FastPdf 每次正式發版前，Claude、Fable、Gemini 至少一方要完成該版全部程式碼及安全審查，並複查修正。記錄審查方、提交範圍、結果、Windows 驗收及發版後核對。會自動發佈的合併須先取得使用者對該版本的同意。共用庫沿用自己的規則。
+FastPdf 每次正式發版前，須依 `ai-review` 技能完成該版全部程式碼及安全審查，複查修正並通過。記錄審查方、提交範圍、結果、Windows 驗收及發版後核對。會自動發佈的合併須先取得使用者對該版本的同意。共用庫沿用自己的規則。
 
 完整審查依模組分組，核對每個檔案及固定共用庫版本。複查涵蓋上次完成審查後的全部差異。
 
@@ -61,14 +48,14 @@ FastPdf 每次正式發版前，Claude、Fable、Gemini 至少一方要完成該
 
 ## 給 Claude 的協作說明
 
-- 共用庫 PR #9 只合入 `claude/project-thread-j934em`。FastPdf 1.8.1 仍固定 `721c7cd`，請保留該提交供子模組還原。[共用庫 #10 的交接文件](https://github.com/cct08311github/fast-common/blob/ac0fd93babe5e75aeb06ac8884e0e627e8d0406f/docs/HANDOFF.md)（`ac0fd93`）記錄協定檢查、FastOcr 驗收與待辦。共用庫整合由 Claude 負責。其他工具的固定提交沒有跟著更新。
+- 共用庫 [PR #9](https://github.com/cct08311github/fast-common/pull/9) 的歷程見該 PR。FastPdf 1.8.1 仍固定 `721c7cd`，請保留該提交供子模組還原。[共用庫 #10 的交接文件](https://github.com/cct08311github/fast-common/blob/ac0fd93babe5e75aeb06ac8884e0e627e8d0406f/docs/HANDOFF.md)（`ac0fd93`）記錄協定檢查、FastOcr 驗收與待辦。共用庫整合由 Claude 負責。其他工具的固定提交沒有跟著更新。
 - FastPdf 從 1.8.0 起使用共用協定第 1 版。其他工具先查程式檔的版本資源，確認支援才呼叫 `--capabilities`。依回覆顯示操作，避免把新參數當成檔名。未收到回覆時請勿自動重送。
 - 若要更新共用庫，先比對 `protocol/`、建置設定與授權。以 Windows 協定的原檔、副本、逾時及跨語言測試確認相容，再跑 FastPdf 的 Native AOT 轉交、暫存、頁籤還原及啟動測試。FastPage 的設計和隔離驗證另行協調。
 
 ## 下一步
 
 1. [PR #21](https://github.com/cct08311github/fast-pdf/pull/21) 保留 1.8.1 的 Windows 驗收與同機比較。[#20](https://github.com/cct08311github/fast-pdf/issues/20) 記錄合併後的 `main` 建置、正式版 ZIP、SHA-256 與來源證明。操作檢查只在全新的隔離環境執行，`check-diagnostics.ps1` 只在 GitHub 託管的 Windows 測試機執行。
-2. 1.8.2 的 [#22](https://github.com/cct08311github/fast-pdf/issues/22)、#29、#31、#32 已在交接分支整合。保留草稿 PR #23、#30，待整合版併入主線後再關閉。先等 fast-common 定案，再更新釘選提交、驗收並進行全版審查。合併會自動發佈 1.8.2，必須先取得使用者同意。
+2. 1.8.2 的 [#22](https://github.com/cct08311github/fast-pdf/issues/22)、#29、#31、#32 已在交接分支整合。保留草稿 PR #23、#30，待整合版併入主線後核對結果再關閉。已取得 1.8.2 通過全部關卡後合併並自動發佈的同意。fast-common 主線 `1b4d7cf` 仍待全版審查。先等共用元件定案，再更新釘選提交、驗收並進行全版審查。
 3. 在目標電腦抽查下方仍待確認的項目。
 
 **之後：** PDFium 移到隔離程式 FastPage（設計提案在 fast-common 的 `page/DESIGN.md`，兩邊還沒商定），開檔到第一頁不可變慢。轉 PPT、Excel 使用者提過，尚未確定要做。
