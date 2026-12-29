@@ -1,6 +1,6 @@
 # FastPdf 交接
 
-**接力棒：** 進行中：Codex（2026-12-29 19:16 UTC+8，沿用 [#22 登記 8182301008](https://github.com/cct08311github/fast-pdf/issues/22#issuecomment-8182301008)，尚未交棒）。1.8.2 在 `codex/22-common-candidate` 接續本輪驗收。**目前用候選版，等 fast-common 定案**。驗收未完成，禁止合併與發佈，不送 1.8.2 全版審查。
+**接力棒：** 可接手（2026-12-29，先到 [#22](https://github.com/cct08311github/fast-pdf/issues/22) 確認 Codex 已就[登記 8182301008](https://github.com/cct08311github/fast-pdf/issues/22#issuecomment-8182301008) 交棒）。**目前用候選版，等 fast-common 定案**。定案後從 `codex/22-common-candidate` 接續 1.8.2 的「下一步」第 1 項。定案前不送 1.8.2 全版審查、不合併、不發佈。1.8.2 併回主線後從 `main` 接手。
 
 **整合位置**　[PR #35](https://github.com/cct08311github/fast-pdf/pull/35) 與 [PR #36](https://github.com/cct08311github/fast-pdf/pull/36) 已完成文件同步。候選版工作分支從 `claude/project-thread-mg5att` 的 `74891c4` 分出，尚未併回。主線仍為 1.8.1。
 
@@ -15,10 +15,11 @@
 - 接手後另外修正：改內文時保留相鄰的空隙、轉 Word 時接續佔滿整頁的段落，以及 Fable 審查查證屬實的問題（見 [reviews/1.8.2.md](reviews/1.8.2.md)）。
 - #22、#29、#31、#32 的變更都已納入本分支。#31、#32 的工作分支已清理。保留草稿 [PR #23](https://github.com/cct08311github/fast-pdf/pull/23) 和 [PR #30](https://github.com/cct08311github/fast-pdf/pull/30)，不分別合併。
 - [候選版整合提交 `6cec04f`](https://github.com/cct08311github/fast-pdf/commit/6cec04fbcc2b7c8a203041d77cbb28ebbb03ad84) 把子模組從 `e21edc6` 換到 [`f4ea94599a9e471a42a49176963c5c0e99c1e6f5`](https://github.com/cct08311github/fast-common/commit/f4ea94599a9e471a42a49176963c5c0e99c1e6f5)。只有 FastPdf 的整合變更，沒有修改 fast-common。
-- `--request` 先由 `Program.Main` 呼叫 `StandardRequest.Read`，再啟動計時、記錄與視窗。已轉送或拒絕的要求直接結束。管道的 `IReceiver.Take` 改收呼叫端程序編號，不保存也不拿來判斷權限。仍只支援原本七種動作。
-- .NET SDK 10.0.116 鎖定還原及 Release 編譯通過，鎖定檔未變。Linux arm64 使用 qpdf 12.4.4、OCR 模型及文泉驛正黑，換版前 637/638、換版後 638/639 通過，兩次都只略過 Windows 連結測試，沒有失敗。
-- [Windows 驗收](https://github.com/cct08311github/fast-pdf/actions/runs/52502397081) 在 `6cec04f` 通過 639/639 項。Native AOT 實測了輸入未關閉時逾時退出且不回覆、標準輸出結束、轉送與一般啟動。附件、預覽及診斷均通過。手動驗收不含同機啟動比較。
-- 本次只做候選版相容性驗收，尚未取得全部審查收據。[fast-common 交接](https://github.com/cct08311github/fast-common/blob/f4ea94599a9e471a42a49176963c5c0e99c1e6f5/docs/HANDOFF.md) 及 [PR #1](https://github.com/cct08311github/fast-common/pull/1) 的定案紀錄仍須核對。
+- `--request` 啟動時先套用不碰標準控制代碼的 Windows 程序防護。由 `StandardRequest.Read` 最先接管標準輸入輸出，再啟動計時、記錄與視窗。已轉送或拒絕的要求直接結束，不重送。`IReceiver.Take` 改收呼叫端程序編號，不保存也不拿來判斷權限。仍只支援原本七種動作。
+- Claude Opus 5.6 審查了 `74891c4` 到 `73ca2e3` 的 FastPdf 整合差異。[程式提交 `4fd3de1`](https://github.com/cct08311github/fast-pdf/commit/4fd3de11d3f8a5edf651b85d1634369ca5757ba9) 依意見保留啟動防護，補測啟動順序、讀取失敗與輸入時限。讀取時遇到非預期例外仍做本機診斷，不記錄要求內容或例外訊息。交接提交的複驗與複審結果見 #22 交棒紀錄。
+- .NET SDK 10.0.116 鎖定還原及 Release 編譯通過，鎖定檔未變。Linux arm64 使用 qpdf 12.4.4、OCR 模型及文泉驛正黑，換版前 637/638、`4fd3de1` 639/640 通過，兩次都只略過 Windows 連結測試，沒有失敗。
+- [Windows 驗收](https://github.com/cct08311github/fast-pdf/actions/runs/52510319509) 在 `4fd3de1` 通過 640/640 項。Native AOT 實測無輸入管道時拒絕、等待輸入時防護已生效、未關閉輸入時約五秒退出且不回覆。標準輸出結束、轉送、一般啟動、附件、預覽及診斷均通過。手動驗收不含同機啟動比較。
+- 本次只做候選版相容性驗收。尚缺 fast-common 定案與完整審查收據，禁止合併與發佈。核對[候選版交接](https://github.com/cct08311github/fast-common/blob/f4ea94599a9e471a42a49176963c5c0e99c1e6f5/docs/HANDOFF.md) 及 [PR #1](https://github.com/cct08311github/fast-common/pull/1) 時，`f4ea945` 仍為候選版。
 
 ## 下一步
 
