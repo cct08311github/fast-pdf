@@ -1,6 +1,6 @@
 # FastPdf 交接
 
-**接力棒：** 可接手（2026-12-29，Codex 交棒，見 [#22](https://github.com/cct08311github/fast-pdf/issues/22) 的[登記 8182301008](https://github.com/cct08311github/fast-pdf/issues/22#issuecomment-8182301008) 與交棒紀錄）。1.8.2 從 `codex/22-common-candidate` 接續。**目前用候選版，等 fast-common 定案**。定案前保留此分支，不合併、不發佈、不送 1.8.2 全版審查。
+**接力棒：** 進行中：Codex（2026-12-29 19:16 UTC+8，沿用 [#22 登記 8182301008](https://github.com/cct08311github/fast-pdf/issues/22#issuecomment-8182301008)，尚未交棒）。1.8.2 在 `codex/22-common-candidate` 接續本輪驗收。**目前用候選版，等 fast-common 定案**。驗收未完成，禁止合併與發佈，不送 1.8.2 全版審查。
 
 **整合位置**　[PR #35](https://github.com/cct08311github/fast-pdf/pull/35) 與 [PR #36](https://github.com/cct08311github/fast-pdf/pull/36) 已完成文件同步。候選版工作分支從 `claude/project-thread-mg5att` 的 `74891c4` 分出，尚未併回。主線仍為 1.8.1。
 
