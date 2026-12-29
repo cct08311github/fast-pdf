@@ -1,6 +1,6 @@
 # FastPdf 交接
 
-**接力棒：** 進行中（送審凍結），Claude，2026-12-30（[#22 登記 8192438098](https://github.com/cct08311github/fast-pdf/issues/22#issuecomment-8192438098)）。分支 `claude/project-thread-jnbu7x`，只把 fast-common 換成定案版，等 `ai-review` 收據。併回 `codex/22-common-candidate` 之後視為「可接手」，從該分支接續「下一步」第 1 項。不合併主線、不發佈。
+**接力棒：** 進行中：Codex，2026-12-30 01:42（UTC+8），[#22 登記 8194367284](https://github.com/cct08311github/fast-pdf/issues/22#issuecomment-8194367284)。從 [PR #38](https://github.com/cct08311github/fast-pdf/pull/38) 併回後的 `codex/22-common-candidate`（`cf819c5`）接手 1.8.2。先整合、重新驗收，再做全版審查。合併主線與自動發佈前另行確認。
 
 **審查規則已更新（使用者 2026-12-29）：** 最多三輪，只剩低風險時列清單一次決定，合併和發佈前先問。見 [工作方式](workflow.md#審查與交付)。
 
