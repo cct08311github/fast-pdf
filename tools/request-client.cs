@@ -59,10 +59,13 @@ public static class RequestClient
             Run("--request", p => Request(p, action, fields, code));
         foreach (var invalid in new[] { "--request extra", "--capabilities extra" })
             Run(invalid, p => p.StandardInput.Close(), 2);
+        // check-requests.ps1 also requires the fresh profile to have no error logs after these refusals.
         Run("--request", _ => { }, 2, useShell: true);
         Console.WriteLine("A launch without an input pipe was rejected.");
         // Even a complete JSON object is not a request until the caller closes its end of the pipe.
-        // Leave it open past the five-second input limit. The viewer must exit without a reply.
+        // The five-second timer can start before we observe the protections. Bound it from both sides:
+        // no early exit measured from launch, and no long wait after writing the unfinished input.
+        var launched = Stopwatch.StartNew();
         Run("--request", p =>
         {
             const int extensionPoints = 6, imageLoad = 10;
@@ -70,13 +73,12 @@ public static class RequestClient
                 GetProcessMitigationPolicy(p.SafeHandle, extensionPoints, out var extensions, 4) && (extensions & 1) == 1 &&
                 GetProcessMitigationPolicy(p.SafeHandle, imageLoad, out var images, 4) && (images & 7) == 7);
             Console.WriteLine("Startup protections active before input.");
-            var started = Stopwatch.StartNew();
             var body = Encoding.UTF8.GetBytes("{\"version\":1,\"request_id\":\"unfinished\",\"action\":\"show\"}");
             p.StandardInput.BaseStream.Write(body, 0, body.Length);
             p.StandardInput.BaseStream.Flush();
             var output = Task.Run(() => p.StandardOutput.BaseStream.ReadByte());
             if (!p.WaitForExit(7000)) throw new TimeoutException("The viewer waited for unfinished input.");
-            if (started.ElapsedMilliseconds < 4000 || !output.Wait(2000) || output.Result != -1)
+            if (launched.ElapsedMilliseconds < 4000 || !output.Wait(2000) || output.Result != -1)
                 throw new InvalidDataException("Expected an input timeout with no reply.");
         }, 2);
         Console.WriteLine("Unfinished input timed out without a reply.");
