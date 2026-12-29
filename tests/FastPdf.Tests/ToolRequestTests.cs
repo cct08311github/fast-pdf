@@ -7,6 +7,7 @@ namespace FastPdf.Tests;
 
 public sealed class ToolRequestTests
 {
+    private const int Caller = 123;
     private static readonly FileRef First = new(@"C:\work\a.pdf"), Second = new(@"C:\work\b.pdf");
 
     [Fact]
@@ -17,10 +18,10 @@ public sealed class ToolRequestTests
         Assert.Equal(1, root.GetProperty("version").GetInt32());
         Assert.Equal("FastPdf", root.GetProperty("program").GetString());
         Assert.Equal(typeof(ToolRequests).Assembly.GetName().Version!.ToString(3), root.GetProperty("program_version").GetString());
-        var receiver = new ToolRequests();
+        IReceiver receiver = new ToolRequests();
         var actions = root.GetProperty("actions").EnumerateArray().Select(item => item.GetString()!).ToArray();
         Assert.Equal(["open", "compare", "merge", "word", "batch", "find", "show"], actions);
-        Assert.All(actions, a => Assert.True(receiver.Offers(a)));
+        Assert.All(actions, a => Assert.True(ToolRequests.Offers(a) && receiver.Offers(a)));
         RequestAction[] requests = [
             new OpenAction([new Place(First.Path, Page: 2)], Temporary: true), new CompareAction([First, Second]),
             new MergeAction([Second, First, Second]), new WordAction([First]), new BatchAction([First, Second]),
@@ -37,10 +38,25 @@ public sealed class ToolRequestTests
             Assert.Equal(action.GetType(), read!.Action.GetType());
             Assert.Equal(text, read.ToText().Text);
         }
+        Assert.False(ToolRequests.Offers("OPEN"));
         Assert.False(receiver.Offers("OPEN"));
         var search = new Request(new SearchAction("a", 1)).ToText().Text!;
         Assert.Equal(Code.Action, Request.Read(search, receiver.Offers).Code);
         Assert.Equal(Code.TooLarge, Request.Read(new byte[Format.Most + 1], receiver.Offers).Code);
+    }
+
+    [Fact]
+    public async Task The_callers_process_id_does_not_change_which_requests_are_queued()
+    {
+        var receiver = new ToolRequests();
+        IReceiver pipe = receiver;
+        var first = new FindAction("one");
+        var second = new FindAction("two");
+        Assert.Equal(Code.Taken, (await pipe.Take(new Request(first), Caller)).Code);
+        Assert.Equal(Code.Taken, (await pipe.Take(new Request(second), Caller + 1)).Code);
+        receiver.Stop();
+        Assert.Equal(new RequestAction[] { first, second }, await ReadAll(receiver));
+        Assert.Equal(Code.Busy, (await pipe.Take(new Request(first), Caller + 1)).Code);
     }
 
     [Fact]
@@ -102,14 +118,14 @@ public sealed class ToolRequestTests
         for (var i = 0; i < 1024; i++)
         {
             var next = new FindAction(i.ToString());
-            var answer = await receiver.Take(new Request(next));
+            var answer = await receiver.Take(new Request(next), Caller);
             if (answer.Code == Code.Busy) break;
             Assert.Equal(Code.Taken, answer.Code);
             accepted.Add(next);
         }
         Assert.Equal(512, accepted.Count);
         receiver.Stop();
-        Assert.Equal(Code.Busy, (await receiver.Take(new Request(new ShowAction()))).Code);
+        Assert.Equal(Code.Busy, (await receiver.Take(new Request(new ShowAction()), Caller)).Code);
         var received = new List<RequestAction>();
         await foreach (var action in receiver.ReadAllAsync()) received.Add(action);
         Assert.Equal(accepted, received);
@@ -122,8 +138,8 @@ public sealed class ToolRequestTests
     {
         var receiver = new ToolRequests();
         var sent = Enumerable.Range(0, count).Select(i => new OpenAction([new($@"C:\work\{i}.pdf")])).ToList();
-        foreach (var action in sent) Assert.Equal(Code.Taken, (await receiver.Take(new Request(action))).Code);
-        if (count == 512) Assert.Equal(Code.Busy, (await receiver.Take(new Request(sent[0]))).Code);
+        foreach (var action in sent) Assert.Equal(Code.Taken, (await receiver.Take(new Request(action), Caller)).Code);
+        if (count == 512) Assert.Equal(Code.Busy, (await receiver.Take(new Request(sent[0]), Caller)).Code);
         receiver.Stop();
         Assert.Equal(sent, await ReadAll(receiver));
         Assert.False(receiver.HasWaiting);
@@ -136,15 +152,15 @@ public sealed class ToolRequestTests
     public async Task Waiting_requests_are_limited_by_size_and_reading_makes_room()
     {
         var receiver = new ToolRequests();
-        for (var i = 0; i < 8; i++) Assert.Equal(Code.Taken, (await receiver.Take(new Request(Large()))).Code);
-        Assert.Equal(Code.Busy, (await receiver.Take(new Request(Large()))).Code);
-        Assert.Equal(Code.Busy, (await receiver.Take(new Request(new FindAction("a")))).Code);
+        for (var i = 0; i < 8; i++) Assert.Equal(Code.Taken, (await receiver.Take(new Request(Large()), Caller)).Code);
+        Assert.Equal(Code.Busy, (await receiver.Take(new Request(Large()), Caller)).Code);
+        Assert.Equal(Code.Busy, (await receiver.Take(new Request(new FindAction("a")), Caller)).Code);
         await using var reader = receiver.ReadAllAsync().GetAsyncEnumerator();
         Assert.True(await reader.MoveNextAsync());
-        Assert.Equal(Code.Taken, (await receiver.Take(new Request(Large()))).Code);
-        Assert.Equal(Code.Busy, (await receiver.Take(new Request(Large()))).Code);
+        Assert.Equal(Code.Taken, (await receiver.Take(new Request(Large()), Caller)).Code);
+        Assert.Equal(Code.Busy, (await receiver.Take(new Request(Large()), Caller)).Code);
         receiver.Stop();
-        Assert.Equal(Code.Busy, (await receiver.Take(new Request(new FindAction("a")))).Code);
+        Assert.Equal(Code.Busy, (await receiver.Take(new Request(new FindAction("a")), Caller)).Code);
     }
 
     [Fact]
@@ -156,7 +172,7 @@ public sealed class ToolRequestTests
             var taken = 0;
             void Send() => Parallel.For(0, 2000, new ParallelOptions { MaxDegreeOfParallelism = 4 }, _ =>
             {
-                if (receiver.Take(new Request(make())).Result.Code == Code.Taken) Interlocked.Increment(ref taken);
+                if (receiver.Take(new Request(make()), Caller).Result.Code == Code.Taken) Interlocked.Increment(ref taken);
             });
             Send();
             Assert.Equal(limit, taken);
@@ -374,9 +390,9 @@ public sealed class ToolRequestTests
     public async Task Show_can_wake_a_dialog_even_with_other_requests_pending()
     {
         var receiver = new ToolRequests();
-        Assert.Equal(Code.Taken, (await receiver.Take(new Request(new FindAction("first")))).Code);
+        Assert.Equal(Code.Taken, (await receiver.Take(new Request(new FindAction("first")), Caller)).Code);
         for (var i = 0; i < 100; i++)
-            Assert.Equal(Code.Taken, (await receiver.Take(new Request(new ShowAction()))).Code);
+            Assert.Equal(Code.Taken, (await receiver.Take(new Request(new ShowAction()), Caller)).Code);
         receiver.Stop();
         var shows = 0;
         await foreach (var _ in receiver.ReadShowsAsync()) shows++;

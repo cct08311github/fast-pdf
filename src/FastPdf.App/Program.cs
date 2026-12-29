@@ -1,10 +1,12 @@
-using Avalonia.Threading;
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
+using Avalonia.Threading;
+using Fast.Protocol;
 
 namespace FastPdf.App;
 
@@ -31,12 +33,30 @@ internal static partial class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if (args is ["--capabilities" or "--request", _, ..]) return 2;
+        StandardRequest? input = null;
+        if (args is ["--request"])
+        {
+            if (!OperatingSystem.IsWindows()) return 2;
+            // Take the standard handles before logging or loading libraries with their own C runtime.
+            try
+            {
+                var (request, exit) = StandardRequest.Read(FastProgram.FastPdf, ToolRequests.Offers);
+                if (request is null) return exit;
+                input = request;
+            }
+            catch (Exception e) when (e is Win32Exception or UnauthorizedAccessException or IOException)
+            {
+                return 2;
+            }
+        }
+
         Timing.MarkStart();
         var refused = OperatingSystem.IsWindows() ? ProcessHardening.Apply() : [];
         if (OperatingSystem.IsWindows() && PreviewPane.RunCommand(args) is { } result) return result;
         // The elevated preview commands must never write to a user folder. A self-test has its own results.
         var log = args is ["--selftest", _, ..] ? null : ProblemLog.Install();
-        try { return Run(args, refused, log); }
+        try { return Run(args, refused, log, input); }
         catch (Exception e)
         {
             log?.Fatal(e);
@@ -44,21 +64,18 @@ internal static partial class Program
         }
     }
 
-    private static int Run(string[] args, IReadOnlyList<string> refused, ProblemLog? log)
+    private static int Run(string[] args, IReadOnlyList<string> refused, ProblemLog? log, StandardRequest? input)
     {
-        // These are commands, never file names. --request must have exclusive use of the standard handles.
-        if (args is ["--capabilities" or "--request", _, ..]) return 2;
         if (args is ["--capabilities"])
         {
             using var output = Console.OpenStandardOutput();
             output.Write(System.Text.Encoding.UTF8.GetBytes(ToolRequests.Capabilities()));
             return 0;
         }
-        var requested = args is ["--request"];
-        if (requested && !OperatingSystem.IsWindows()) return 2;
+        var requested = input is not null;
         var options = requested ? new StartOptions([], null) : StartOptions.Parse(args);
         using var instance = options.SelfTestFolder is null && OperatingSystem.IsWindows() ? new SingleInstance() : null;
-        if (OperatingSystem.IsWindows() && instance?.Start(options.Files, requested) is { } exit) return exit;
+        if (OperatingSystem.IsWindows() && instance?.Start(options.Files, input) is { } exit) return exit;
 
         log?.BeginSession();
         if (refused.Count > 0) Timing.Log($"protections refused by Windows: {string.Join(", ", refused)}");

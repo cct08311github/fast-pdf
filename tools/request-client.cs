@@ -59,6 +59,20 @@ public static class RequestClient
             Run("--request", p => Request(p, action, fields, code));
         foreach (var invalid in new[] { "--request extra", "--capabilities extra" })
             Run(invalid, p => p.StandardInput.Close(), 2);
+        // Even a complete JSON object is not a request until the caller closes its end of the pipe.
+        // Leave it open past the five-second input limit. The viewer must exit without a reply.
+        var started = Stopwatch.StartNew();
+        Run("--request", p =>
+        {
+            var body = Encoding.UTF8.GetBytes("{\"version\":1,\"request_id\":\"unfinished\",\"action\":\"show\"}");
+            p.StandardInput.BaseStream.Write(body, 0, body.Length);
+            p.StandardInput.BaseStream.Flush();
+            var output = Task.Run(() => p.StandardOutput.BaseStream.ReadByte());
+            if (!p.WaitForExit(12000)) throw new TimeoutException("The viewer waited for unfinished input.");
+            if (started.ElapsedMilliseconds < 4000 || !output.Wait(2000) || output.Result != -1)
+                throw new InvalidDataException("Expected an input timeout with no reply.");
+        }, 2);
+        Console.WriteLine("Unfinished input timed out without a reply.");
         Run("--request", p => Reply(p, Array.Empty<byte>(), "", 1));
         Run("--request", p => Reply(p, new byte[] { 0xff }, "", 1));
         Run("--request", p => Reply(p, new byte[1048577], "", 2));
