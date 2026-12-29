@@ -47,5 +47,5 @@ foreach ($name in 'errors.log', 'errors.previous.log', 'active.session', 'recove
 }
 foreach ($name in 'state.txt', 'timing.log', 'view.txt') { [IO.File]::Delete("$data\$name") }
 [IO.Directory]::Delete($data)
-"FastPdf $version OK: capabilities, refusal codes, stdout EOF, show, page 2, temporary, restart, tool windows, password cancellation, unchanged files." |
+"FastPdf $version OK: capabilities, refusal codes, answer length, show, page 2, temporary, restart, tool windows, password cancellation, unchanged files." |
     Tee-Object "$Results\requests.txt"
