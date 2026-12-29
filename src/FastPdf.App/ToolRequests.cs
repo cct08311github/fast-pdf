@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Threading.Channels;
 using Fast.Protocol;
 
@@ -24,6 +25,13 @@ internal sealed class ToolRequests : IReceiver
         Format.Capabilities(FastProgram.FastPdf, typeof(ToolRequests).Assembly.GetName().Version!.ToString(3), Actions);
 
     public static bool Offers(string action) => Array.IndexOf(Actions, action) >= 0;
+
+    // A failed exchange ends this launch. Only unexpected errors warrant a local startup diagnostic.
+    internal static int ReadFailure(Exception error, Action<Exception> fatal)
+    {
+        if (error is not (Win32Exception or UnauthorizedAccessException or IOException)) fatal(error);
+        return 2;
+    }
 
     bool IReceiver.Offers(string action) => Offers(action);
 

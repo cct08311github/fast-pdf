@@ -16,6 +16,23 @@ public sealed class ProblemLogTests : IDisposable
 
     public void Dispose() => Directory.Delete(_folder, recursive: true);
 
+    [Fact]
+    public void A_failed_request_read_ends_the_launch_and_only_unexpected_errors_are_logged()
+    {
+        var log = new ProblemLog(_folder);
+        foreach (var error in new Exception[] { new IOException(), new UnauthorizedAccessException(), new Win32Exception(5) })
+        {
+            Assert.Equal(2, ToolRequests.ReadFailure(error, log.Fatal));
+            Assert.False(File.Exists(Current));
+        }
+
+        var failure = new InvalidOperationException("sample-request.pdf");
+        Assert.Equal(2, ToolRequests.ReadFailure(failure, log.Fatal));
+        var line = Assert.Single(File.ReadAllLines(Current));
+        Assert.Contains("kind=Fatal stage=Startup type=InvalidOperationException", line);
+        Assert.DoesNotContain("sample-request.pdf", line);
+    }
+
     private sealed class PrivateException : Exception
     {
         public override string Message => throw new InvalidOperationException("Message must not be read");

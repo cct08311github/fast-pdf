@@ -21,12 +21,12 @@ public static class RequestClient
         if (!GetTokenInformation(user.AccessToken, 18, out var elevation, 4, out _) || elevation is not (1 or 3))
             throw new InvalidOperationException("Requests require a token that is not elevated by UAC.");
 
-        void Run(string argument, Action<Process> check, int expectedExit = 0)
+        void Run(string argument, Action<Process> check, int expectedExit = 0, bool useShell = false)
         {
-            var redirect = argument.Length != 0;
+            var redirect = !useShell && argument.Length != 0;
             using var process = Process.Start(new ProcessStartInfo(program, argument)
             {
-                UseShellExecute = false, RedirectStandardInput = redirect, RedirectStandardOutput = redirect,
+                UseShellExecute = useShell, RedirectStandardInput = redirect, RedirectStandardOutput = redirect,
                 WorkingDirectory = Path.GetDirectoryName(kept) ?? throw new InvalidDataException("Missing fixture directory.")
             }) ?? throw new InvalidOperationException("The viewer did not start.");
             try
@@ -59,16 +59,23 @@ public static class RequestClient
             Run("--request", p => Request(p, action, fields, code));
         foreach (var invalid in new[] { "--request extra", "--capabilities extra" })
             Run(invalid, p => p.StandardInput.Close(), 2);
+        Run("--request", _ => { }, 2, useShell: true);
+        Console.WriteLine("A launch without an input pipe was rejected.");
         // Even a complete JSON object is not a request until the caller closes its end of the pipe.
         // Leave it open past the five-second input limit. The viewer must exit without a reply.
-        var started = Stopwatch.StartNew();
         Run("--request", p =>
         {
+            const int extensionPoints = 6, imageLoad = 10;
+            Wait(p, "startup protections", () =>
+                GetProcessMitigationPolicy(p.SafeHandle, extensionPoints, out var extensions, 4) && (extensions & 1) == 1 &&
+                GetProcessMitigationPolicy(p.SafeHandle, imageLoad, out var images, 4) && (images & 7) == 7);
+            Console.WriteLine("Startup protections active before input.");
+            var started = Stopwatch.StartNew();
             var body = Encoding.UTF8.GetBytes("{\"version\":1,\"request_id\":\"unfinished\",\"action\":\"show\"}");
             p.StandardInput.BaseStream.Write(body, 0, body.Length);
             p.StandardInput.BaseStream.Flush();
             var output = Task.Run(() => p.StandardOutput.BaseStream.ReadByte());
-            if (!p.WaitForExit(12000)) throw new TimeoutException("The viewer waited for unfinished input.");
+            if (!p.WaitForExit(7000)) throw new TimeoutException("The viewer waited for unfinished input.");
             if (started.ElapsedMilliseconds < 4000 || !output.Wait(2000) || output.Result != -1)
                 throw new InvalidDataException("Expected an input timeout with no reply.");
         }, 2);
@@ -249,6 +256,7 @@ public static class RequestClient
     }
 
     private delegate bool Visit(IntPtr window, IntPtr parameter);
+    [DllImport("kernel32")] private static extern bool GetProcessMitigationPolicy(SafeProcessHandle process, int policy, out uint flags, nuint size);
     [DllImport("user32")] private static extern bool EnumWindows(Visit visit, IntPtr parameter);
     [DllImport("user32")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
     [DllImport("user32", CharSet = CharSet.Unicode, ExactSpelling = true)] private static extern int GetWindowTextW(IntPtr window, StringBuilder title, int count);

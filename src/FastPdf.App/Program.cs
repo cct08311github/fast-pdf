@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
@@ -34,25 +33,28 @@ internal static partial class Program
     public static int Main(string[] args)
     {
         if (args is ["--capabilities" or "--request", _, ..]) return 2;
+        var requested = args is ["--request"];
+        if (!requested) Timing.MarkStart();
+        // Kernel32 only. Protect the process without touching the standard handles or loading a private C runtime.
+        var refused = OperatingSystem.IsWindows() ? ProcessHardening.Apply() : [];
         StandardRequest? input = null;
-        if (args is ["--request"])
+        if (requested)
         {
             if (!OperatingSystem.IsWindows()) return 2;
-            // Take the standard handles before logging or loading libraries with their own C runtime.
+            // Read must be the first use of the standard handles, before timing, logging and UI libraries.
             try
             {
                 var (request, exit) = StandardRequest.Read(FastProgram.FastPdf, ToolRequests.Offers);
                 if (request is null) return exit;
                 input = request;
             }
-            catch (Exception e) when (e is Win32Exception or UnauthorizedAccessException or IOException)
+            catch (Exception e)
             {
-                return 2;
+                return ToolRequests.ReadFailure(e, static error => ProblemLog.Install()?.Fatal(error));
             }
+            Timing.MarkStart();
         }
 
-        Timing.MarkStart();
-        var refused = OperatingSystem.IsWindows() ? ProcessHardening.Apply() : [];
         if (OperatingSystem.IsWindows() && PreviewPane.RunCommand(args) is { } result) return result;
         // The elevated preview commands must never write to a user folder. A self-test has its own results.
         var log = args is ["--selftest", _, ..] ? null : ProblemLog.Install();
