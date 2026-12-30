@@ -323,7 +323,12 @@ public sealed partial class PdfDocument
             });
             DrawOnce(p);
         }
-        try { Apply(page, change); }
+        try
+        {
+            Apply(page, change);
+            // Verify that the whole page remains readable before recording the change.
+            _ = ReadItems(page, target.Page);
+        }
         catch
         {
             try { Apply(page, restore); }

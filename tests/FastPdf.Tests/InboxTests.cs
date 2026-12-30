@@ -137,6 +137,17 @@ public sealed class InboxTests : IDisposable
     }
 
     [Fact]
+    public void An_interrupted_save_does_not_block_the_next_writer()
+    {
+        var inbox = Watched(File("a.pdf"));
+        System.IO.File.WriteAllText(Store + ".new", "earlier");
+        inbox.SetToDo("a.pdf", true);
+        Assert.Null(inbox.SaveProblem);
+        Assert.True(Assert.Single(new Inbox(Store).Files).IsToDo);
+        Assert.Equal("earlier", System.IO.File.ReadAllText(Store + ".new"));
+    }
+
+    [Fact]
     public void A_stale_view_cannot_erase_new_marks()
     {
         var first = Watched(File("a.pdf"), File("b.pdf"));
@@ -146,6 +157,7 @@ public sealed class InboxTests : IDisposable
         Assert.NotNull(other.SaveProblem);
         Assert.Equal(first.Files, new Inbox(Store).Files);
         Assert.False(System.IO.File.Exists(Store + ".new"));
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(Store)!, Path.GetFileName(Store) + ".*.new"));
     }
 
     [Fact]

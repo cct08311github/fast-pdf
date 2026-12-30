@@ -76,13 +76,14 @@ public sealed class Inbox
     private void Save()
     {
         if (_unreadable) return;
-        var draft = _store + ".new";
+        var draft = $"{_store}.{Guid.NewGuid():N}.new";
         var own = false;
         string Line(InboxFile f) => string.Create(CultureInfo.InvariantCulture,
             $"file\t{f.Changed.Ticks}\t{f.Size}\t{f.Arrived.Ticks}\t{(f.IsRead ? 1 : 0)}\t{(f.IsToDo ? 1 : 0)}\t{(f.IsThere ? 1 : 0)}\t{f.Name}");
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_store)!);
+            using var guard = new FileStream(_store + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             string[] lines = Folder is null ? [] : [$"folder\t{(_looked ? 1 : 0)}\t{Folder}", .. _files.Values.Select(Line)];
             if (_omittedThrough is { } cutoff) lines = [.. lines, FormattableString.Invariant($"omitted\t{cutoff.Ticks}")];
             // Only the writer that made this draft may replace the list it originally read.

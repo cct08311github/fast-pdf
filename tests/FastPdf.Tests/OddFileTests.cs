@@ -250,6 +250,43 @@ public sealed class OddFileTests : IDisposable
     }
 
     [Fact]
+    public async Task A_crossing_of_the_page_text_limit_keeps_other_edits_saveable()
+    {
+        var objects = new SortedDictionary<int, byte[]> { [6] = Value($"({new string('a', 19_980)})") };
+        var widgets = new List<string>();
+        var notes = new List<string>();
+        for (var i = 0; i < 100; i++)
+        {
+            widgets.Add($"{10 + i} 0 R");
+            objects[10 + i] = Value($"<< /Type /Annot /Subtype /Widget /FT /Tx /T (f{i}) /V 6 0 R /Rect [20 20 90 40] /DA (/F 12 Tf 0 g) >>");
+            notes.Add($"{110 + i} 0 R");
+            objects[110 + i] = Value("<< /Type /Annot /Subtype /Text /Rect [40 40 60 60] /Contents 6 0 R >>");
+        }
+        objects[210] = Value("<< /Type /Annot /Subtype /Widget /FT /Tx /T (last) /V (old) /Rect [10 60 90 80] /DA (/F 12 Tf 0 g) >>");
+        widgets.Add("210 0 R");
+        var fields = string.Join(' ', widgets);
+        var doc = await Open(fields + " " + string.Join(' ', notes), objects, catalog: $"/AcroForm << /Fields [{fields}] /DA (/F 12 Tf 0 g) >>");
+        var path = doc.FilePath;
+        try
+        {
+            var note = await doc.AddNoteAsync(0, (120, 80), "earlier", new PdfColor(10, 20, 30), "test");
+            var field = (await doc.GetFieldsAsync(0)).Single(f => f.Name == "last");
+            var longer = new string('b', 3000);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => doc.SetFieldTextAsync(field, longer));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => doc.SetContentsAsync(note, longer));
+            await doc.SaveAsync();
+        }
+        finally { await doc.CloseAsync(); }
+        var again = await PdfDocument.OpenAsync(path);
+        try
+        {
+            Assert.Equal("old", (await again.GetFieldsAsync(0)).Single(f => f.Name == "last").Value);
+            Assert.Equal("earlier", (await again.GetItemsAsync(0)).Annotations.Single(a => a.Own).Contents);
+        }
+        finally { await again.CloseAsync(); }
+    }
+
+    [Fact]
     public async Task An_annotation_over_the_limit_cannot_replace_existing_text()
     {
         var doc = await Open("", new());

@@ -186,7 +186,8 @@ internal sealed class DocxWriter(double left, double right)
         var format = Format(run);
         if (run.IsPageNumber)
         {
-            _xml.Append($"""<w:r>{format}<w:fldChar w:fldCharType="begin"/></w:r><w:r>{format}<w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r>{format}<w:fldChar w:fldCharType="separate"/></w:r><w:r>{format}<w:t>{run.Text}</w:t></w:r><w:r>{format}<w:fldChar w:fldCharType="end"/></w:r>""");
+            // A shared template must not cache the number of the particular page it came from.
+            _xml.Append($"""<w:r>{format}<w:fldChar w:fldCharType="begin"/></w:r><w:r>{format}<w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r>{format}<w:fldChar w:fldCharType="separate"/></w:r><w:r>{format}<w:t>1</w:t></w:r><w:r>{format}<w:fldChar w:fldCharType="end"/></w:r>""");
             return;
         }
         if (run.Text.Length == 0) return;

@@ -156,7 +156,11 @@ internal sealed class FolderSearchWindow : Window
         {
             await before;
             ct.ThrowIfCancellationRequested();
-            if (!await MainWindow.MayConnectAsync(this, [root], () => !ct.IsCancellationRequested)) return;
+            if (!await MainWindow.MayConnectAsync(this, [root], () => !ct.IsCancellationRequested))
+            {
+                if (_running == stop) _status.Text = "未連線，沒有執行搜尋。";
+                return;
+            }
             ct.ThrowIfCancellationRequested();
             (_root, _query) = (root, text);
             _status.Text = "讀取檔案清單…";

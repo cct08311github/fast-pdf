@@ -90,7 +90,7 @@ public sealed partial class PdfDocument
         text = field.Multiline ? text.ReplaceLineEndings("\r") : text.ReplaceLineEndings(" ");
         if (text.Length >= MaxContents || text.Contains('\0'))
             throw new InvalidOperationException($"表單欄位須少於 {MaxContents} 個字元，且不能含有空字元。");
-        return FillAsync(field, page => Type(page, field, text));
+        return FillAsync(field, page => Type(page, field, text), text.Length);
     }
 
     /// <summary>Chooses options of a list by their numbers.</summary>
@@ -146,12 +146,29 @@ public sealed partial class PdfDocument
     /// Fields with the same name share their value, also on other pages, and a round button changes its neighbours. So a
     /// step back restores the state of every field on the page that differs.
     /// </summary>
-    private Task FillAsync(FormField field, Action<nint> work)
+    private Task FillAsync(FormField field, Action<nint> work, int? newLength = null)
     {
         CheckFill(field);
         return PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => WithPage(field.Page, page =>
         {
             var before = ReadFields(page, field.Page);
+            // A page over the limit cannot be read back even to undo the edit.
+            if (newLength is { } length)
+            {
+                void CheckRoom(List<FormField> fields)
+                {
+                    if (fields.Sum(f => (long)f.Name.Length + f.Options.Sum(o => o.Length)
+                        + (f.Name == field.Name ? Math.Max(length, f.Value.Length) : f.Value.Length)) > MaxCharsPerPage)
+                        throw new InvalidOperationException("這一頁的表單文字太多，請縮短輸入內容。");
+                }
+                CheckRoom(before);
+                if (IsRepeated(page, field))
+                {
+                    _repeated ??= FindRepeated(page, field.Page);
+                    foreach (var other in _repeated.GetValueOrDefault(field.Name) ?? [])
+                        if (other != field.Page) CheckRoom(WithPage(other, p => ReadFields(p, other)));
+                }
+            }
             List<FormField> after;
             try
             {
