@@ -1,6 +1,6 @@
 # FastPdf 交接
 
-**接力棒：** 進行中（已解除送審凍結）｜Codex，2026-12-30 14:04（UTC+8）接手，[#22 登記 8211816463](https://github.com/cct08311github/fast-pdf/issues/22#issuecomment-8211816463)。1.8.2 由 `claude/project-thread-mg5att` 送往 `main`。本次負責人繼續處理整合驗收，複審通過前禁止合併到主線與發佈。核實整合 PR 已合併且任務完工後，從 `main` 視為本任務「可接手」，不重建已合併的分支。
+**接力棒：** 可接手｜Codex 已交棒，[#22 原登記 8211816463](https://github.com/cct08311github/fast-pdf/issues/22#issuecomment-8211816463)。1.8.2 由 `claude/project-thread-mg5att` 送往 `main`。請先核對 #22 最新進度，登記接手後再繼續。驗收未完成，禁止合併到主線與發佈。
 
 **審查規則已更新（使用者 2026-12-29）：** 最多三輪，只剩低風險時列清單一次決定，合併和發佈前先問。見 [工作方式](workflow.md#審查與交付)。
 
@@ -26,11 +26,12 @@
 - .NET SDK 10.0.116 鎖定還原及 Release 編譯通過，鎖定檔未變。Linux arm64 使用 qpdf 12.4.4、OCR 模型及文泉驛正黑，換版前 637/638、`4fd3de1` 639/640 通過，兩次都只略過 Windows 連結測試，沒有失敗。
 - [Windows 驗收](https://github.com/cct08311github/fast-pdf/actions/runs/52510319509) 在 `4fd3de1` 通過 640/640 項。Native AOT 實測無輸入管道時拒絕、等待輸入時防護已生效、未關閉輸入時約五秒退出且不回覆。標準輸出結束、轉送、一般啟動、附件、預覽及診斷均通過。手動驗收不含同機啟動比較。
 - 整合後重新驗收，`1680776` 的 Windows 測試 650 項全過，單檔、多檔及快速切換頁籤的操作驗收也已通過。壓力測試修正後，`3c91670` 已重新通過本機與 Windows 驗收、獨立 Code Review 補審及安全檢查。涵蓋範圍見 [1.8.2 審查紀錄](reviews/1.8.2.md)。
-- `899b73c` 已通過本機與 [Windows 檢查](https://github.com/cct08311github/fast-pdf/actions/runs/52708287052)，Windows 650 項全過。第一輪差異與全版報告已收齊。驗收未完成，禁止合併與發佈。
+- `899b73c` 已通過本機與 [Windows 檢查](https://github.com/cct08311github/fast-pdf/actions/runs/52708287052)，Windows 650 項全過。第一輪差異與全版報告已收齊。
+- 本次交棒只更新文件，遠端程式、測試與工具仍與 `899b73c` 相同。後續修正僅在原工作副本，未推送。該批鎖定還原與 Release 編譯通過，Linux 689 項通過、macOS 指定測試 85 項通過，均只略過 Windows 連結測試。獨立 Code Review 補審未通過，未完成該批 Windows 驗收及正式複審。驗收未完成，禁止合併與發佈。
 
 ## 下一步
 
-1. 完成本輪修正，維持壓力測試的要求數、併發與驗收條件。執行鎖定還原、Release 編譯、本機測試及 Windows 手動工作流程，確認共用元件仍為 `f60e38a`。獨立 Code Review 補審及安全檢查通過後再凍結，按相同版本重新驗收。
+1. 先向使用者私下核對未完成項目、修正副本與續審決定，不重送舊版。取得決定後接續第一輪修正，維持壓力測試的要求數、併發與驗收條件。執行鎖定還原、Release 編譯、本機測試及 Windows 手動工作流程，確認共用元件仍為 `f60e38a`。獨立 Code Review 補審及安全檢查通過後再凍結，按相同版本重新驗收。
 2. 使用共用 `ai-review` 複審 1.8.2 全部程式碼及安全性。逐段查證意見，核對全版及對 `main` 的差異收據，通過後才能由 `claude/project-thread-mg5att` 開整合 PR。若換版或改程式，須重新驗收及審查。
 3. 整合 PR 重跑 Windows 驗收、同機比較及公開內容檢查。核對驗收包、實機結果與仍未驗證的項目。凍結後的結果、合併提交與清理紀錄只寫在 PR。
    - 整合 PR 在同一台 Windows 測試機與 1.8.1 比較一般開檔的啟動時間。`tools/check-windows.ps1` 直接以 `big.pdf` 啟動，不走 `--request`。顯示第一頁時讀取 `Timing.SinceProcessStart`，包含從程序建立到呼叫 `MarkStart` 的時間。
