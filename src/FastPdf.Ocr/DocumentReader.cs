@@ -23,6 +23,7 @@ public static class DocumentReader
     {
         // Taken before the first page is painted: the text belongs to the pages as they are now.
         var revision = await document.GetRevisionAsync(ct).ConfigureAwait(false);
+        await document.CheckReadTextPagesAsync(pages, ct).ConfigureAwait(false);
         using var reader = await Task.Run(() => new PageReader(), ct).ConfigureAwait(false);
         var texts = new List<(int Page, PageText Text)>();
         for (var i = 0; i < pages.Count; i++)

@@ -45,6 +45,28 @@ public sealed partial class PdfDocument
     }
 
     /// <summary>
+    /// Refuses the pages that text cannot be laid over, so that they are named before the long work of reading them.
+    /// <see cref="AddReadTextAsync"/> checks again on what it writes to.
+    /// </summary>
+    public async Task CheckReadTextPagesAsync(IReadOnlyList<int> pages, CancellationToken ct = default)
+    {
+        var file = TemporaryPath();
+        try
+        {
+            await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () =>
+            {
+                ThrowIfClosed();
+                WriteTo(file);
+            }, ct).ConfigureAwait(false);
+            await CheckOverlayAsync(file, pages.Distinct().Order(), ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            TryDelete(file);
+        }
+    }
+
+    /// <summary>
     /// Puts the text over the picture it was read from, without drawing it. It can then be searched, selected and copied.
     /// Places are in points from the top left of the page as it is shown. With a revision, nothing is written when the
     /// document was changed after that revision was taken.
