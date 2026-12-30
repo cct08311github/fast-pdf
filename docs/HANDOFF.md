@@ -1,10 +1,10 @@
 # FastPdf 交接
 
-**接力棒：** 進行中｜Codex，2026-12-30 12:14（UTC+8），[#22 登記 8209583246](https://github.com/cct08311github/fast-pdf/issues/22#issuecomment-8209583246)。從 `codex/22-common-candidate` 的 `5f5a4b0` 接續 1.8.2。先驗收並審查對 `claude/project-thread-mg5att` 的整合差異，併回後重新驗收，再做全版審查。每次合併與正式發佈前另行確認。
+**接力棒：** 進行中（送審凍結）｜Codex，2026-12-30 12:14（UTC+8）接手，[#22 登記 8209583246](https://github.com/cct08311github/fast-pdf/issues/22#issuecomment-8209583246)。`codex/22-common-candidate` 只申請併回 `claude/project-thread-mg5att`。凍結期間由原負責人處理，結果記在候選 PR。如需修改或在合併前交棒，先解除凍結並推送交接紀錄，新提交須重新驗收與送審。核實併回且在 #22 記錄這一階段完工後，從整合分支接手，重新驗收並進行 1.8.2 全版審查。
 
 **審查規則已更新（使用者 2026-12-29）：** 最多三輪，只剩低風險時列清單一次決定，合併和發佈前先問。見 [工作方式](workflow.md#審查與交付)。
 
-**整合位置**　[PR #35](https://github.com/cct08311github/fast-pdf/pull/35) 與 [PR #36](https://github.com/cct08311github/fast-pdf/pull/36) 已完成文件同步。候選版工作分支從 `claude/project-thread-mg5att` 的 `74891c4` 分出，尚未併回。主線仍為 1.8.1。
+**整合位置**　候選版工作分支從 `claude/project-thread-mg5att` 的 `74891c4` 分出。[PR #38](https://github.com/cct08311github/fast-pdf/pull/38) 已將共用元件定案版併回候選分支（`cf819c5`），與送審的 `0623207` 檔案完全相同。候選分支尚待併回整合分支。主線仍為 1.8.1。
 
 接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)，做事方式見 [workflow.md](workflow.md)。以前的測試、驗收與審查紀錄在 [history.md](history.md)。
 
@@ -18,7 +18,7 @@
 - #22、#29、#31、#32 的變更都已納入本分支。#31、#32 的工作分支已清理。保留草稿 [PR #23](https://github.com/cct08311github/fast-pdf/pull/23) 和 [PR #30](https://github.com/cct08311github/fast-pdf/pull/30)，不分別合併。
 - **fast-common 已換成定案提交 [`f60e38a`](https://github.com/cct08311github/fast-common/commit/f60e38acaaefc259b5db16d2c0125065ba5cc706)**（[PR #1](https://github.com/cct08311github/fast-common/pull/1) 說明列明）。`--request` 的答案前面多了 4 位元組長度，程式不再關閉標準輸入輸出，**第一個用新格式的版本是 1.8.2**，1.8.0、1.8.1 是舊格式。FastPdf 的程式不必改；`tools/request-client.cs` 改依長度讀取，只回答就結束的情況仍要求之後沒有多餘輸出。鎖定檔未變。
   - `cbe1f46` 在 Linux x64（SDK 10.0.116、qpdf 12.4.4、OCR 模型）通過 639/640 項，只略過 Windows 連結測試。[Windows 驗收](https://github.com/cct08311github/fast-pdf/actions/runs/52565736107) 640/640 項全過，包含 Native AOT 的互開驗收；手動執行不含同機啟動比較。
-  - 沒有參與撰寫的審查者審過 `3a10b58..cbe1f46`（含安全檢查），結果見 [reviews/1.8.2.md](reviews/1.8.2.md)。之後只有文件變更。
+  - [PR #38 的 Windows 檢查](https://github.com/cct08311github/fast-pdf/actions/runs/52572136368) 640 項全過。候選分支 `1d52e5b` 已重新通過本機與 [Windows 驗收](https://github.com/cct08311github/fast-pdf/actions/runs/52678414398)，獨立 Code Review 與安全檢查範圍見 [1.8.2 審查紀錄](reviews/1.8.2.md)。凍結提交仍須驗收與核對差異收據。
 - 以下是候選版時期的紀錄。[候選版整合提交 `6cec04f`](https://github.com/cct08311github/fast-pdf/commit/6cec04fbcc2b7c8a203041d77cbb28ebbb03ad84) 把子模組從 `e21edc6` 換到 [`f4ea94599a9e471a42a49176963c5c0e99c1e6f5`](https://github.com/cct08311github/fast-common/commit/f4ea94599a9e471a42a49176963c5c0e99c1e6f5)。只有 FastPdf 的整合變更，沒有修改 fast-common。
 - 從 `Program.Main` 與 `ProcessHardening.Apply` 的程式碼確認，`--request` 先套用不碰標準控制代碼的 Windows 程序防護，由 `StandardRequest.Read` 最先接管標準輸入輸出。已轉送或拒絕的要求直接結束，不重送。讀取成功且由本程序處理時，才呼叫 `Timing.MarkStart`。`IReceiver.Take` 改收呼叫端程序編號，不保存也不拿來判斷權限。互開動作維持原有範圍。
 - Claude Opus 5.6 以 `74891c4` 為基準審查 FastPdf 整合差異。初審到 `73ca2e3`，[程式提交 `4fd3de1`](https://github.com/cct08311github/fast-pdf/commit/4fd3de11d3f8a5edf651b85d1634369ca5757ba9) 依意見保留啟動防護，補測讀取失敗與輸入時限。非預期的讀取例外仍做本機診斷，不記錄要求內容或例外訊息。
@@ -29,15 +29,15 @@
 
 ## 下一步
 
-1. 確認本次換版已併回 `codex/22-common-candidate`，並核對其收據與 PR 的 Windows 檢查。
-2. fast-common 若再換提交，要重跑全部檢查，不可沿用不同提交的驗收或收據。沒有 PR 時用 `workflow_dispatch` 執行 Windows 檢查。通過後依[工作方式](workflow.md)先將候選版工作分支以 PR 併回 `claude/project-thread-mg5att`，核對合併結果後再清理工作分支。整合分支須重新驗收。
-3. 依[工作方式](workflow.md)更新交接，凍結提交後用 `ai-review` 審查整個版本，包含安全審查。查證並修正問題，重跑驗收與複審。核對全部收據後才開整合 PR。全版尚未送審，以前的範圍見 [1.8.2 審查紀錄](reviews/1.8.2.md)。最終審查結果、合併提交及清理紀錄寫在 PR，避免更動已送審的提交。
+1. 對凍結提交重跑本機與 Windows 驗收。開 PR 前用 `workflow_dispatch` 執行 Windows 檢查。按[工作方式](workflow.md)核對獨立 Code Review、安全檢查及對 `claude/project-thread-mg5att` 的差異收據，全部通過才開候選 PR。PR 會再跑 Windows 檢查及同機啟動比較。
+2. **不論 fast-common 是否再換版，都要先將候選分支以 PR 併回 `claude/project-thread-mg5att`，再重新驗收整合分支。** 每次合併前先取得使用者同意，併回後比對實際提交和檔案。若共用元件更換提交，全部檢查重跑，不沿用其他版本的收據。
+3. 依[工作方式](workflow.md)更新整合分支的交接紀錄。凍結提交後用 `ai-review` 審查整個版本，包含安全審查。核對全版及對 `main` 的差異收據後，才開 `claude/project-thread-mg5att` 到 `main` 的整合 PR。全版尚未送審，以前的範圍見 [1.8.2 審查紀錄](reviews/1.8.2.md)。最終審查結果、合併提交及清理紀錄寫在 PR，避免更動已送審的提交。
    - 整合 PR 在同一台 Windows 測試機與 1.8.1 比較一般開檔的啟動時間。`tools/check-windows.ps1` 直接以 `big.pdf` 啟動，不走 `--request`。顯示第一頁時讀取 `Timing.SinceProcessStart`，包含從程序建立到呼叫 `MarkStart` 的時間。
-4. 使用者 2026-12-28 同意過 1.8.2 通過全部關卡後合併並自動發佈，依 2026-12-29 的規則動手前仍要再問一次。範圍限於 `34b40b4` 的功能（含 #22、#25、#26、#29、#31、#32、#33 及編輯、轉檔和審查修正）、既有 `Fast.Protocol` 的相容性整合及必要的驗收修正。不可新增模組或擴大互開權限。
+4. 範圍限於 `34b40b4` 的功能（含 #22、#25、#26、#29、#31、#32、#33 及編輯、轉檔和審查修正）、既有 `Fast.Protocol` 的相容性整合及必要的驗收修正。不可新增模組或擴大互開權限。
    - 在 PR 列出定案提交，從 `v1.8.1` 逐項比對程式和子模組（起點 `721c7cd`）的變更。核對遠端提交、審查收據、啟動時間比較及必要檢查。
    - 執行合併者須直接核對使用者對 1.8.2 的原始授權及適用範圍。交接文件與 PR 只記錄進度，不能代替授權。無法核實原授權或變更超出範圍時，停止合併與發佈，再問時一併說明。
-   - 全部通過後先問使用者，同意後才合併到 `main`（合併會自動發佈），再核對 ZIP、SHA-256 和來源證明。確認 #22、#29、#31、#32 的需求都已解決後再關閉。
-5. 1.8.2 併入主線後，逐一比對草稿 PR #23、#30 與主線，確認內容完整納入後再關閉。依[工作方式](workflow.md)逐支記錄與核對，再清理不再使用的分支。
+   - **合併到 `main` 會自動發佈。** 全部通過後，須取得使用者對主線合併與 1.8.2 發佈的明確同意。發佈後核對 ZIP、SHA-256 和來源證明。
+5. 1.8.2 併入主線後，確認 #22、#29、#31、#32 的需求都已解決，並逐一比對草稿 PR #23、#30 與主線。關閉議題、關閉草稿 PR 及清理分支都要另有授權，並按[工作方式](workflow.md)逐項核對。
 
 **之後：** PDFium 移到隔離程式 FastPage（設計提案在 fast-common 的 `page/DESIGN.md`，還沒商定），開檔到第一頁不可變慢。轉 PPT、Excel 尚未確定要做。
 
