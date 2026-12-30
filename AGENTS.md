@@ -8,7 +8,7 @@ Windows 用的 PDF 閱讀與編輯工具。.NET 10、Avalonia、Native AOT；PDF
 
 **主責：** Codex，進度與接力棒見 [docs/HANDOFF.md](docs/HANDOFF.md)。
 
-**工作分支：** 1.8.2 合併前在 `claude/project-thread-mg5att` 整合，見 [#22](https://github.com/cct08311github/fast-pdf/issues/22)。合併後從 `main` 接手。整合期間只並行已獲明確分工的維護。
+**工作分支：** 目前沒有，從最新的 `main` 開新分支。
 
 **現況與下一步：** [docs/HANDOFF.md](docs/HANDOFF.md)，以前的紀錄在 [docs/history.md](docs/history.md)
 
@@ -20,7 +20,7 @@ Windows 用的 PDF 閱讀與編輯工具。.NET 10、Avalonia、Native AOT；PDF
 - Linux 雲端環境：`apt-get install dotnet-sdk-10.0`（10.0.116 可通過鎖定還原），qpdf 用官方發佈的 12.4.4 Linux 版，放在 `artifacts/tools/`。
 - 還原套件：`dotnet restore FastPdf.slnx --locked-mode`。
 - 正式建置與操作檢查只能在 Windows 執行 `./tools/pack.ps1`、`./tools/check-windows.ps1`。開新 PR 前先推送工作分支，執行 `gh workflow run windows.yml --ref <工作分支>`（`Windows build`）。Windows 檢查通過並取得審查收據後才開 PR。手動執行不含同機啟動比較，PR 會再驗並加跑這項檢查。若需修改，須重新驗收、重新送審。
-- **合併到 `main` 時，若 `Directory.Build.props` 的 `Version` 是新的，會自動發佈。** 必須先核對該版本的明確同意、驗收和審查結果。1.8.2 的全版審查要等 fast-common 定案。
+- **合併到 `main` 時，若 `Directory.Build.props` 的 `Version` 是新的，會自動發佈。** 必須先核對該版本的明確同意、驗收和審查結果。版本號用四碼，規則見 [README](README.md)。
 
 ## 這個儲存庫要注意的事
 
