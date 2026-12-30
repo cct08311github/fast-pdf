@@ -22,7 +22,7 @@ if ($ReferenceProgram) {
 }
 New-Item -ItemType Directory -Force $Results | Out-Null
 $Results = (Resolve-Path $Results).Path
-foreach ($name in 'normal', 'graphics', 'startup.txt', 'startup-normal.log', 'startup-normal-reference.log', 'startup-graphics.log', 'startup-graphics-reference.log') {
+foreach ($name in 'normal', 'graphics', 'startup.txt', 'startup-first.log', 'startup-normal.log', 'startup-normal-reference.log', 'startup-graphics.log', 'startup-graphics-reference.log') {
     if (Test-Path -LiteralPath (Join-Path $Results $name)) { throw 'Use a fresh folder for this run.' }
 }
 $fixtures = (Resolve-Path "$PSScriptRoot/../tests/FastPdf.Tests/fixtures").Path
@@ -72,7 +72,9 @@ function Measure-OneStart([string]$Viewer, [string]$Name) {
 
 function Measure-Start([string]$Name) {
     $view = "$profileFolder\view.txt"
-    $settings = if (Test-Path -LiteralPath $view) { [IO.File]::ReadAllText($view) }
+    # The self-test leaves no settings. An untimed start saves the window size, which the page drawn during startup needs.
+    if (!(Test-Path -LiteralPath $view)) { $null = Measure-OneStart $Program 'first' }
+    $settings = [IO.File]::ReadAllText($view)
     $viewers = @{ candidate = $Program }
     if ($ReferenceProgram) { $viewers.reference = $ReferenceProgram }
     $times = @{ candidate = @(); reference = @() }
@@ -81,7 +83,7 @@ function Measure-Start([string]$Name) {
         $order = if ($n % 2) { 'candidate','reference' } else { 'reference','candidate' }
         foreach ($which in $order) {
             if (!$viewers.ContainsKey($which)) { continue }
-            if ($settings) { [IO.File]::WriteAllText($view, $settings) } else { Remove-Existing $view }
+            [IO.File]::WriteAllText($view, $settings)
             $label = if ($which -eq 'candidate') { $Name } else { "$Name-reference" }
             $times[$which] += Measure-OneStart $viewers[$which] $label
         }
