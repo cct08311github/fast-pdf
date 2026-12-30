@@ -43,6 +43,11 @@ function Invoke-SelfTest([string]$Folder) {
     if ($test.ExitCode -ne 0 -or (Get-Content "$Folder/result.txt")[-1] -ne 'OK') { throw 'The self-test failed.' }
 }
 
+# The program makes its folder on the first start. Until then deleting a file in it would fail.
+function Remove-Existing([string[]]$Paths) {
+    foreach ($path in $Paths) { if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path } }
+}
+
 # Each launch must have released its pipe before the next one starts.
 function Close-TestViewer([Diagnostics.Process]$Viewer) {
     $Viewer.CloseMainWindow() | Out-Null
@@ -51,8 +56,7 @@ function Close-TestViewer([Diagnostics.Process]$Viewer) {
 }
 
 function Measure-OneStart([string]$Viewer, [string]$Name) {
-    [IO.File]::Delete($log)
-    [IO.File]::Delete($state)
+    Remove-Existing $log, $state
     $run = Start-Process $Viewer -PassThru -ArgumentList "`"$fixtures\big.pdf`""
     for ($i = 0; $i -lt 100; $i++) {
         Start-Sleep -Milliseconds 100
@@ -77,7 +81,7 @@ function Measure-Start([string]$Name) {
         $order = if ($n % 2) { 'candidate','reference' } else { 'reference','candidate' }
         foreach ($which in $order) {
             if (!$viewers.ContainsKey($which)) { continue }
-            if ($settings) { [IO.File]::WriteAllText($view, $settings) } else { [IO.File]::Delete($view) }
+            if ($settings) { [IO.File]::WriteAllText($view, $settings) } else { Remove-Existing $view }
             $label = if ($which -eq 'candidate') { $Name } else { "$Name-reference" }
             $times[$which] += Measure-OneStart $viewers[$which] $label
         }
