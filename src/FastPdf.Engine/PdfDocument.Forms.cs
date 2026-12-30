@@ -22,10 +22,22 @@ public sealed partial class PdfDocument
     private List<FormField> ReadFields(nint page, int pageIndex)
     {
         var fields = new List<FormField>();
-        if (_form == 0) return fields;
+        var characters = MaxCharsPerPage;
+        ForEachField(page, pageIndex, field =>
+        {
+            characters -= field.Name.Length + field.Value.Length + field.Options.Sum(o => o.Length);
+            if (characters < 0) throw new InvalidOperationException("這一頁的表單文字太多，無法完整讀取。");
+            fields.Add(field);
+        });
+        return fields;
+    }
+
+    /// <summary>Hands over one field at a time, so that a page with more text than may be kept can still be looked at.</summary>
+    private void ForEachField(nint page, int pageIndex, Action<FormField> use)
+    {
+        if (_form == 0) return;
         // Many fields can share one long list, so a small file could fill the memory.
         var room = MaxOptionsPerPage;
-        var characters = MaxCharsPerPage;
         var count = Math.Min(Native.FPDFPage_GetAnnotCount(page), MaxAnnotationsPerPage);
         for (var i = 0; i < count; i++)
         {
@@ -37,13 +49,39 @@ public sealed partial class PdfDocument
                 if (Native.FPDFAnnot_GetRect(annot, out var rect) == 0 || !IsUsable(rect)) return;
                 if (ReadField(annot, pageIndex, index, ToDisplay(page, pageIndex, rect), room) is not { } field) return;
                 room -= field.Options.Count;
-                characters -= field.Name.Length + field.Value.Length + field.Options.Sum(o => o.Length);
-                if (characters < 0) throw new InvalidOperationException("這一頁的表單文字太多，無法完整讀取。");
-                fields.Add(field);
+                use(field);
             });
         }
-        return fields;
     }
+
+    /// <summary>
+    /// The length of the form text of each page that shows the field. With <paramref name="newLength"/>, as it would be
+    /// with a value of that length in the field.
+    /// </summary>
+    private Dictionary<int, long> FormTextLengths(nint page, FormField field, int? newLength = null)
+    {
+        long Length(nint p, int pageIndex)
+        {
+            long sum = 0;
+            ForEachField(p, pageIndex, f => sum += f.Name.Length + f.Options.Sum(o => o.Length)
+                + (f.Name == field.Name && newLength is { } length ? length : f.Value.Length));
+            return sum;
+        }
+        var lengths = new Dictionary<int, long> { [field.Page] = Length(page, field.Page) };
+        if (IsRepeated(page, field))
+        {
+            _repeated ??= FindRepeated(page, field.Page);
+            foreach (var other in _repeated.GetValueOrDefault(field.Name) ?? [])
+                if (other != field.Page) lengths[other] = WithPage(other, p => Length(p, other));
+        }
+        return lengths;
+    }
+
+    /// <summary>A page over the limit cannot be read again. One that already is may still get shorter.</summary>
+    private static bool GrowsTooLong(Dictionary<int, long> before, Dictionary<int, long> after) =>
+        after.Any(page => page.Value > MaxCharsPerPage && page.Value > before[page.Key]);
+
+    private const string TooMuchForChange = "相關頁面的表單文字太多，無法套用這項變更。";
 
     private unsafe FormField? ReadField(nint annot, int pageIndex, int index, PageRect bounds, int room)
     {
@@ -90,7 +128,8 @@ public sealed partial class PdfDocument
         text = field.Multiline ? text.ReplaceLineEndings("\r") : text.ReplaceLineEndings(" ");
         if (text.Length >= MaxContents || text.Contains('\0'))
             throw new InvalidOperationException($"表單欄位須少於 {MaxContents} 個字元，且不能含有空字元。");
-        return FillAsync(field, page => Type(page, field, text), text.Length);
+        // Only a text field surely keeps what is typed; a drop-down list may store another value for it.
+        return FillAsync(field, page => Type(page, field, text), field.Kind == FieldKind.Text ? text.Length : null);
     }
 
     /// <summary>Chooses options of a list by their numbers.</summary>
@@ -98,7 +137,7 @@ public sealed partial class PdfDocument
     {
         if (field.Kind is not (FieldKind.Choice or FieldKind.List)) throw new ArgumentException("Not a list.", nameof(field));
         // Once something is chosen in a drop-down list, nothing can clear it again.
-        if (field is { Kind: FieldKind.Choice, CanType: false, Selected.Count: 0 } && options.Count > 0) return FillInNewVersionAsync(field, page => Choose(page, field, options));
+        if (field is { Kind: FieldKind.Choice, Selected.Count: 0 } && options.Count > 0) return FillInNewVersionAsync(field, page => Choose(page, field, options));
         return FillAsync(field, page => Choose(page, field, options));
     }
 
@@ -129,7 +168,10 @@ public sealed partial class PdfDocument
         {
             WithPage(field.Page, page =>
             {
+                var lengths = FormTextLengths(page, field);
                 WithSamePages(page, field.Page, [field], () => work(page));
+                // Failing here brings the old version back.
+                if (GrowsTooLong(lengths, FormTextLengths(page, field))) throw new InvalidOperationException(TooMuchForChange);
                 return true;
             });
             _filledPages.Add(field.Page);
@@ -152,27 +194,16 @@ public sealed partial class PdfDocument
         return PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => WithPage(field.Page, page =>
         {
             var before = ReadFields(page, field.Page);
-            // A page over the limit cannot be read back even to undo the edit.
-            if (newLength is { } length)
-            {
-                void CheckRoom(List<FormField> fields)
-                {
-                    if (fields.Sum(f => (long)f.Name.Length + f.Options.Sum(o => o.Length)
-                        + (f.Name == field.Name ? Math.Max(length, f.Value.Length) : f.Value.Length)) > MaxCharsPerPage)
-                        throw new InvalidOperationException("這一頁的表單文字太多，請縮短輸入內容。");
-                }
-                CheckRoom(before);
-                if (IsRepeated(page, field))
-                {
-                    _repeated ??= FindRepeated(page, field.Page);
-                    foreach (var other in _repeated.GetValueOrDefault(field.Name) ?? [])
-                        if (other != field.Page) CheckRoom(WithPage(other, p => ReadFields(p, other)));
-                }
-            }
+            var lengths = FormTextLengths(page, field);
+            // Refused before anything changes, when the new length is known.
+            if (newLength is not null && GrowsTooLong(lengths, FormTextLengths(page, field, newLength)))
+                throw new InvalidOperationException("這一頁的表單文字太多，請縮短輸入內容。");
             List<FormField> after;
             try
             {
                 WithSamePages(page, field.Page, [field], () => work(page));
+                // What a choice or a button stores is only known after the change.
+                if (GrowsTooLong(lengths, FormTextLengths(page, field))) throw new InvalidOperationException(TooMuchForChange);
                 after = ReadFields(page, field.Page);
                 if (field.Kind is FieldKind.CheckBox or FieldKind.Radio && before.Any(f => f.Index == field.Index
                     && after.Any(next => next.Index == f.Index && next.State == f.State))
@@ -248,8 +279,11 @@ public sealed partial class PdfDocument
             if (page == 0) continue;
             try
             {
-                foreach (var field in ReadFields(page, i))
-                    if (IsRepeated(page, field)) (found.TryGetValue(field.Name, out var pages) ? pages : found[field.Name] = []).Add(i);
+                var index = i;
+                ForEachField(page, i, field =>
+                {
+                    if (IsRepeated(page, field)) (found.TryGetValue(field.Name, out var pages) ? pages : found[field.Name] = []).Add(index);
+                });
             }
             finally
             {
@@ -261,15 +295,17 @@ public sealed partial class PdfDocument
 
     private void Restore(nint page, int pageIndex, List<FormField> wanted)
     {
-        var now = ReadFields(page, pageIndex).ToDictionary(f => f.Index);
-        foreach (var field in wanted)
+        // One field at a time: this must also work when the whole page is too long to be read.
+        string? Now(FormField field)
         {
-            if (!now.TryGetValue(field.Index, out var current) || current.State == field.State) continue;
-            WithSamePages(page, pageIndex, [field], () => Restore(page, field));
-            now = ReadFields(page, pageIndex).ToDictionary(f => f.Index);
+            string? state = null;
+            WithAnnot(page, field.Index, annot => state = ReadField(annot, pageIndex, field.Index, field.Bounds, field.Options.Count)?.State);
+            return state;
         }
-        if (wanted.Any(f => !now.TryGetValue(f.Index, out var current) || current.State != f.State))
-            throw new InvalidOperationException("未能完整還原表單，請核對欄位內容。");
+        foreach (var field in wanted)
+            if (Now(field) is { } state && state != field.State)
+                WithSamePages(page, pageIndex, [field], () => Restore(page, field));
+        if (wanted.Any(f => Now(f) != f.State)) throw new InvalidOperationException("未能完整還原表單，請核對欄位內容。");
     }
 
     private void Restore(nint page, FormField field)
