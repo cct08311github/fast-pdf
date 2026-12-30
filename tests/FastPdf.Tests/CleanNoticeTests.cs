@@ -167,7 +167,7 @@ public sealed class CleanNoticeTests : IDisposable
     [Fact]
     public async Task Text_under_an_area_says_that_the_page_has_too_much_text()
     {
-        var doc = await Open([new(string.Join(' ', Enumerable.Range(0, 201).Select(_ => $"BT /F 0.02 Tf 10 100 Td ({new string('z', 10_000)}) Tj ET")))]);
+        var doc = await Open([new(string.Join(' ', Enumerable.Range(0, 201).Select(i => $"BT /F 0.02 Tf 10 {i} Td ({new string('z', 10_000)}) Tj ET")))]);
         // Nothing to look for, so only the reading under the area sees the page.
         var found = await doc.FindUnmarkedAsync([new RedactionArea(0, new PageRect(250, 0, 10, 10))]);
         Assert.Contains(new SearchGap(0, SearchGapReason.TooLong), found.Gaps);

@@ -79,8 +79,8 @@ internal sealed class WordWindow : ToolWindow
             await using (var stream = new FileStream(draft, FileMode.CreateNew, FileAccess.ReadWrite)) result = await WordExport.SaveAsync(document, pages, stream, progress, ct);
             ct.ThrowIfCancellationRequested();
             if (document.IsIncomplete) throw new IncompleteException(null);
-            await PageTools.PutInPlaceAsync(draft, path);
-            return result;
+            var note = await PageTools.PutInPlaceAsync(draft, path);
+            return result with { BackupNote = note };
         }
         catch
         {
@@ -95,6 +95,7 @@ internal sealed class WordWindow : ToolWindow
         var text = $"{SafeText.FileName(path)}，由 {result.Pages} 頁 PDF 轉換而成。\n\n重要的數字、表格和頁碼請對照原稿檢查一次。";
         if (result.PicturePages.Count > 0) text += $"\n\n有 {result.PicturePages.Count} 頁只有圖片，沒有可以編輯的文字（掃描頁、直排文字，或字型沒有文字資料）：第 {Names(result.PicturePages)} 頁。";
         if (result.DamagedPages.Count > 0) text += $"\n\n有 {result.DamagedPages.Count} 頁無法完整轉換，在 Word 裡是空白的：第 {Names(result.DamagedPages)} 頁。";
+        if (result.BackupNote is { } note) text += $"\n\n{note}";
         return text;
     }
 

@@ -17,7 +17,7 @@ public sealed class PageTools(Qpdf qpdf)
     public PageTools(string path) : this(new Qpdf(path)) { }
 
     /// <summary>Gives a finished file its name. An old file with that name keeps its permissions.</summary>
-    public static Task PutInPlaceAsync(string draft, string path) => PdfDocument.PutInPlaceAsync(draft, path, overwrite: true);
+    public static Task<string?> PutInPlaceAsync(string draft, string path) => PdfDocument.KeptNoteAsync(PdfDocument.PutInPlaceAsync(draft, path, overwrite: true));
 
     public bool IsInstalled => qpdf.IsInstalled;
 

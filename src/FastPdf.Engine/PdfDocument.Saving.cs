@@ -269,9 +269,11 @@ public sealed partial class PdfDocument
         }
     }
 
+    /// <summary>Waits for a file to get its name. What to tell the user when it did, but the old one is still there.</summary>
     internal static async Task<string?> KeptNoteAsync(Task putting)
     {
-        await putting.ConfigureAwait(false);
+        try { await putting.ConfigureAwait(false); }
+        catch (BackupKeptException e) when (e.IsSaved) { return e.Message; }
         return null;
     }
 

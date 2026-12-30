@@ -37,6 +37,8 @@ internal abstract class ToolWindow : Window
             if (body is not null) body.IsEnabled = false;
             try { await RunAsync(stop.Token); }
             catch (OperationCanceledException) { Tell(Cancelled); }
+            // The new file is there; only the one it replaced could not be removed.
+            catch (BackupKeptException e) when (e.IsSaved) { Tell(e.Message); }
             catch (Exception e)
             {
                 // Nobody waits for a click, so anything that got past here would end the program.

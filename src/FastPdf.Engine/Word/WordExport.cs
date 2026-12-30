@@ -4,7 +4,11 @@ namespace FastPdf.Engine.Word;
 
 /// <param name="PicturePages">Pages, counted from 0, that have no text that can be read, such as scans. They are pictures in the new document.</param>
 /// <param name="DamagedPages">Pages, counted from 0, that could not be read. They are left empty.</param>
-public sealed record WordExportResult(int Pages, IReadOnlyList<int> PicturePages, IReadOnlyList<int> DamagedPages, int Pictures);
+public sealed record WordExportResult(int Pages, IReadOnlyList<int> PicturePages, IReadOnlyList<int> DamagedPages, int Pictures)
+{
+    /// <summary>Set when the document is in place, but the file it replaced is still there under another name.</summary>
+    public string? BackupNote { get; init; }
+}
 
 /// <summary>Turns a PDF document into a Word document that people can edit.</summary>
 public static class WordExport

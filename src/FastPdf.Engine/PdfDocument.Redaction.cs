@@ -8,7 +8,11 @@ public sealed record RedactionArea(int Page, PageRect Bounds);
 /// <summary>What <see cref="PdfDocument.SaveRedactedAsync"/> made, after it was checked.</summary>
 /// <param name="Pages">Pages with areas. They are pictures now. Pages count from 0.</param>
 /// <param name="OtherPictures">Pages without areas that had to become pictures too, because something in them was hidden or would have looked different.</param>
-public sealed record RedactionResult(int Areas, IReadOnlyList<int> Pages, IReadOnlyList<int> OtherPictures);
+public sealed record RedactionResult(int Areas, IReadOnlyList<int> Pages, IReadOnlyList<int> OtherPictures)
+{
+    /// <summary>Set when the new file is in place, but the file it replaced is still there under another name.</summary>
+    public string? BackupNote { get; init; }
+}
 
 /// <summary>Words that were marked in one place and also stand in others.</summary>
 public sealed record RepeatedText(string Text, IReadOnlyList<SearchHit> Hits);
@@ -47,10 +51,13 @@ public sealed partial class PdfDocument
                 var hits = new List<PersonalDataHit>();
                 var unplaced = false;
                 var matches = PersonalData.Find(content.Text, out var more);
+                var unseen = Unsearched(page, content.Text.Length > 0);
                 foreach (var match in matches)
-                    if (MakeHit(page, text, pageIndex, content, match.Start, match.Length) is { } place) hits.Add(new PersonalDataHit(match.Kind, place, match.IsCertain));
-                    else unplaced = true;
-                return new PersonalDataPage(hits, content.Text.Length > 0) { Gaps = GapsOf(pageIndex, content.Text, more, unplaced) };
+                {
+                    if (MakeHit(page, text, pageIndex, content, match.Start, match.Length, out var partly) is { } place) hits.Add(new PersonalDataHit(match.Kind, place, match.IsCertain));
+                    unplaced |= partly;
+                }
+                return new PersonalDataPage(hits, content.Text.Length > 0) { Gaps = [.. GapsOf(pageIndex, content.Text, more, unplaced), .. unseen] };
             });
         }
         catch (Exception e) when (e is InvalidOperationException or System.Text.RegularExpressions.RegexMatchTimeoutException)
@@ -59,33 +66,37 @@ public sealed partial class PdfDocument
         }
     }, ct);
 
-    /// <summary>What on a page a search of its text does not see.</summary>
-    public Task<IReadOnlyList<SearchGapReason>> FindUnsearchedAsync(int pageIndex, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<SearchGapReason>>([]);
-
     /// <summary>Finds the words of the marked areas in places that are not marked. Very many or very long ones are left out and counted.</summary>
     public async Task<RepeatedTexts> FindUnmarkedAsync(IReadOnlyList<RedactionArea> areas, IProgress<int>? progress = null, CancellationToken ct = default)
     {
         const int longest = 200, mostTexts = 300;
         var texts = new Dictionary<string, string>();
         var skipped = new HashSet<string>();
+        var tooShort = new HashSet<string>();
         var gaps = new HashSet<SearchGap>();
         foreach (var group in areas.GroupBy(a => a.Page))
         {
-            var (under, gap) = await PdfWorker.Shared.RunAsync(PdfPriority.Search, () => TextsUnder(group.Key, group), ct).ConfigureAwait(false);
-            if (gap is { } reason) gaps.Add(new SearchGap(group.Key, reason));
+            var (under, missed) = await PdfWorker.Shared.RunAsync(PdfPriority.Search, () => TextsUnder(group.Key, group), ct).ConfigureAwait(false);
+            gaps.UnionWith(missed.Select(reason => new SearchGap(group.Key, reason)));
             foreach (var text in under)
             {
                 var folded = FoldedText.FoldQuery(text);
-                if (!IsTelling(folded) || texts.ContainsKey(folded)) continue;
+                if (folded.Length == 0 || texts.ContainsKey(folded)) continue;
+                if (!IsTelling(folded))
+                {
+                    tooShort.Add(folded);
+                    continue;
+                }
                 if (folded.Length <= longest && texts.Count < mostTexts) texts.Add(folded, text.Trim());
                 else skipped.Add(folded);
             }
         }
-        if (texts.Count == 0) return new RepeatedTexts([], skipped.Count) { Gaps = [.. gaps.OrderBy(g => g.Page)] };
+        if (texts.Count == 0) return new RepeatedTexts([], skipped.Count) { TooShort = tooShort.Count, Gaps = [.. gaps.OrderBy(g => g.Page)] };
         var found = texts.ToDictionary(t => t.Key, _ => new List<SearchHit>());
         var marked = areas.ToLookup(a => a.Page, a => a.Bounds);
         for (var page = 0; page < PageCount; page++)
         {
+            gaps.UnionWith((await FindUnsearchedAsync(page, ct).ConfigureAwait(false)).Select(reason => new SearchGap(page, reason)));
             foreach (var (folded, text) in texts)
             {
                 var search = await SearchPageAsync(page, text, ct).ConfigureAwait(false);
@@ -95,7 +106,7 @@ public sealed partial class PdfDocument
             }
             progress?.Report(page + 1);
         }
-        return new RepeatedTexts([.. found.Where(f => f.Value.Count > 0).Select(f => new RepeatedText(texts[f.Key], f.Value))], skipped.Count) { Gaps = [.. gaps.OrderBy(g => g.Page)] };
+        return new RepeatedTexts([.. found.Where(f => f.Value.Count > 0).Select(f => new RepeatedText(texts[f.Key], f.Value))], skipped.Count) { TooShort = tooShort.Count, Gaps = [.. gaps.OrderBy(g => g.Page)] };
 
         // One short number or one character is in too many places to say anything.
         static bool IsTelling(string text) => text.Length >= 4 || text.Length >= 2 && text.All(c => c >= 0x2E80);
@@ -103,14 +114,21 @@ public sealed partial class PdfDocument
             a.Y <= r.Y + r.Height / 2 && a.Y + a.Height >= r.Y + r.Height / 2 && a.X <= r.X + r.Width * 0.1 && a.X + a.Width >= r.X + r.Width * 0.9;
     }
 
-    private (IReadOnlyList<string> Texts, SearchGapReason? Gap) TextsUnder(int pageIndex, IEnumerable<RedactionArea> areas)
+    private (IReadOnlyList<string> Texts, IReadOnlyList<SearchGapReason> Gaps) TextsUnder(int pageIndex, IEnumerable<RedactionArea> areas)
     {
         try
         {
-            return WithText(pageIndex, (page, text) => ((IReadOnlyList<string>)areas.SelectMany(a => TextIn(page, text, pageIndex, a.Bounds).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)).ToArray(),
-                CountChars(text) == 0 ? SearchGapReason.NoText : (SearchGapReason?)null));
+            return WithText(pageIndex, (page, text) =>
+            {
+                var under = areas.SelectMany(a => TextIn(page, text, pageIndex, a.Bounds).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)).ToArray();
+                var total = Native.FPDFText_CountChars(text);
+                var gaps = new List<SearchGapReason>(Unsearched(page, total > 0));
+                if (total <= 0) gaps.Add(SearchGapReason.NoText);
+                if (total > MaxCharsPerPage) gaps.Add(SearchGapReason.TooLong);
+                return ((IReadOnlyList<string>)under, (IReadOnlyList<SearchGapReason>)gaps);
+            });
         }
-        catch (InvalidOperationException) { return ([], SearchGapReason.Unreadable); }
+        catch (InvalidOperationException) { return ([], [SearchGapReason.Unreadable]); }
     }
 
     private unsafe string TextIn(nint page, nint text, int pageIndex, PageRect area)
@@ -176,8 +194,8 @@ public sealed partial class PdfDocument
             source.ThrowIfIncomplete();
             ct.ThrowIfCancellationRequested();
             await Task.Run(() => File.Copy(draft, ready), ct).ConfigureAwait(false);
-            await PutInPlaceAsync(ready, path, overwrite: true).ConfigureAwait(false);
-            return new RedactionResult(areas.Count, [.. marked.Select(g => g.Key).Order()], [.. others]);
+            var note = await KeptNoteAsync(PutInPlaceAsync(ready, path, overwrite: true)).ConfigureAwait(false);
+            return new RedactionResult(areas.Count, [.. marked.Select(g => g.Key).Order()], [.. others]) { BackupNote = note };
         }
         finally
         {

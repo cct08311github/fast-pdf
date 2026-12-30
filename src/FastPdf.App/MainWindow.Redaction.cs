@@ -142,7 +142,8 @@ internal sealed partial class MainWindow
                     continue;
                 }
                 var found = await document.SearchPageAsync(page, text);
-                gaps.AddRange(found.Gaps.Select(reason => new SearchGap(page, reason)));
+                // A page that cannot be read is named by both.
+                gaps.AddRange(found.Gaps.Union(await document.FindUnsearchedAsync(page)).Select(reason => new SearchGap(page, reason)));
                 hits.AddRange(found.Hits);
             }
         }

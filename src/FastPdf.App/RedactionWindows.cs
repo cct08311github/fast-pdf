@@ -172,7 +172,7 @@ internal sealed class CleanFileWindow : ToolWindow
     private bool _askedAboutRest;
     private readonly IReadOnlyList<SearchGap> _earlier;
     private IReadOnlyList<SearchGap> _restGaps = [];
-    private int _skipped;
+    private int _skipped, _tooShort;
 
     /// <summary>The user marked further places from here.</summary>
     public event Action<IReadOnlyList<RedactionArea>>? MoreMarks;
@@ -213,8 +213,8 @@ internal sealed class CleanFileWindow : ToolWindow
             Tell("檢查其他地方有沒有相同的文字…");
             var repeated = await _document.FindUnmarkedAsync([.. _marks], null, ct);
             var (rest, skipped) = repeated;
-            (_restGaps, _skipped) = (repeated.Gaps, skipped);
-            var missed = SearchGaps.Unfinished(repeated.Gaps, skipped);
+            (_restGaps, _skipped, _tooShort) = (repeated.Gaps, skipped, repeated.TooShort);
+            var missed = SearchGaps.Unfinished(repeated.Gaps, skipped, repeated.TooShort);
             if (missed.Count > 0)
             {
                 await Dialogs.ShowAsync(this, "還沒查完", $"檢查其他地方有沒有相同的文字時，下列部分沒有查完：\n\n{string.Join('\n', missed)}\n\n請自己確認。");
@@ -244,7 +244,7 @@ internal sealed class CleanFileWindow : ToolWindow
         Tell("處理中…");
         var result = await _document.SaveRedactedAsync(output, areas, all, MainWindow.Jpeg,
             new Progress<int>(n => Tell(n < pictures ? $"處理中 {n} / {pictures} 頁" : "正在寫入並檢查新檔…")), ct);
-        Finish(new CleanFile(output, Describe(output, result, all, SearchGaps.Unfinished(_earlier.Concat(_restGaps).Distinct().OrderBy(g => g.Page), _skipped))));
+        Finish(new CleanFile(output, Describe(output, result, all, SearchGaps.Unfinished(_earlier.Concat(_restGaps).Distinct().OrderBy(g => g.Page), _skipped, _tooShort))));
     }
 
     public static string Describe(string path, RedactionResult result, bool all, IReadOnlyList<string>? unfinished = null)
@@ -255,6 +255,7 @@ internal sealed class CleanFileWindow : ToolWindow
         else text += "\n\n沒有標示的頁面仍是文字。看不見的文字會留著，字型資料裡也可能看得出清除的部分用過哪些字（沒有順序）。要交給外部時，建議改用整份轉成圖片。";
         if (!all && result.OtherPictures.Count > 0)
             text += $"\n\n第 {string.Join("、", PageRanges.Join(result.OtherPictures.Select(p => p + 1)).Take(12))} 頁沒有標示，但裡面有隱藏或特殊的內容，為了安全也轉成圖片。";
+        if (result.BackupNote is { } note) text += $"\n\n{note}";
         return text + "\n\n交出檔案前，請打開新檔從頭看一次。";
     }
 }

@@ -133,8 +133,8 @@ public sealed partial class PdfDocument
                 tooMany = true;
                 break;
             }
-            if (MakeHit(page, text, pageIndex, content, at, query.Length) is { } hit) hits.Add(hit);
-            else unplaced = true;
+            if (MakeHit(page, text, pageIndex, content, at, query.Length, out var partly) is { } hit) hits.Add(hit);
+            unplaced |= partly;
             at += query.Length;
         }
         return new PageSearch(hits, content.Text.Length > 0) { Text = content.Text, Gaps = GapsOf(pageIndex, content.Text, tooMany, unplaced) };
@@ -151,12 +151,15 @@ public sealed partial class PdfDocument
     }
 
     /// <summary>A place in the text prepared for searching. Null when nothing of it is on the page.</summary>
-    private SearchHit? MakeHit(nint page, nint text, int pageIndex, FoldedText content, int at, int length)
+    /// <param name="partly">Not all of it has a place, so the rectangles may miss some of it.</param>
+    private SearchHit? MakeHit(nint page, nint text, int pageIndex, FoldedText content, int at, int length, out bool partly)
     {
         var start = content.Map[at];
         var end = LastOf(content.Map[at + length - 1]);
         var rects = ReadRects(text, start, end - start + 1).Select(r => ToDisplay(page, pageIndex, r)).ToArray();
-        if (rects.Length == 0) return null;
+        partly = rects.Length == 0;
+        if (partly) return null;
+        partly = Enumerable.Range(start, end - start + 1).Any(i => HasNoPlace(text, i));
         var from = SplitsPair(content.Text, Math.Max(0, at - 12)) ? at - 11 : Math.Max(0, at - 12);
         var to = Math.Min(content.Text.Length, at + length + 40);
         if (SplitsPair(content.Text, to)) to--;
@@ -168,6 +171,14 @@ public sealed partial class PdfDocument
 
         // Rare characters take two places, and the map has the first one.
         int LastOf(int place) => UnicodeAt(text, place, CountChars(text)).Paired ? place + 1 : place;
+    }
+
+    // A letter or digit without a box is in no rectangle. Spaces and added line ends have none by nature.
+    private static bool HasNoPlace(nint text, int index)
+    {
+        var unit = Native.FPDFText_GetUnicode(text, index);
+        if (unit > char.MaxValue || !char.IsLetterOrDigit((char)unit) || Native.FPDFText_IsGenerated(text, index) == 1) return false;
+        return Native.FPDFText_GetCharBox(text, index, out var left, out var right, out var bottom, out var top) == 0 || !(right > left && top > bottom);
     }
 
     private static bool SplitsPair(string text, int at) => at > 0 && at < text.Length && char.IsSurrogatePair(text[at - 1], text[at]);
