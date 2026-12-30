@@ -58,7 +58,7 @@ public sealed class ProblemLogTests : IDisposable
         var line = Assert.Single(File.ReadAllLines(Current));
         Assert.True(DateTime.TryParseExact(line.Split(' ')[0], "O", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var time));
         Assert.Equal(DateTimeKind.Utc, time.Kind);
-        Assert.Contains($"version={typeof(ProblemLog).Assembly.GetName().Version!.ToString(3)}", line);
+        Assert.Contains($"version={typeof(ProblemLog).Assembly.GetName().Version!.ToString(4)}", line);
         Assert.Contains("kind=Handled stage=Open type=PdfOpenException", line);
         Assert.Contains("error=Format", line);
         Assert.Contains($"inner=IOException hr=0x{inner.HResult:X8}", line);

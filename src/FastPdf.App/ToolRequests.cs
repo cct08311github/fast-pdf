@@ -22,7 +22,7 @@ internal sealed class ToolRequests : IReceiver
         new BoundedChannelOptions(1) { SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite });
 
     public static string Capabilities() =>
-        Format.Capabilities(FastProgram.FastPdf, typeof(ToolRequests).Assembly.GetName().Version!.ToString(3), Actions);
+        Format.Capabilities(FastProgram.FastPdf, typeof(ToolRequests).Assembly.GetName().Version!.ToString(4), Actions);
 
     public static bool Offers(string action) => Array.IndexOf(Actions, action) >= 0;
 

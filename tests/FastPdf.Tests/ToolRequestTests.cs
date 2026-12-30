@@ -17,7 +17,7 @@ public sealed class ToolRequestTests
         var root = info.RootElement;
         Assert.Equal(1, root.GetProperty("version").GetInt32());
         Assert.Equal("FastPdf", root.GetProperty("program").GetString());
-        Assert.Equal(typeof(ToolRequests).Assembly.GetName().Version!.ToString(3), root.GetProperty("program_version").GetString());
+        Assert.Equal(typeof(ToolRequests).Assembly.GetName().Version!.ToString(4), root.GetProperty("program_version").GetString());
         IReceiver receiver = new ToolRequests();
         var actions = root.GetProperty("actions").EnumerateArray().Select(item => item.GetString()!).ToArray();
         Assert.Equal(["open", "compare", "merge", "word", "batch", "find", "show"], actions);

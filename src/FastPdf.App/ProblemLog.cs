@@ -196,7 +196,7 @@ internal sealed partial class ProblemLog(string folder)
                 error = FirstFailure(error);
                 if (error is null) return true;
             }
-            var version = typeof(ProblemLog).Assembly.GetName().Version?.ToString(3) ?? "unknown";
+            var version = typeof(ProblemLog).Assembly.GetName().Version?.ToString(4) ?? "unknown";
             var line = new StringBuilder(string.Create(CultureInfo.InvariantCulture,
                 $"{DateTime.UtcNow:O} version={version} kind={kind} stage={stage}"));
             if (previousStart is { } previous) line.Append(" previousStart=").Append(previous.ToString("O", CultureInfo.InvariantCulture));

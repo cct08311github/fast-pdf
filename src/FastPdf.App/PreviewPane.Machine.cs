@@ -17,7 +17,7 @@ internal static partial class PreviewPane
     private static readonly string[] MachineFiles = ["FastPdfPreview.dll", "pdfium.dll"];
 
     private static string MachineFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "FastPdf Preview");
-    private static string VersionFolder => Path.Combine(MachineFolder, typeof(PreviewPane).Assembly.GetName().Version!.ToString(3));
+    private static string VersionFolder => Path.Combine(MachineFolder, typeof(PreviewPane).Assembly.GetName().Version!.ToString(4));
 
     /// <summary>Whether Outlook as a 64-bit and as a 32-bit program finds the previewer.</summary>
     public static bool IsOnMachine() => Views.All(view =>

@@ -69,6 +69,7 @@ Copy-Item "$root/fast-common/LICENSE" "$folder/licenses/Fast.Protocol-LICENSE.tx
 Copy-Item "$root/LICENSE" "$folder/LICENSE.txt"
 
 $version = ([xml](Get-Content "$root/Directory.Build.props")).Project.PropertyGroup.Version
+if ($version -cnotmatch '^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){3}\z') { throw "The version $version does not have four numbers." }
 $zip = "$Output/FastPdf-$version-win-x64.zip"
 Compress-Archive $folder $zip -Force
 "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  FastPdf-$version-win-x64.zip" | Set-Content "$zip.sha256"
