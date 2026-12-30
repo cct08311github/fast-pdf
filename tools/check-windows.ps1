@@ -128,8 +128,9 @@ if (-not (Select-String 'start to first page.*300 pages' $log)) { throw 'The las
 
 # Many files opened at once, as from Explorer: one window takes them all and every other launch ends by itself.
 Remove-Item -LiteralPath $log, $state
-$many = (New-Item -ItemType Directory -Force "$Results/many").FullName
-$files = 1..15 | ForEach-Object { Copy-Item "$fixtures\A.pdf" "$many\many-$_.pdf" -PassThru }
+# Results may contain files from an earlier run. Only clean up this run's copies.
+$many = (New-Item -ItemType Directory -Path "$Results/many-$([guid]::NewGuid().ToString('N'))").FullName
+$files = 1..15 | ForEach-Object { Copy-Item -LiteralPath "$fixtures\A.pdf" -Destination "$many\many-$_.pdf" -PassThru }
 # Filled by the launches themselves, so that all can be stopped even when one of them does not start.
 $runs = [Collections.Concurrent.ConcurrentBag[Diagnostics.Process]]::new()
 try {
@@ -159,7 +160,8 @@ finally {
 # No page has to be done before the window closes, so there may be no log.
 [IO.File]::Delete($log)
 [IO.File]::Delete($state)
-Remove-Item -LiteralPath $many -Recurse
+foreach ($file in $files) { [IO.File]::Delete($file.FullName) }
+[IO.Directory]::Delete($many)
 '15 files opened at once arrived in one window.' | Tee-Object "$Results/startup.txt" -Append
 
 # Small pictures in the log, for whoever cannot download the results: the window, and the printed page opened again.

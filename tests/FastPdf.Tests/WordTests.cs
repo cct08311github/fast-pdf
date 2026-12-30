@@ -796,6 +796,75 @@ public sealed class WordTests
     }
 
     [Theory]
+    [InlineData(true, "第１頁 Total 10", "第２頁 Total 20", "第３頁 Total 30", "第４頁 Total 40")]
+    [InlineData(false, "Total 10 Page 1", "Total 20 Page 2", "Total 30 Page 3", "Total 40 Page 4")]
+    [InlineData(true, "Total 1", "Total 2", "Total 3", "Total 4")]
+    [InlineData(false, "-1", "-2", "-3", "-4")]
+    public void A_changing_amount_is_not_a_page_number(bool top, string a, string b, string c, string d)
+    {
+        var page = new PageLayout(new PageSize(612, 792), [], [], [], [], [], 0);
+        string[] lines = [a, b, c, d];
+        List<Segment>[] text = [.. lines.Select(s => new List<Segment> { Label(s, 60, top ? 65 : 740) })];
+        Assert.All(Repeating.Take([page, page, page, page], text), p => Assert.Empty(top ? p.Header : p.Footer));
+        Assert.Equal(lines, text.Select(t => Assert.Single(t).Text));
+    }
+
+    [Theory]
+    [InlineData("10", "20", "30", "40")]
+    [InlineData("10", "10", "10", "40")]
+    [InlineData("10", "20", "10", "30", "10", "40")]
+    public Task Word_keeps_the_amount_on_every_page(params string[] totals) =>
+        WithMargins([.. totals.Select((total, i) => $"Page {i + 1} Total {total}")], _ => "", word =>
+        {
+            Assert.Equal(string.Concat(totals.Select((total, i) => $"Page{i + 1}Total{total}Body")), word.Text.Replace(" ", ""));
+            for (var i = 1; i <= 3; i++) Assert.DoesNotContain("Total", TextOf(word.Part($"word/header{i}.xml")));
+        });
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(10)]
+    public Task Page_numbers_at_both_edges_must_use_the_same_sequence(int offset) =>
+        WithMargins(["Page 1 Total 50", "Page 2 Total 50", "Page 3 Total 50", "Page 4 Total 50"], n => $"Page {n + offset}", word =>
+        {
+            Assert.Contains("PAGE", word.Part("word/footer1.xml").ToString());
+            if (offset == 0)
+            {
+                Assert.Contains("PAGE", word.Part("word/header1.xml").ToString());
+                Assert.Contains("Total50", TextOf(word.Part("word/header1.xml")).Replace(" ", ""));
+                Assert.Equal("BodyBodyBodyBody", word.Text);
+            }
+            else Assert.Equal(string.Concat(Enumerable.Range(1, 4).Select(n => $"Page{n}Total50Body")), word.Text.Replace(" ", ""));
+        });
+
+    [Fact]
+    public Task Different_odd_and_even_amounts_have_their_own_templates() =>
+        WithMargins(["Total 10", "Total 20", "Total 10", "Total 20", "Total 10", "Total 20"], _ => "", word =>
+        {
+            Assert.Equal("Total10", TextOf(word.Part("word/header1.xml")).Replace(" ", ""));
+            Assert.Equal("Total20", TextOf(word.Part("word/header2.xml")).Replace(" ", ""));
+            Assert.Equal("BodyBodyBodyBodyBodyBody", word.Text);
+        });
+
+    private static Task WithMargins(string[] headers, Func<int, string> footer, Action<Result> check)
+    {
+        static byte[] Bytes(string s) => System.Text.Encoding.ASCII.GetBytes(s);
+        var kids = string.Join(' ', headers.Select((_, i) => $"{4 + 2 * i} 0 R"));
+        var objects = new SortedDictionary<int, byte[]>
+        {
+            [1] = Bytes("<< /Type /Catalog /Pages 2 0 R >>"),
+            [2] = Bytes($"<< /Type /Pages /Count {headers.Length} /Kids [{kids}] >>"),
+            [3] = Bytes("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        };
+        for (var i = 0; i < headers.Length; i++)
+        {
+            var n = 4 + 2 * i;
+            objects[n] = Bytes($"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F 3 0 R >> >> /Contents {n + 1} 0 R >>");
+            objects[n + 1] = MadeFile.Stream("", Bytes($"BT /F 12 Tf 60 742 Td ({headers[i]}) Tj 0 -300 Td (Body) Tj 0 -400 Td ({footer(i + 1)}) Tj ET"));
+        }
+        return WithPdf(MadeFile.Pdf(objects), async doc => check(await Convert(doc)));
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(1)]
     [InlineData(2)]

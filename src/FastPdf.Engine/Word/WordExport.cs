@@ -82,15 +82,17 @@ public static class WordExport
         var segments = layouts.Select(l => Letters.Segments(l.Glyphs, l.Rules, Pitch(l.Glyphs))).ToArray();
         var edges = Repeating.Take(layouts, segments);
         var (left, right) = Edges(layouts, segments);
+        int? start = null;
+        var footers = RunningText([.. edges.Select(e => e.Footer)], false);
+        var headers = RunningText([.. edges.Select(e => e.Header)], true);
         var result = new List<WordPage>();
         for (var i = 0; i < layouts.Count; i++)
         {
             var page = PageBuilder.Build(layouts[i], segments[i], pictures[i], left, right);
-            page.Header.AddRange(Paragraphs.Build(edges[i].Header, left, right));
-            page.Footer.AddRange(Paragraphs.Build(edges[i].Footer, left, right));
+            page.Header.AddRange(headers[i]);
+            page.Footer.AddRange(footers[i]);
             result.Add(page);
         }
-        var start = Repeating.MarkNumbers([.. result.Select((p, i) => (i, p.Footer))]) ?? Repeating.MarkNumbers([.. result.Select((p, i) => (i, p.Header))]);
         var all = result.SelectMany(p => p.Bands).SelectMany(b => b.Columns).SelectMany(c => c).OfType<Paragraph>().ToList();
         var letters = layouts.SelectMany(l => l.Glyphs).Where(g => g.Text != " ").ToList();
         var body = letters.GroupBy(g => g.Size).OrderByDescending(g => g.Count()).Select(g => g.Key).FirstOrDefault(12);
@@ -101,6 +103,31 @@ public static class WordExport
         {
             BodySize = body, HeadingSizes = sizes, FirstNumber = start, BodyFont = latin, BodyAsianFont = Common(true) ?? "新細明體",
         }.Write(target, result);
+
+        List<Paragraph>[] RunningText(List<TextLine>[] lines, bool top)
+        {
+            var text = lines.Select(l => Paragraphs.Build(l, left, right)).ToArray();
+            var number = Repeating.MarkNumbers([.. text.Select((p, i) => (i, p))]);
+            // Word uses one numbering sequence and one template each for the first, even and odd pages.
+            // If even one value would be lost or repeated on the wrong page, leave these lines in the body.
+            var fits = number is null || start is null || number == start;
+            // The writer reuses the other side when a template is missing.
+            if (text.Length > 2 && (text[1].Count == 0) != (text[2].Count == 0)) fits = false;
+            for (var i = 3; fits && i < text.Length; i++)
+                fits = text[i].Select(p => p.Text).SequenceEqual(text[i - 2].Select(p => p.Text));
+            if (fits)
+            {
+                start ??= number;
+                return text;
+            }
+            for (var i = 0; i < lines.Length; i++)
+            {
+                segments[i].InsertRange(top ? 0 : segments[i].Count, lines[i].SelectMany(l => l.Parts));
+                text[i].Clear();
+            }
+            (left, right) = Edges(layouts, segments);
+            return text;
+        }
 
         string? Common(bool asian) => letters.Where(g => Letters.IsAsian(g.Text) == asian).GroupBy(g => g.Look.Font).OrderByDescending(g => g.Count()).Select(g => FontNames.Find(g.First().Look, asian)).FirstOrDefault();
     }

@@ -61,14 +61,15 @@ internal static partial class Repeating
         }
         return result;
 
-        // Support wide digits in explicit page labels without generalizing unrelated amounts.
+        // A page number can vary, but amounts, dates and other digits on the same line must still match.
         static string Key(TextLine line)
         {
-            var label = PageLabel.Match(line.Text);
+            var text = line.Text;
+            var label = PageLabel.Match(text);
+            if (!label.Success) label = BareNumber.Match(text);
             var counter = label.Groups[1].Success ? label.Groups[1] : label.Groups[2];
-            var key = Number.Replace(line.Text, m => m.Value.All(char.IsAsciiDigit)
-                || counter.Success && counter.Index == m.Index ? "#" : m.Value);
-            return $"{key}|{line.Baseline / 6:0}";
+            var key = counter.Success ? text.Remove(counter.Index, counter.Length) : text;
+            return $"{(counter.Success ? counter.Index : -1)}|{key}|{line.Baseline / 6:0}";
         }
 
         // Only an outer number repeating the explicit counter in the box is corroborated.
@@ -82,6 +83,9 @@ internal static partial class Repeating
 
     [GeneratedRegex(@"(?:^|[\t (（])(?:(?:Page|頁次|页次|頁碼|页码)(?:[ \t]+|[ \t]*[:：][ \t]*)([0-9０-９]+)|第[ \t]*([0-9０-９]+)[ \t]*[頁页])(?=$|[\t ,，/／)）共])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex PageLabel { get; }
+
+    [GeneratedRegex(@"^[ \t]*(?:([0-9]+)(?:[ \t]*(?:/|of)[ \t]*[0-9]+)?|[-–—][ \t]*([0-9]+)[ \t]*[-–—])[ \t]*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex BareNumber { get; }
 
     private static string Digits(string value) => value.All(char.IsAsciiDigit) ? value
         : new string([.. value.Select(c => c is >= '０' and <= '９' ? (char)(c - '０' + '0') : c)]);

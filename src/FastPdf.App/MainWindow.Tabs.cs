@@ -262,7 +262,13 @@ internal sealed partial class MainWindow
             for (var attempt = 0; ; attempt++)
             {
                 // A delayed load or password retry may now point at a different server.
-                if (tab.NeedsConnectionCheck || loading is null && !await Task.Run(() => RequestConnections.IsLocalFile(tab.Path)))
+                if (loading is null && !tab.NeedsConnectionCheck)
+                {
+                    // Show returns to callers that save the session while the link check is still in progress.
+                    tab.NeedsConnectionCheck = true;
+                    tab.NeedsConnectionCheck = !await Task.Run(() => RequestConnections.IsLocalFile(tab.Path));
+                }
+                if (tab.NeedsConnectionCheck)
                 {
                     if (!IsVisible) await WaitUntilShown();
                     if (!CanAskFor(tab) || !await MayConnectAsync(this, [tab.Path], () => CanAskFor(tab)))
@@ -323,6 +329,7 @@ internal sealed partial class MainWindow
                 if (tab is { View: not null, WhenOpen: { } next }) next();
             }
             tab.WhenOpen = null;
+            if (!fromStart && !tab.NeedsConnectionCheck && !tab.Temporary && !_windowClosed && _tabs.Contains(tab)) SaveState();
             if (tab.Document is not null && !tab.Temporary) _ = Inbox?.SeenAsync(tab.Path);
         }
     }

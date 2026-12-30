@@ -37,6 +37,34 @@ internal sealed partial class MainWindow
             dialog.Close();
             Expect(!await asking && window.CurrentTab == original, "Cancelling a connection did not stop the request.");
 
+            // A local drive can hide a link to a server. Check the session before and after refusing the open.
+            if (OperatingSystem.IsWindows())
+            {
+                var link = Path.Combine(folder, $"{Guid.NewGuid():N}.pdf");
+                File.CreateSymbolicLink(link, @"\\unused.invalid\docs\a.pdf");
+                try
+                {
+                    var blocked = window.OpenRequested(new OpenAction([new(link)]));
+                    void CheckSelection()
+                    {
+                        var lines = state.Snapshot([original, blocked], blocked);
+                        Expect(state.StartTab == original.Path && !lines.Any(l => l.EndsWith(link, StringComparison.OrdinalIgnoreCase)),
+                            "A pending or refused connection entered the saved session.");
+                    }
+                    CheckSelection();
+                    await Until(() => blocked.Problem is not null || window.OwnedWindows.Count != 0, "No question about the link.");
+                    var question = window.OwnedWindows.Single();
+                    Expect(question.Title == "要連線到網路位置嗎？", "The link did not ask about its server.");
+                    CheckSelection();
+                    question.Close();
+                    await blocked.Loading!.WaitAsync(TimeSpan.FromSeconds(10));
+                    Expect(blocked.Document is null && blocked.NeedsConnectionCheck, "The link was not refused.");
+                    CheckSelection();
+                    await window.CloseTabAsync(blocked);
+                }
+                finally { File.Delete(link); }
+            }
+
             // The drive changed after preloading, and another tab is active. Discard the old document
             // without waiting for a user answer. A cached document may have released its file already.
             var waiting = window.AddTab(first);
@@ -198,9 +226,10 @@ internal sealed partial class MainWindow
                 var visit = window.OpenRequested(new OpenAction([new(last)], Temporary: true));
                 Expect(visit.Temporary, "A temporary request did not make a temporary tab.");
                 open();
-                Expect(!visit.Temporary && session.Snapshot(window._tabs, visit).Contains($"tab\t{last}"),
-                    "A file the user opened stayed temporary.");
+                Expect(!visit.Temporary, "A file the user opened stayed temporary.");
                 await CheckPageAsync(visit, 0);
+                Expect(session.Snapshot(window._tabs, visit).Contains($"tab\t{last}") && session.CurrentTab == last,
+                    "An ordinary file was not remembered after the path check.");
                 window.Open(original.Path);
                 await window.CloseTabAsync(visit);
             }

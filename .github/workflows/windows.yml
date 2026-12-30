@@ -72,7 +72,13 @@ jobs:
           if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
             $options.ReferenceProgram = 'artifacts/reference/FastPdf/FastPdf.exe'
           }
+          # A previous result with the same name as a test file must survive the simultaneous starts.
+          New-Item -ItemType Directory -Path artifacts/results/many | Out-Null
+          $prior = 'artifacts/results/many/many-1.pdf'
+          Copy-Item -LiteralPath tests/FastPdf.Tests/fixtures/B.pdf -Destination $prior
+          $before = (Get-FileHash -LiteralPath $prior).Hash
           ./tools/check-windows.ps1 -Program artifacts/FastPdf/FastPdf.exe -Results artifacts/results @options
+          if ((Get-FileHash -LiteralPath $prior).Hash -ne $before) { throw 'An earlier result changed.' }
       - name: Drop attachments and bring tabs back
         shell: pwsh
         run: ./tools/check-drop.ps1 -Program (Resolve-Path artifacts/FastPdf/FastPdf.exe).Path -Results artifacts/results/drop
