@@ -9,7 +9,7 @@ internal sealed class LineFinder(InferenceSession session)
     private const float Ink = 0.3f, Sure = 0.5f;
     private const double Grow = 1.6;
 
-    public IReadOnlyList<Box> Find(ColorPicture picture)
+    public IReadOnlyList<Box> Find(ColorPicture picture, out bool more)
     {
         var least = Math.Min(picture.Width, picture.Height);
         var most = Math.Max(picture.Width, picture.Height);
@@ -33,7 +33,7 @@ internal sealed class LineFinder(InferenceSession session)
         using var input = OrtValue.CreateTensorValueFromMemory(data, [1, 3, height, width]);
         using var options = new RunOptions();
         using var output = session.Run(options, session.InputNames, [input], session.OutputNames);
-        return Boxes(output[0].GetTensorDataAsSpan<float>(), width, height)
+        return Boxes(output[0].GetTensorDataAsSpan<float>(), width, height, out more)
             .Select(b => new Box(b.X * stepX, b.Y * stepY, b.Width * stepX, b.Height * stepY, b.Angle)).ToArray();
     }
 
@@ -41,8 +41,9 @@ internal sealed class LineFinder(InferenceSession session)
     private static int Fit(double side) => Math.Max(32, (int)Math.Round(side / 32) * 32);
 
     /// <summary>One box for every connected area of the map, somewhat larger, because the map shows only the core of a line.</summary>
-    internal static List<Box> Boxes(ReadOnlySpan<float> map, int width, int height)
+    internal static List<Box> Boxes(ReadOnlySpan<float> map, int width, int height, out bool more, int most = MostLines)
     {
+        more = false;
         var ink = new bool[width * height];
         for (var y = 0; y < height; y++)
             for (var x = 0; x < width; x++)
@@ -51,9 +52,14 @@ internal sealed class LineFinder(InferenceSession session)
         var boxes = new List<Box>();
         var stack = new Stack<int>();
         var edge = new List<(int X, int Y)>();
-        for (var start = 0; start < ink.Length && boxes.Count < MostLines; start++)
+        for (var start = 0; start < ink.Length; start++)
         {
             if (!ink[start]) continue;
+            if (boxes.Count == most)
+            {
+                more = true;
+                break;
+            }
             edge.Clear();
             ink[start] = false;
             stack.Push(start);
@@ -80,8 +86,8 @@ internal sealed class LineFinder(InferenceSession session)
             }
             var box = SmallestBox(edge);
             if (Math.Min(box.Width, box.Height) < 4 || Mean(map, width, height, box) < Sure) continue;
-            var more = box.Width * box.Height * Grow / (box.Width + box.Height);
-            boxes.Add(box with { Width = box.Width + more, Height = box.Height + more });
+            var grown = box.Width * box.Height * Grow / (box.Width + box.Height);
+            boxes.Add(box with { Width = box.Width + grown, Height = box.Height + grown });
         }
         return boxes;
     }

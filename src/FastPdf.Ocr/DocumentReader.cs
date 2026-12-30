@@ -3,7 +3,15 @@ using FastPdf.Engine;
 namespace FastPdf.Ocr;
 
 /// <summary>What reading a document gave. Pages count from 0.</summary>
-public sealed record ReadResult(int PagesRead, int Characters, IReadOnlyList<int> NothingFound, IReadOnlyList<int> Unsure);
+public sealed record ReadResult(int PagesRead, int Characters, IReadOnlyList<int> NothingFound, IReadOnlyList<int> Unsure)
+{
+    /// <summary>Pages with lines that were too unsure to add, and how many lines those are together.</summary>
+    public IReadOnlyList<int> LeftOut { get; init; } = [];
+    public int LinesLeftOut { get; init; }
+
+    /// <summary>Pages that have more lines than are looked for.</summary>
+    public IReadOnlyList<int> Unfinished { get; init; } = [];
+}
 
 /// <summary>Reads the pages of a document and puts the text into it.</summary>
 public static class DocumentReader
@@ -13,23 +21,16 @@ public static class DocumentReader
 
     public static async Task<ReadResult> ReadAsync(PdfDocument document, IReadOnlyList<int> pages, IProgress<int>? progress = null, CancellationToken ct = default)
     {
+        // Taken before the first page is painted: the text belongs to the pages as they are now.
+        var revision = await document.GetRevisionAsync(ct).ConfigureAwait(false);
         using var reader = await Task.Run(() => new PageReader(), ct).ConfigureAwait(false);
-        var read = new List<(int Page, IReadOnlyList<ReadLine> Lines)>();
-        var nothing = new List<int>();
-        var unsure = new List<int>();
+        var texts = new List<(int Page, PageText Text)>();
         for (var i = 0; i < pages.Count; i++)
         {
             ct.ThrowIfCancellationRequested();
             var (pixels, width, height, scale) = await document.PaintForReadingAsync(pages[i], ct).ConfigureAwait(false);
-        // Taken before the first page is painted: the text belongs to the pages as they are now.
-        var revision = await document.GetRevisionAsync(ct).ConfigureAwait(false);
-            var lines = await Task.Run(() => reader.Read(new ColorPicture(pixels, width, height), ct), ct).ConfigureAwait(false);
-            if (lines.Count == 0) nothing.Add(pages[i]);
-            else
-            {
-                read.Add((pages[i], lines.Select(l => l.Scale(1 / scale)).ToArray()));
-                if (lines.Sum(l => l.Sure * l.Characters.Count) / lines.Sum(l => l.Characters.Count) < SureEnough) unsure.Add(pages[i]);
-            }
+            var text = await Task.Run(() => reader.ReadPage(new ColorPicture(pixels, width, height), ct), ct).ConfigureAwait(false);
+            texts.Add((pages[i], text with { Lines = [.. text.Lines.Select(l => l.Scale(1 / scale))] }));
             progress?.Report(i + 1);
         }
         var read = texts.Where(t => t.Text.Lines.Count > 0).Select(t => (t.Page, t.Text.Lines)).ToArray();

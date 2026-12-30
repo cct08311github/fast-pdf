@@ -548,7 +548,7 @@ internal sealed partial class MainWindow
         if (await EditableAsync() is not { Document: { } document, View: { } view } tab) return;
         if (await new ReadScansWindow(document, view.CurrentPage).ShowDialog<ReadResult?>(this) is not { } result) return;
         if (result.PagesRead > 0) Edited(tab, new PageChange(view.CurrentPage, true));
-        await Dialogs.ShowAsync(this, result.PagesRead > 0 ? "辨識完成" : "沒有找到文字", ReadScansWindow.Describe(result));
+        await Dialogs.ShowAsync(this, result.PagesRead > 0 ? "辨識完成" : ScanNotes.IsUnread(result) ? "沒有加入文字" : "沒有找到文字", ReadScansWindow.Describe(result));
     }
 
     /// <summary>Reads pages without asking.</summary>

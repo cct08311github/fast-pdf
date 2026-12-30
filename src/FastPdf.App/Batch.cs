@@ -111,11 +111,11 @@ internal static class Batch
             if (work == BatchWork.ReadScans)
             {
                 if (result is null) return "每一頁都已經有文字";
-                if (result.PagesRead == 0) return "沒有找到可以辨識的文字";
+                if (result.PagesRead == 0) return ScanNotes.Nothing(result, WordWindow.Names);
                 await document.SaveAsAsync(draft, overwrite: false);
             }
             if (result is { PagesRead: > 0 }) note = $"，辨識 {result.PagesRead} 頁";
-            if (result is { Unsure.Count: > 0 }) note += $"，第 {WordWindow.Names(result.Unsure)} 頁字跡不清楚";
+            if (result is not null) note += ScanNotes.Gaps(result, WordWindow.Names);
             if (work == BatchWork.ReadScans) return $"完成{note}{signed}";
         }
         working("轉成 Word…");
