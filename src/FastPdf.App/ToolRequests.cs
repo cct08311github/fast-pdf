@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Threading.Channels;
 using Fast.Protocol;
 
@@ -23,9 +24,19 @@ internal sealed class ToolRequests : IReceiver
     public static string Capabilities() =>
         Format.Capabilities(FastProgram.FastPdf, typeof(ToolRequests).Assembly.GetName().Version!.ToString(3), Actions);
 
-    public bool Offers(string action) => Array.IndexOf(Actions, action) >= 0;
+    public static bool Offers(string action) => Array.IndexOf(Actions, action) >= 0;
 
-    public ValueTask<Answer> Take(Request request) => new(Enqueue(request.Action));
+    // A failed exchange ends this launch. Only unexpected errors warrant a local startup diagnostic.
+    internal static int ReadFailure(Exception error, Action<Exception> fatal)
+    {
+        if (error is not (Win32Exception or UnauthorizedAccessException or IOException)) fatal(error);
+        return 2;
+    }
+
+    bool IReceiver.Offers(string action) => Offers(action);
+
+    // FastPdf never needs to identify a foreground window by the caller's process id.
+    public ValueTask<Answer> Take(Request request, int caller) => new(Enqueue(request.Action));
 
     /// <summary>Use the early drawing path or the queue, never both for the same request.</summary>
     internal (Answer Answer, string? FirstFile) PrepareStart(RequestAction action, Func<string, bool> isLocal) =>

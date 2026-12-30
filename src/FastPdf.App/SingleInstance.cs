@@ -17,16 +17,12 @@ internal sealed partial class SingleInstance : IDisposable
 
     /// <summary>Null means this process should open a window. Only a checked request can reach it.</summary>
     [SupportedOSPlatform("windows")]
-    public int? Start(string[] files, bool requested)
+    public int? Start(string[] files, StandardRequest? input)
     {
-        StandardRequest? input = null;
         try
         {
-            if (requested)
+            if (input is not null)
             {
-                var (request, result) = StandardRequest.Read(FastProgram.FastPdf, Requests.Offers);
-                if (request is null) return result;
-                input = request;
                 // Reserve the first request before other callers can reach the server.
                 var (answer, first) = Requests.PrepareStart(input.Request.Action, RequestConnections.IsLocalFile);
                 if (answer.Code != Code.Taken)
@@ -49,7 +45,6 @@ internal sealed partial class SingleInstance : IDisposable
                 input.Reply(new Answer(Code.Busy));
                 return 0;
             }
-            if (requested) return 2;
             // A raised process cannot be a client either. A regular double-click can still open its own window.
             if (e is UnauthorizedAccessException || Environment.ProcessPath is not { } program) return null;
             var action = ToolRequests.FromFiles(files);
