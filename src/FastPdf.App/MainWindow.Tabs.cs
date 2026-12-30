@@ -273,6 +273,9 @@ internal sealed partial class MainWindow
     private async Task LoadAsync(DocTab tab, EarlyLoad? loading)
     {
         var fromStart = loading is not null;
+        // A background check may still be pending. A fresh open checks the path itself, even if
+        // the user switches away. A discarded preload below still requires a foreground decision.
+        var checkLocalPath = loading is null;
         tab.IsLoading = true;
         tab.Clock.Restart();
         LastFirstPageMs = null;
@@ -291,7 +294,7 @@ internal sealed partial class MainWindow
             for (var attempt = 0; ; attempt++)
             {
                 // A delayed load or password retry may now point at a different server.
-                if (loading is null && !tab.NeedsConnectionCheck)
+                if (checkLocalPath)
                 {
                     // Show returns to callers that save the session while the link check is still in progress.
                     tab.NeedsConnectionCheck = true;
@@ -316,6 +319,7 @@ internal sealed partial class MainWindow
                 catch (PdfOpenException e) when (e.Error == OpenError.Password)
                 {
                     loading = null;
+                    checkLocalPath = true;
                     if (!IsVisible) await WaitUntilShown();
                     await WaitToReceiveAsync();
                     password = CanAskFor(tab) ? await Dialogs.AskPasswordAsync(this, tab.Name, attempt > 0) : null;

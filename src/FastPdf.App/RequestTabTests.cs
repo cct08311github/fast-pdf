@@ -49,6 +49,20 @@ internal sealed partial class MainWindow
                 }
                 finally { File.Delete(link); }
 
+                // Select a local tab while its background path check is pending, then leave it at once.
+                window.OpenFiles([original.Path, last]);
+                var switching = window.Find(last)!;
+                Expect(switching.Loading is null, "The second file was opened before selection.");
+                switching.NeedsConnectionCheck = true; // Also exercise the race if the disk check has already finished.
+                window.SelectTab(switching);
+                window.SelectTab(original);
+                await switching.Loading!.WaitAsync(TimeSpan.FromSeconds(10));
+                Expect(switching.Document is not null && switching.Problem is null && !switching.NeedsConnectionCheck
+                    && window.CurrentTab == original && window.OwnedWindows.Count == 0
+                    && new AppState().Snapshot([original, switching], original).Contains($"tab\t{last}"),
+                    "A quick tab switch blocked a local file or lost it from the session.");
+                await window.CloseTabAsync(switching);
+
                 async Task RefuseAsync(bool background)
                 {
                     window.OpenRequested(background ? new OpenAction([new(original.Path), new(link), new(last)]) : new OpenAction([new(link)]));
