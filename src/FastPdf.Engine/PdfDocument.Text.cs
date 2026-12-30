@@ -214,7 +214,7 @@ public sealed partial class PdfDocument
     private T WithText<T>(int pageIndex, Func<nint, nint, T> work) => WithPage(pageIndex, page =>
     {
         var text = Native.FPDFText_LoadPage(page);
-        if (text == 0) throw new InvalidOperationException($"The text of page {pageIndex + 1} is damaged.");
+        if (text == 0) throw new DamagedPageException($"The text of page {pageIndex + 1} is damaged.");
         try { return work(page, text); }
         finally { Native.FPDFText_ClosePage(text); }
     });

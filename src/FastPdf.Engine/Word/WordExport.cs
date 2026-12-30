@@ -11,10 +11,18 @@ public static class WordExport
 {
     private const double DotsPerPoint = 200 / 72.0;
 
-    public static async Task<WordExportResult> SaveAsync(PdfDocument document, IReadOnlyList<int> pages, Stream target, IProgress<int>? progress = null, CancellationToken ct = default)
+    // Pictures and writing take long, so nothing here may return to the thread of the caller's window.
+    public static Task<WordExportResult> SaveAsync(PdfDocument document, IReadOnlyList<int> pages, Stream target, IProgress<int>? progress = null, CancellationToken ct = default) =>
+        Task.Run(() => ExportAsync(document, pages, target, progress, ct), ct);
+
+    private static async Task<WordExportResult> ExportAsync(PdfDocument document, IReadOnlyList<int> pages, Stream target, IProgress<int>? progress, CancellationToken ct)
     {
         if (!document.CanCopyText) throw new InvalidOperationException("這份 PDF 不允許複製文字。");
+        if (pages.Count == 0) throw new InvalidOperationException("沒有選擇任何頁面。");
         await document.LoadPageSizesAsync(ct);
+        foreach (var index in pages)
+            if (Math.Max(document.PageSizes[index].Width, document.PageSizes[index].Height) > DocxWriter.MostPoints)
+                throw new InvalidOperationException($"第 {index + 1} 頁超過 Word 的頁面上限（邊長 55.88 公分），這份文件無法轉成 Word。");
         var layouts = new List<PageLayout>();
         var pictures = new List<List<Picture>>();
         var (scanned, damaged) = (new List<int>(), new List<int>());
@@ -36,10 +44,15 @@ public static class WordExport
                     }
                     else (layout, found) = await ReadAsync(document, index, ct);
                 }
-                catch (InvalidOperationException)
+                catch (DamagedPageException)
                 {
                     (layout, found) = (new PageLayout(document.PageSizes[index], [], [], [], [], [], 0), []);
                     damaged.Add(index);
+                }
+                // Anything else is our failure or a limit. An empty page would pass it off as done.
+                catch (InvalidOperationException e)
+                {
+                    throw new InvalidOperationException($"第 {index + 1} 頁無法轉換：{e.Message}", e);
                 }
                 if (layout.Glyphs.Count < 5 && found.Sum(p => p.Area.Width * p.Area.Height) > layout.Size.Width * layout.Size.Height * 0.4) scanned.Add(index);
                 count += found.Count;
@@ -58,7 +71,8 @@ public static class WordExport
         }
         document.ThrowIfIncomplete();
         if (damaged.Count == pages.Count) throw new InvalidOperationException("這些頁面已經損壞，讀不出內容。");
-        await Task.Run(() => Write(layouts, pictures, target), ct);
+        ct.ThrowIfCancellationRequested();
+        Write(layouts, pictures, target);
         ct.ThrowIfCancellationRequested();
         document.ThrowIfIncomplete();
         return new WordExportResult(pages.Count, scanned, damaged, count);
@@ -74,18 +88,21 @@ public static class WordExport
             // Text in a drawing is part of its picture.
             if (withText) layout = layout with { Glyphs = [.. layout.Glyphs.Where(g => !(g.X > area.X && g.X < area.X + area.Width && g.Baseline > area.Y && g.Baseline < area.Y + area.Height + 1))] };
         }
+        PageRect[] covers = [.. layout.Images.Select(i => i.Bounds), .. layout.Drawings];
         return (layout with { Glyphs = [.. layout.Glyphs.Select((g, i) =>
         {
             if ((i & 255) == 0) ct.ThrowIfCancellationRequested();
-            return Behind(g, layout.Fills);
+            return Behind(g, layout.Fills, covers);
         }).Where(g => g.Look.Back != g.Look.Color)] }, found);
     }
 
-    private static Glyph Behind(Glyph glyph, IReadOnlyList<(PageRect Area, PdfColor Color)> fills)
+    private static Glyph Behind(Glyph glyph, IReadOnlyList<(PageRect Area, PdfColor Color)> fills, PageRect[] covers)
     {
         const int light = 215;
         double x = (glyph.X + glyph.Right) / 2, y = glyph.Baseline - glyph.Size * 0.3;
         var fill = fills.LastOrDefault(f => f.Area.X <= x && f.Area.X + f.Area.Width >= x && f.Area.Y <= y && f.Area.Y + f.Area.Height >= y);
+        // On a picture or shape, in front of the fill or in an order that is not known, the letters may well be seen.
+        if (glyph.Look.Color == fill.Color && covers.Any(c => c.X <= x && c.X + c.Width >= x && c.Y <= y && c.Y + c.Height >= y)) return glyph;
         // Letters in the colour of what is behind them cannot be seen, and are left out later.
         return fill.Area.Width > 0 && (glyph.Look.Color is { R: > light, G: > light, B: > light } || glyph.Look.Color == fill.Color) ? glyph with { Look = glyph.Look with { Back = fill.Color } } : glyph;
     }

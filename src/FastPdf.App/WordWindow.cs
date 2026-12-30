@@ -84,7 +84,8 @@ internal sealed class WordWindow : ToolWindow
         }
         catch
         {
-            File.Delete(draft);
+            // A draft that cannot be removed must not hide why the conversion failed.
+            Batch.Remove(draft);
             throw;
         }
     }

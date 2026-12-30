@@ -16,6 +16,9 @@ public readonly record struct RenderArea(int PageWidth, int PageHeight, int X, i
 
 public enum OpenError { File, Format, Password, Security, TooLarge, Other }
 
+/// <summary>The page itself cannot be read. Other failures must not be taken for this one.</summary>
+internal sealed class DamagedPageException(string message) : InvalidOperationException(message);
+
 public sealed class PdfOpenException(OpenError error, Exception? inner = null)
     : Exception($"Cannot open the PDF: {error}", inner)
 {
@@ -283,7 +286,7 @@ public sealed partial class PdfDocument
         if (page == 0)
             throw _failedReads != failures
                 ? new IOException("檔案讀不到。", _source.LastError)
-                : new InvalidOperationException($"Page {index + 1} is damaged.");
+                : new DamagedPageException($"Page {index + 1} is damaged.");
         if (_form != 0) Native.FORM_OnAfterLoadPage(page, _form);
         try
         {

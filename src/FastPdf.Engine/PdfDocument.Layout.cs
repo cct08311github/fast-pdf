@@ -372,7 +372,7 @@ public sealed partial class PdfDocument
         PdfWorker.Shared.RunAsync(PdfPriority.Print, () => WithPage(pageIndex, page =>
         {
             const double mostSide = 16_000;
-            if (!double.IsFinite(area.X + area.Y + area.Width + area.Height)) throw new InvalidOperationException("The picture has no usable place.");
+            if (!double.IsFinite(area.X + area.Y + area.Width + area.Height)) throw new InvalidOperationException("頁面上的圖片位置無法使用。");
             dotsPerPoint = Math.Min(dotsPerPoint, Math.Min(Math.Sqrt(MaxPicturePixels / Math.Max(1, area.Width * area.Height)), mostSide / Math.Max(1, Math.Max(area.Width, area.Height))));
             int width = Math.Max(1, (int)Math.Ceiling(area.Width * dotsPerPoint)), height = Math.Max(1, (int)Math.Ceiling(area.Height * dotsPerPoint));
             var pixels = new byte[width * height * 4];
@@ -390,7 +390,7 @@ public sealed partial class PdfDocument
                 fixed (byte* p = pixels)
                 {
                     var bitmap = Native.FPDFBitmap_CreateEx(width, height, Native.BitmapBgra, p, width * 4);
-                    if (bitmap == 0) throw new InvalidOperationException("The picture could not be made.");
+                    if (bitmap == 0) throw new InvalidOperationException("無法建立頁面的圖片。");
                     try
                     {
                         Native.FPDFBitmap_FillRect(bitmap, 0, 0, width, height, 0xFFFFFFFF);
