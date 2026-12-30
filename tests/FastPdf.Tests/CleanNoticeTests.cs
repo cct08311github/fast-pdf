@@ -53,6 +53,29 @@ public sealed class CleanNoticeTests : IDisposable
         [.. (await doc.SearchPageAsync(page, text)).Hits.SelectMany(h => h.Rects).Select(r => new RedactionArea(page, r))];
 
     [Theory]
+    [InlineData("BT /F 10 Tf 2 5 Td (\0A\0B) Tj ET")]
+    [InlineData("BT /F 10 Tf 2 5 Td (x\\() Tj ET")]
+    public async Task Words_in_an_unusual_string_of_a_drawing_are_listed(string drawing)
+    {
+        var doc = await Open([new(Line("plain words"), "20 0 R")], (20, Annot("Stamp", "/AP << /N 21 0 R >>")), Drawing(21, drawing));
+        Assert.Contains(SearchGapReason.FieldsOrNotes, (await doc.FindPersonalDataAsync(0)).Gaps);
+        await doc.CloseAsync();
+    }
+
+    [Theory]
+    [InlineData(2, false)]
+    [InlineData(12, true)]
+    public async Task A_page_with_too_much_drawing_in_its_notes_is_listed(int count, bool listed)
+    {
+        // Lines only, some 200,000 characters that all of the boxes share.
+        var lines = string.Concat(Enumerable.Repeat("0 0 190 20 re S\n", 12_500));
+        var more = Enumerable.Range(30, count).Select(n => (n, Annot("Square", "/AP << /N 21 0 R >>"))).Append(Drawing(21, lines)).ToArray();
+        var doc = await Open([new(Line("plain words"), string.Join(' ', Enumerable.Range(30, count).Select(n => $"{n} 0 R")))], more);
+        Assert.Equal(listed ? [SearchGapReason.FieldsOrNotes] : [], await doc.FindUnsearchedAsync(0));
+        await doc.CloseAsync();
+    }
+
+    [Theory]
     [InlineData("field")]
     [InlineData("choice")]
     [InlineData("free text")]

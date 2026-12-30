@@ -149,4 +149,54 @@ public sealed class FormUndoTests : IDisposable
         }
         finally { await doc.CloseAsync(); }
     }
+
+    private static async Task ChooseUndoRedo(PdfDocument doc, int[] chosen)
+    {
+        var original = await Field(doc, "t");
+        await doc.SetFieldOptionsAsync(original, chosen);
+        async Task IsChosen() => Assert.Equal(chosen, (await Field(doc, "t")).Selected);
+        async Task IsOriginal()
+        {
+            var now = await Field(doc, "t");
+            Assert.Equal(original.Value, now.Value);
+            Assert.Equal(original.Selected, now.Selected);
+        }
+        await IsChosen();
+        await doc.UndoAsync();
+        await IsOriginal();
+        await doc.RedoAsync();
+        await IsChosen();
+        await doc.UndoAsync();
+        await IsOriginal();
+        Assert.False(doc.CanUndo);
+    }
+
+    [Theory]
+    [InlineData("/FT /Ch", new[] { 1 })]
+    [InlineData("/FT /Ch /Ff 2097152", new[] { 0, 1 })]
+    public async Task A_list_value_that_is_not_an_option_comes_back(string field, int[] chosen)
+    {
+        var doc = await OpenOne($"{field} /T (t) /Opt [(a) (b)] /V (zz)");
+        try
+        {
+            Assert.Equal(("zz", 0), ((await Field(doc, "t")).Value, (await Field(doc, "t")).Selected.Count));
+            await ChooseUndoRedo(doc, chosen);
+        }
+        finally { await doc.CloseAsync(); }
+    }
+
+    [Theory]
+    [InlineData("/Opt [(a) (b)]")]
+    [InlineData("/Opt [(a) (b)] /V (a)")]
+    [InlineData("/Opt [[(x) (a)] [(y) (b)]] /V (x)")]
+    public async Task A_list_value_that_can_be_chosen_again_is_changed_in_the_open_file(string field)
+    {
+        var doc = await OpenOne($"/FT /Ch /T (t) {field}");
+        try
+        {
+            await ChooseUndoRedo(doc, [1]);
+            Assert.Equal(1, Versions(doc));
+        }
+        finally { await doc.CloseAsync(); }
+    }
 }
