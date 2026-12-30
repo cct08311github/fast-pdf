@@ -14,7 +14,7 @@ namespace FastPdf.App;
 internal sealed partial class MainWindow
 {
     /// <summary>
-    /// The open card or box. Keep stores what it holds, and Remove deletes what it is about; both run after it is closed.
+    /// Keep the control (including its text and handlers) until the change has succeeded.
     /// </summary>
     private sealed record Editing(DocTab Tab, Control Card, Func<Task> Keep, Func<Task>? Remove = null);
 
@@ -22,9 +22,10 @@ internal sealed partial class MainWindow
     private readonly TextBlock _editHint = Look.Label();
     private readonly Border _editBar;
     private Editing? _editing;
+    private TaskCompletionSource<bool>? _committing;
 
     /// <summary>The card or box that is open.</summary>
-    public Control? OpenCard => _editing?.Card;
+    public Control? OpenCard => _committing is null ? _editing?.Card : null;
 
     /// <summary>The last press on a page closed a card. With tools that put something new on the page, that is all it does.</summary>
     private bool _clickEndedCard;
@@ -34,8 +35,7 @@ internal sealed partial class MainWindow
     /// <summary>False when the user went to another tab in the meantime. A card that is still open is finished first.</summary>
     private bool Open(Editing editing, Rect anchor, bool exactly = false)
     {
-        if (_current != editing.Tab) return false;
-        if (_editing is not null) _ = RunSafely(FinishEditorAsync);
+        if (_current != editing.Tab || _editing is not null) return false;
         _editing = editing;
         var card = editing.Card;
         if (card is Card { } own)
@@ -63,6 +63,12 @@ internal sealed partial class MainWindow
 
     private void CloseCard()
     {
+        if (_committing is not null) return;
+        DismissCard();
+    }
+
+    private void DismissCard()
+    {
         if (_editing is not { } editing) return;
         _editing = null;
         _body.Children.Remove(editing.Card);
@@ -73,18 +79,46 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>Closes the card and keeps what was typed.</summary>
-    public async Task FinishEditorAsync()
-    {
-        if (_editing is not { } editing) return;
-        CloseCard();
-        await editing.Keep();
-    }
+    public Task FinishEditorAsync() => CommitEditorAsync(remove: false);
 
-    public async Task RemoveEditedAsync()
+    public Task RemoveEditedAsync() => CommitEditorAsync(remove: true);
+
+    private async Task CommitEditorAsync(bool remove)
     {
-        if (_editing is not { Remove: { } remove }) return;
-        CloseCard();
-        await remove();
+        if (_committing is { } pending)
+        {
+            // Save, close and another click must all observe the same outcome.
+            if (!await pending.Task || _editing is not null) throw new OperationCanceledException();
+            return;
+        }
+        if (_editing is not { } editing || (remove ? editing.Remove : editing.Keep) is not { } work) return;
+        var done = _committing = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var kept = false;
+        try
+        {
+            editing.Card.IsVisible = false;
+            await work();
+            if (_editing != editing) throw new OperationCanceledException();
+            DismissCard();
+            kept = true;
+        }
+        catch
+        {
+            // Even a synchronous failure can have started in Show, just before it switches tabs.
+            await Task.Yield();
+            if (_editing == editing && _tabs.Contains(editing.Tab))
+            {
+                if (_current != editing.Tab) Show(editing.Tab);
+                editing.Card.IsVisible = true;
+                editing.Card.Focus();
+            }
+            throw;
+        }
+        finally
+        {
+            _committing = null;
+            done.SetResult(kept);
+        }
     }
 
     // Changes
@@ -204,6 +238,7 @@ internal sealed partial class MainWindow
     public async Task EditAtAsync(DocTab tab, int page, Point at)
     {
         var ended = _clickEndedCard;
+        if (_editing is not null) await FinishEditorAsync();
         await IdleAsync();
         if (tab is not { Document: { } document, View: { } view } || _current != tab) return;
         var tool = view.EditTool;
@@ -262,12 +297,13 @@ internal sealed partial class MainWindow
             catch (ContentChangeException e)
             {
                 ProblemLog.Report(ProblemStage.Tool, e);
-                if (await Dialogs.ConfirmAsync(this, "這一行不能直接修改", $"{e.Message}\n\n要改用「遮蓋再重打」嗎？會蓋住這一行，再放上你輸入的文字。", "遮蓋再重打", "取消") && _tabs.Contains(tab))
-                {
-                    // Going to another tab may have been what finished this card.
-                    if (_current != tab) Show(tab);
-                    await CoverAsync(tab, line.Page, Around(line.Bounds), text);
-                }
+                if (!await Dialogs.ConfirmAsync(this, "這一行不能直接修改", $"{e.Message}\n\n要改用「遮蓋再重打」嗎？會蓋住這一行，再放上你輸入的文字。", "遮蓋再重打", "取消") ||
+                    tab.Document is not { } document || !_tabs.Contains(tab)) throw new OperationCanceledException();
+                var cover = await PrepareCoverAsync(document, line.Page, Around(line.Bounds), text);
+                if (!_tabs.Contains(tab)) throw new OperationCanceledException();
+                if (_current != tab) Show(tab);
+                DismissCard();
+                OpenPlaced(tab, cover, null);
             }
         }, () => Change("")), view.ToScreen(line.Page, line.Bounds))) return;
         view.ShowSpot(line.Page, line.Bounds);
@@ -377,6 +413,12 @@ internal sealed partial class MainWindow
     public async Task CoverAsync(DocTab tab, int page, PageRect area, string? text = null)
     {
         if (tab is not { Document: { } document }) return;
+        var cover = await PrepareCoverAsync(document, page, area, text);
+        if (_current == tab && tab.Document == document) OpenPlaced(tab, cover, null);
+    }
+
+    private async Task<PlacedText> PrepareCoverAsync(PdfDocument document, int page, PageRect area, string? text)
+    {
         var lines = (await document.GetContentAsync(page)).Lines
             .Where(l => l.Bounds.Y + l.Bounds.Height / 2 is var middle && middle > area.Y && middle < area.Y + area.Height &&
                         l.Bounds.X < area.X + area.Width && l.Bounds.X + l.Bounds.Width > area.X).OrderBy(l => l.Bounds.Y).ThenBy(l => l.Bounds.X).ToArray();
@@ -407,7 +449,7 @@ internal sealed partial class MainWindow
         // New words stand where the old ones stood.
         var top = like is not null && like.Baseline > like.Bounds.Y && like.Baseline < like.Bounds.Y + like.Bounds.Height * 1.3
             ? like.Baseline - area.Y - Fonts.FirstBaseline * size : Math.Max(0, (area.Height - Fonts.LineHeight * size) / 2);
-        OpenPlaced(tab, new PlacedText(page, "", area, text ?? "", size, like?.Color ?? new PdfColor(0, 0, 0), await BackgroundAsync(document, page, area), bold, top), null);
+        return new PlacedText(page, "", area, text ?? "", size, like?.Color ?? new PdfColor(0, 0, 0), await BackgroundAsync(document, page, area), bold, top);
     }
 
     /// <summary>The most common color of an area, which is the paper and not the letters.</summary>

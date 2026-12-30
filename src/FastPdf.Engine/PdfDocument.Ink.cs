@@ -10,11 +10,17 @@ public sealed partial class PdfDocument
 {
     private const int MaxInkPoints = 200_000;
 
+    /// <summary>Validate the whole page before separating it into the units that can be kept and undone.</summary>
+    public static IEnumerable<IGrouping<(PdfColor Color, double Width), InkStroke>> InkGroups(IReadOnlyList<InkStroke> strokes)
+    {
+        if (strokes.Sum(s => (long)s.Points.Count) > MaxInkPoints) throw new InvalidOperationException("這一頁畫的線條太多，無法存進 PDF。");
+        return strokes.Where(s => s.Points.Count > 0).GroupBy(s => (s.Color, s.Width));
+    }
+
     /// <summary>Puts lines that were drawn by hand on a page, as one annotation for every color and width.</summary>
     public async Task AddInkAsync(int pageIndex, IReadOnlyList<InkStroke> strokes, string author)
     {
-        if (strokes.Sum(s => (long)s.Points.Count) > MaxInkPoints) throw new InvalidOperationException("這一頁畫的線條太多，無法存進 PDF。");
-        foreach (var group in strokes.Where(s => s.Points.Count > 0).GroupBy(s => (s.Color, s.Width)))
+        foreach (var group in InkGroups(strokes))
             await EditAsync(pageIndex, page =>
             {
                 var lines = group.Select(s => s.Points.Select(p => ToPage(page, pageIndex, p)).Select(p => new FsPointF { X = (float)p.X, Y = (float)p.Y }).ToArray()).ToArray();

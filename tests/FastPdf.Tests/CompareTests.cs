@@ -105,19 +105,21 @@ public sealed class CompareTests(ITestOutputHelper output)
                 else b.RemoveRange(at, Math.Min(count, b.Count - at));
             }
             var hunks = Differ.Compare([.. a], [.. b], (isNew, at) => at % 3, TestContext.Current.CancellationToken);
-            var made = new List<int>();
-            var (x, y) = (0, 0);
-            foreach (var h in hunks)
-            {
-                Assert.True(h.A0 >= x && h.B0 >= y && h.A1 >= h.A0 && h.B1 >= h.B0 && h.A1 + h.B1 > h.A0 + h.B0);
-                Assert.Equal(h.A0 - x, h.B0 - y);
-                made.AddRange(a[x..h.A0]);
-                made.AddRange(b[h.B0..h.B1]);
-                (x, y) = (h.A1, h.B1);
-            }
-            made.AddRange(a[x..]);
-            Assert.Equal(b, made);
+            VerifyEdits([.. a], [.. b], hunks);
         }
+    }
+
+    private static void VerifyEdits(int[] a, int[] b, List<Hunk> hunks)
+    {
+        var (x, y) = (0, 0);
+        foreach (var h in hunks)
+        {
+            Assert.True(h.A0 >= x && h.B0 >= y && h.A1 >= h.A0 && h.B1 >= h.B0 && h.A1 + h.B1 > h.A0 + h.B0);
+            Assert.Equal(h.A0 - x, h.B0 - y);
+            Assert.True(a.AsSpan(x, h.A0 - x).SequenceEqual(b.AsSpan(y, h.B0 - y)));
+            (x, y) = (h.A1, h.B1);
+        }
+        Assert.True(a.AsSpan(x).SequenceEqual(b.AsSpan(y)));
     }
 
     [Theory]
@@ -142,9 +144,12 @@ public sealed class CompareTests(ITestOutputHelper output)
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var hunks = Differ.Compare(a, b, null, TestContext.Current.CancellationToken);
         output.WriteLine($"{hunks.Count} changes, {clock.ElapsedMilliseconds} ms");
-        var other = Differ.Compare(a, [.. a.Reverse()], null, TestContext.Current.CancellationToken);
+        int[] reversed = [.. a.Reverse()];
+        var other = Differ.Compare(a, reversed, null, TestContext.Current.CancellationToken);
         output.WriteLine($"{other.Count} changes, {clock.ElapsedMilliseconds} ms");
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(30));
+        VerifyEdits(a, b, hunks);
+        VerifyEdits(a, reversed, other);
     }
 
     private Task<ComparisonResult> CompareEdges(int y, string oldFirst, string oldLast, string newFirst, string newLast) =>
@@ -249,7 +254,8 @@ public sealed class CompareTests(ITestOutputHelper output)
         var page = new PageWords([], []);
         for (var i = 0; i < lines.Length; i++)
         {
-            page.Lines.Add(new WordLine(page.Words.Count, i == lines.Length - 1 ? 800 : 40 + i * 20));
+            if (lines[i].Length == 0) continue;
+            page.Lines.Add(new WordLine(page.Words.Count, i > 0 && i == lines.Length - 1 ? 800 : 40 + i * 20));
             foreach (var word in lines[i].Split(' ')) page.Words.Add(new PageWord(word, 0, 0));
         }
         return page;
@@ -525,6 +531,54 @@ public sealed class CompareTests(ITestOutputHelper output)
         (string, string)[] b = [("Cover", ""), ("Intro", ""), ("Index", ""), ("Alpha", "1"), ("Beta Delta", "2")];
         Assert.Empty((await CompareEdges(32, a, b)).Differences);
         Assert.Empty((await CompareEdges(32, b, a)).Differences);
+    }
+
+    [Theory]
+    [InlineData("Guide", "Guide")]
+    [InlineData("Page 1", "Page 2")]
+    public async Task A_whole_run_after_a_new_cover_is_preserved_when_body_text_changes(string first, string second)
+    {
+        (string, string)[] a = [("A", first), ("B", second)];
+        (string, string)[] b = [("Cover", ""), ("A", first), ("C", second)];
+        foreach (var (left, right) in new[] { (a, b), (b, a) })
+        {
+            var changes = (await CompareEdges(800, left, right)).Differences;
+            Assert.NotEmpty(changes);
+            Assert.Contains(changes, d => d.OldText.Contains("Cover") || d.NewText.Contains("Cover"));
+            Assert.DoesNotContain(changes, d => d.IsEdge || d.OldText.Contains(first) || d.NewText.Contains(first)
+                || d.OldText.Contains(second) || d.NewText.Contains(second));
+        }
+    }
+
+    [Fact]
+    public async Task A_literal_hash_is_not_a_page_number()
+    {
+        var result = await CompareEdges(32, "Page #", "Page #", "Page 1", "Page 2");
+        var difference = Assert.Single(result.Differences);
+        Assert.True(difference.IsEdge);
+        Assert.Equal(("Page #", "Page 1"), (difference.OldText, difference.NewText));
+    }
+
+    [Fact]
+    public async Task A_page_with_just_a_repeated_heading_still_compares_only_its_text()
+    {
+        (string, string)[] headings = [("", "Title"), ("", "Title")];
+        var result = await CompareEdges(800, headings, headings);
+        Assert.Empty(result.Differences);
+        Assert.True(result.HasText);
+        Assert.False(result.AsPictures);
+    }
+
+    [Theory]
+    [InlineData("㉑", "21")]
+    [InlineData("㉟", "35")]
+    [InlineData("㊱", "36")]
+    [InlineData("㊿", "50")]
+    [InlineData("㊀", "一")]
+    public void Comparing_circled_numbers_keeps_their_form_while_search_still_folds(string circled, string plain)
+    {
+        Assert.Equal(circled, FoldedText.Fold(1, _ => circled[0], exact: true).Text);
+        Assert.Equal(plain, FoldedText.FoldQuery(circled));
     }
 
     [Fact]

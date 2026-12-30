@@ -304,6 +304,12 @@ internal sealed partial class MainWindow
                 await tab.Document!.SaveAsAsync(path, overwrite: true, evenIncomplete: incomplete);
                 break;
             }
+            catch (BackupKeptException e) when (e.IsSaved)
+            {
+                ProblemLog.Report(ProblemStage.Save, e);
+                await Dialogs.ShowAsync(this, "已另存新檔，請再確認", e.Message);
+                break;
+            }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 ProblemLog.Report(ProblemStage.Save, e);

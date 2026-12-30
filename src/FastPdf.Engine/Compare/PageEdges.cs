@@ -21,7 +21,7 @@ internal static class PageEdges
     private sealed record Line(int Page, int First, string Kind, string[] Words);
 
     /// <summary>A repeating line: the words of its first occurrence, with # for the number of the page.</summary>
-    public sealed record Edge(int Page, bool Top, int First, IReadOnlyList<string> Words, bool Moved = false);
+    public sealed record Edge(int Page, bool Top, int First, IReadOnlyList<string> Words, bool Moved = false, int Counter = -1);
 
     /// <returns>For each document: which words of each page are edges, and every repeating line once.</returns>
     public static ((List<bool[]> Skip, List<Edge> Edges) Old, (List<bool[]> Skip, List<Edge> Edges) New) Find((List<PageWords> Pages, PageSize[] Sizes) old, (List<PageWords> Pages, PageSize[] Sizes) @new, CancellationToken ct)
@@ -79,6 +79,12 @@ internal static class PageEdges
                 && left[0].Page == right[0].Page && old.Pages.Count - left[^1].Page == @new.Pages.Count - right[^1].Page
                 && Gaps(left).SequenceEqual(Gaps(right))) return true;
             if (!Contiguous(left) || !Contiguous(right)) return false;
+
+            // New front matter can shift an entire run even when the body was edited.
+            // Do not use this shortcut for repeated data, shortened runs or internal gaps.
+            if (left.Count == right.Count && left[0].Page != right[0].Page
+                && right[0].Page - left[0].Page == @new.Pages.Count - old.Pages.Count
+                && (title || counter >= 0 && PageOnly(left[0].Words, counter))) return true;
 
             // Chapter boundaries can move. The words carrying this title must still be
             // the same, in order, even if they crossed a page break. In doubt keep the row.
@@ -296,7 +302,7 @@ internal static class PageEdges
             }
             if (!seen.Add(line.Kind)) continue;
             if (counter >= 0) line.Words[counter] = "#";
-            edges.Add(new Edge(line.Page, line.Kind[0] == '^', line.First, line.Words));
+            edges.Add(new Edge(line.Page, line.Kind[0] == '^', line.First, line.Words, Counter: counter));
         }
         return (skip, edges);
     }

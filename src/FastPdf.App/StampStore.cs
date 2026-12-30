@@ -27,19 +27,40 @@ internal sealed partial class StampStore(string folder)
 
     public List<Stamp> Stamps { get; } = [];
 
+    private string[] _snapshot = [];
+
     public static StampStore Load(string folder)
     {
         var store = new StampStore(folder);
-        try
+        store._snapshot = store.ReadList();
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var line in store._snapshot)
         {
-            foreach (var line in File.ReadLines(store.ListPath).Take(Most))
-                if (Read(line.Split('\t')) is { } stamp && store.Stamps.TrueForAll(s => s.Id != stamp.Id)) store.Stamps.Add(stamp);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            // None yet.
+            if (Read(line.Split('\t')) is not { } stamp || !ids.Add(stamp.Id))
+                throw new InvalidOperationException("印章清單不完整，已保留原檔。請先確認清單內容。");
+            store.Stamps.Add(stamp);
         }
         return store;
+    }
+
+    private string[] ReadList()
+    {
+        try
+        {
+            using var source = new FileStream(ListPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            if (source.Length > 1_048_576) throw new InvalidOperationException("印章清單過大，已保留原檔。");
+            using var reader = new StreamReader(source, new System.Text.UTF8Encoding(false, true));
+            var rows = new List<string>();
+            while (reader.ReadLine() is { } line)
+            {
+                if (rows.Count >= Most) throw new InvalidOperationException("印章數量超過上限，已保留原檔。");
+                rows.Add(line);
+            }
+            return [.. rows];
+        }
+        catch (FileNotFoundException) { return []; }
+        catch (DirectoryNotFoundException) { return []; }
+        catch (System.Text.DecoderFallbackException e) { throw new InvalidOperationException("印章清單無法讀取，已保留原檔。", e); }
     }
 
     private static Stamp? Read(string[] line)
@@ -51,15 +72,48 @@ internal sealed partial class StampStore(string folder)
         return new Stamp(line[0], line[2], width, new StampText(shape, new PdfColor((byte)(c >> 16), (byte)(c >> 8), (byte)c), line[5], line[6], line[7]));
     }
 
-    private void Save()
+    private void Save(List<Stamp> next, string? removing = null)
     {
         Directory.CreateDirectory(folder);
-        File.WriteAllLines(ListPath + ".new", Stamps.Select(s =>
+        using var guard = new FileStream(ListPath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        if (!_snapshot.SequenceEqual(ReadList())) throw new InvalidOperationException("印章清單已變更，請重新開啟蓋章視窗。");
+        var lines = next.Select(s =>
         {
             var start = string.Create(CultureInfo.InvariantCulture, $"{s.Id}\t{s.Width:0.##}\t{SafeText.Line(s.Name)}");
             return s.Text is not { } t ? start : $"{start}\t{t.Shape}\t{t.Color.R:X2}{t.Color.G:X2}{t.Color.B:X2}\t{SafeText.Line(t.Top)}\t{SafeText.Line(t.Middle)}\t{SafeText.Line(t.Bottom)}";
-        }));
-        File.Move(ListPath + ".new", ListPath, overwrite: true);
+        }).ToArray();
+        Write(lines);
+        if (removing is not null)
+        {
+            try { File.Delete(PicturePath(removing)); }
+            catch
+            {
+                // Keep the entry so a sharing failure can be retried from the same window.
+                Write(_snapshot);
+                throw;
+            }
+        }
+        _snapshot = lines;
+        Stamps.Clear();
+        Stamps.AddRange(next);
+
+        void Write(string[] rows)
+        {
+            var path = ListPath + "." + NewId() + ".new";
+            var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            try
+            {
+                using (file)
+                using (var writer = new StreamWriter(file))
+                    foreach (var row in rows) writer.WriteLine(row);
+                File.Move(path, ListPath, overwrite: true);
+            }
+            catch
+            {
+                File.Delete(path);
+                throw;
+            }
+        }
     }
 
     public Stamp Add(string name, double width, StampText text) => Add(new Stamp(NewId(), name, width, text));
@@ -70,15 +124,24 @@ internal sealed partial class StampStore(string folder)
         var id = NewId();
         var png = ToPng(image);
         Directory.CreateDirectory(folder);
-        File.WriteAllBytes(PicturePath(id), OperatingSystem.IsWindows() ? Protection.Change(png, true) : png);
-        return Add(new Stamp(id, name, width, null));
+        var bytes = OperatingSystem.IsWindows() ? Protection.Change(png, true) : png;
+        var file = new FileStream(PicturePath(id), FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
+        {
+            using (file) file.Write(bytes);
+            return Add(new Stamp(id, name, width, null));
+        }
+        catch
+        {
+            File.Delete(PicturePath(id));
+            throw;
+        }
     }
 
     private Stamp Add(Stamp stamp)
     {
         ThrowIfFull();
-        Stamps.Add(stamp);
-        Save();
+        Save([.. Stamps, stamp]);
         return stamp;
     }
 
@@ -91,16 +154,16 @@ internal sealed partial class StampStore(string folder)
     {
         var at = Stamps.FindIndex(s => s.Id == stamp.Id);
         if (at < 0 || Stamps[at].Width == width) return stamp;
-        Stamps[at] = Stamps[at] with { Width = Math.Clamp(width, Stamp.Narrowest, Stamp.Widest) };
-        Save();
+        var next = Stamps.ToList();
+        next[at] = Stamps[at] with { Width = Math.Clamp(width, Stamp.Narrowest, Stamp.Widest) };
+        Save(next);
         return Stamps[at];
     }
 
     public void Remove(Stamp stamp)
     {
-        Stamps.RemoveAll(s => s.Id == stamp.Id);
-        Save();
-        if (stamp.Text is null) File.Delete(PicturePath(stamp.Id));
+        if (Stamps.Find(s => s.Id == stamp.Id) is not { } saved) return;
+        Save(Stamps.FindAll(s => s.Id != saved.Id), saved.Text is null ? saved.Id : null);
     }
 
     /// <summary>How the stamp looks today.</summary>

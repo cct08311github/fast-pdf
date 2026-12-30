@@ -119,6 +119,16 @@ public sealed class WordTests
     }
 
     [Fact]
+    public Task A_private_use_character_is_text_even_where_a_page_field_could_be_written() =>
+        WithMappedText("1 beginbfchar <41> <E000> endbfchar",
+            "BT /F 16 Tf 96 500 Td (xAy) Tj ET", async doc =>
+            {
+                var word = await Convert(doc);
+                Assert.Equal("x\uE000y", word.Text);
+                Assert.Empty(word.Body.Descendants(W + "instrText"));
+            });
+
+    [Fact]
     public Task Ideographs_near_the_page_edges_are_not_ornaments() =>
         WithMappedText("1 beginbfchar <41> <D840DC0B> endbfchar",
             "BT /F 16 Tf 96 740 Td (AAAA) Tj 0 -700 Td (AAAA) Tj ET", async doc =>
@@ -141,6 +151,7 @@ public sealed class WordTests
             Assert.InRange(hit.Rects.Min(r => r.X), 218, 222);
             Assert.InRange(hit.Rects.Max(r => r.X + r.Width), 258, 262);
             Assert.Equal(original, await doc.GetTextAsync((await doc.SelectPageAsync(0))!));
+            Assert.DoesNotContain((await doc.GetContentAsync(0)).Lines, item => item.Text.Contains('\uFFFD'));
             Assert.Equal(original, string.Concat((await doc.ReadLayoutAsync(0)).Glyphs.Select(g => g.Text)));
             Assert.Equal(original, (await Convert(doc)).Text);
         });
@@ -785,6 +796,62 @@ public sealed class WordTests
         Assert.Equal(expected, parts[0].Header.Count);
         Assert.Equal(expected, parts[1].Header.Count);
     }
+
+    [Fact]
+    public void A_small_logo_and_vertical_text_survive_a_larger_background()
+    {
+        var sheet = new PageRect(0, 0, 612, 600);
+        var logo = new PageRect(120, 680, 15, 14);
+        var angle = new PageRect(440, 701, 11, 34);
+        var outside = Enumerable.Range(0, 38).Select(i => Label("x", 60 + 11 * i, 640).Glyphs[0]).ToArray();
+        var page = new PageLayout(new PageSize(612, 792), outside, [], [],
+            [new LayoutImage(sheet, 0), new LayoutImage(logo, 1)], [new PageRect(121, 684, 8, 6)], 0) { Tilted = [angle] };
+        var pictures = PageBuilder.Pictures(page);
+        Assert.Contains(pictures, item => item.WithText && item.Area == sheet);
+        Assert.Contains(pictures, item => !item.WithText && item.Area == logo);
+        Assert.Contains(pictures, item => item.WithText && item.Area.Height < 40 && PageBuilder.Touch(item.Area, angle, 0));
+    }
+
+    [Theory]
+    [InlineData("•", false)]
+    [InlineData("□ 同意", false)]
+    [InlineData("✓ 同意", false)]
+    [InlineData("- 500", false)]
+    [InlineData("• 付款", true)]
+    [InlineData("●", true)]
+    public void A_cell_or_standalone_mark_keeps_its_first_character(string text, bool inCell)
+    {
+        var segment = new Segment([.. text.Select((ch, i) => Label(ch.ToString(), 60 + 10 * i, 50).Glyphs[0])]);
+        var paragraph = Assert.Single(Paragraphs.Build(Letters.Lines([segment]), 60, 300, inCell));
+        Assert.False(paragraph.Bullet);
+        Assert.Equal(text, paragraph.Text);
+    }
+
+    [Theory]
+    [InlineData("第 1 / 4 頁", "第 2 / 4 頁")]
+    [InlineData("第１／４頁", "第２／４頁")]
+    [InlineData("１", "２")]
+    [InlineData("１／４", "２／４")]
+    [InlineData("頁碼：1", "頁碼：2")]
+    public void An_identified_counter_can_use_wide_digits_or_a_total(string first, string second)
+    {
+        var page = new PageLayout(new PageSize(612, 792), [], [], [], [], [], 0);
+        List<Segment>[] input = [[Label(first, 64, 65)], [Label(second, 64, 65)]];
+        var edges = Repeating.Take([page, page], input);
+        var heads = edges.Select(e => Paragraphs.Build(e.Header, 60, 540)).ToArray();
+        Assert.Equal(1, Repeating.MarkNumbers([(0, heads[0]), (1, heads[1])]));
+        Assert.All(heads, ps => Assert.Single(Assert.Single(ps).Runs, r => r.IsPageNumber));
+        Assert.Equal(first, heads[0][0].Text);
+        Assert.Equal(second, heads[1][0].Text);
+    }
+
+    [Fact]
+    public Task A_zero_padded_reference_cannot_become_an_unpadded_field() =>
+        WithMargins(["Page 01", "Page 02", "Page 03", "Page 04"], _ => "", word =>
+        {
+            Assert.Equal("Page01BodyPage02BodyPage03BodyPage04Body", word.Text.Replace(" ", ""));
+            Assert.Empty(word.Part("word/header1.xml").Descendants(W + "instrText"));
+        });
 
     [Fact]
     public void Different_full_width_amounts_in_the_margin_are_not_page_numbers()

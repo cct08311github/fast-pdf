@@ -53,9 +53,12 @@ internal static class Batch
                 {
                     draft = Path.Combine(folder, $"FastPdf-{Guid.NewGuid():N}.tmp");
                     text = await WorkAsync(document, work, marks, watermark.Under, draft, Working, ct);
+                    ct.ThrowIfCancellationRequested();
+                    if (document.IsIncomplete) throw new IncompleteException(null);
                 }
                 // A document that was saved keeps the new file open, so it is closed before the file gets its name.
                 finally { await document.CloseAsync(); }
+                ct.ThrowIfCancellationRequested();
                 if (!File.Exists(draft)) tell(i, new BatchStatus(BatchState.Skipped, text));
                 else tell(i, new BatchStatus(BatchState.Done, text, Keep(draft, folder, Path.GetFileNameWithoutExtension(files[i]), EndingOf(work))));
             }
@@ -95,7 +98,7 @@ internal static class Batch
             working("讀取標註…");
             var list = await MarkupList.ReadAsync(document, ct: ct);
             if (list.Count == 0) return "沒有螢光筆或筆記";
-            await MarkupWindow.SaveAsync(list, Path.GetFileNameWithoutExtension(document.FilePath), draft, false, ct);
+            await MarkupWindow.SaveAsync(list, Path.GetFileNameWithoutExtension(document.FilePath), draft, false, ct, document);
             return $"完成，{list.Count} 筆";
         }
         var note = "";
@@ -118,7 +121,7 @@ internal static class Batch
         working("轉成 Word…");
         var converted = await WordWindow.SaveAsync(document, all, draft, new Progress<int>(n => working($"轉成 Word {n} / {all.Length} 頁")), ct);
         if (converted.PicturePages.Count > 0) note += $"，{converted.PicturePages.Count} 頁只有圖片";
-        if (converted.DamagedPages.Count > 0) note += $"，{converted.DamagedPages.Count} 頁已損壞";
+        if (converted.DamagedPages.Count > 0) note += $"，第 {WordWindow.Names(converted.DamagedPages)} 頁無法轉換，將留白";
         return $"完成{note}";
     }
 

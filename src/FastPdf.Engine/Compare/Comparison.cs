@@ -81,6 +81,7 @@ public static class Comparison
         var asPictures = a.Pages.All(p => p.Words.Count == 0) != b.Pages.All(p => p.Words.Count == 0);
         var (oldPages, newPages) = (a.WithoutText, b.WithoutText);
         if (asPictures) foreach (var page in a.Pages.Concat(b.Pages)) page.Clear();
+        var hasText = a.Pages.Concat(b.Pages).Any(page => page.Words.Count > 0);
 
         var (hunks, edges) = await Task.Run(() =>
         {
@@ -96,14 +97,20 @@ public static class Comparison
         List<Difference> found = [.. shown.Select((e, i) => new Difference(
             e.Old is null ? DifferenceKind.Added : e.New is null ? DifferenceKind.Removed : DifferenceKind.Changed,
             oldEdges[i].Text, newEdges[i].Text, oldEdges[i].Places, newEdges[i].Places) { IsEdge = true })];
-        var text = await LocateAsync(a, b, hunks, MostDifferences - found.Count, ct).ConfigureAwait(false);
+        var (text, moreText) = await LocateAsync(a, b, hunks, MostDifferences - found.Count, ct).ConfigureAwait(false);
         found.AddRange(text);
         progress?.Report(0.6);
 
         found.AddRange(await ComparePicturesAsync(old, a.WithoutText, @new, b.WithoutText, progress, ct).ConfigureAwait(false));
         var sorted = found.OrderBy(d => !d.IsEdge).ThenBy(d => d.New.Count > 0 ? d.New[0].Page : int.MaxValue).ToList();
+        old.ThrowIfIncomplete();
+        @new.ThrowIfIncomplete();
         progress?.Report(1);
-        return new ComparisonResult([.. sorted.Take(MostDifferences)], oldPages, newPages) { AsPictures = asPictures, HasText = a.Words.Count + b.Words.Count > 0, More = hunks.Count + edges.Count > MostDifferences || sorted.Count > MostDifferences };
+        return new ComparisonResult([.. sorted.Take(MostDifferences)], oldPages, newPages)
+        {
+            AsPictures = asPictures, HasText = hasText,
+            More = moreText || edges.Count > shown.Count || sorted.Count > MostDifferences,
+        };
     }
 
     /// <summary>The repeating lines that only one document has. One at the top and one at the bottom of the pages never belong together.</summary>
@@ -127,7 +134,7 @@ public static class Comparison
         return result;
 
         // A word has no space in it, so the joined words are unambiguous.
-        static (bool, string) Key(PageEdges.Edge e) => (e.Top, string.Join(' ', e.Words));
+        static (bool, int, string) Key(PageEdges.Edge e) => (e.Top, e.Counter, string.Join(' ', e.Words));
     }
 
     private static int Id(Dictionary<string, int> ids, string text)
@@ -171,7 +178,7 @@ public static class Comparison
         return result;
     }
 
-    private static async Task<List<Difference>> LocateAsync(Side a, Side b, List<Hunk> hunks, int most, CancellationToken ct)
+    private static async Task<(List<Difference> Changes, bool More)> LocateAsync(Side a, Side b, List<Hunk> hunks, int most, CancellationToken ct)
     {
         var (parts, moved) = Moves(a, b, hunks, ct);
         hunks = parts;
@@ -180,9 +187,9 @@ public static class Comparison
         var chosen = Enumerable.Range(0, hunks.Count).Where(i => !leave.Contains(i)).Take(most).ToList();
         var before = await FindAsync(a, [.. chosen.Select(i => moved.TryGetValue(i, out var from) ? (hunks[from].A0, hunks[from].A1) : (hunks[i].A0, hunks[i].A1))], ct).ConfigureAwait(false);
         var after = await FindAsync(b, [.. chosen.Select(i => (hunks[i].B0, hunks[i].B1))], ct).ConfigureAwait(false);
-        return [.. chosen.Select((i, n) => new Difference(
+        return ([.. chosen.Select((i, n) => new Difference(
             moved.ContainsKey(i) ? DifferenceKind.Moved : hunks[i].A0 == hunks[i].A1 ? DifferenceKind.Added : hunks[i].B0 == hunks[i].B1 ? DifferenceKind.Removed : DifferenceKind.Changed,
-            before[n].Text, after[n].Text, before[n].Places, after[n].Places))];
+            before[n].Text, after[n].Text, before[n].Places, after[n].Places))], hunks.Count - leave.Count > most);
     }
 
     /// <summary>
@@ -365,11 +372,11 @@ public static class Comparison
         static PageRect Scale(PageRect r, PageSize size) => new(r.X * size.Width, r.Y * size.Height, r.Width * size.Width, r.Height * size.Height);
     }
 
-    /// <summary>A damaged page counts as an empty one.</summary>
+    /// <summary>No comparison result is better than treating a page that could not be drawn as blank.</summary>
     private static async Task<GrayPicture> PaintAsync(PdfDocument document, int page, double dpi, CancellationToken ct)
     {
         try { return await document.PaintGrayAsync(page, dpi, ct).ConfigureAwait(false); }
-        catch (InvalidOperationException) { return new GrayPicture([255], 1, 1); }
+        catch (InvalidOperationException e) { throw new InvalidOperationException($"第 {page + 1} 頁無法顯示，未完成畫面比對。", e); }
     }
 
     private static List<(int Old, int New)> InPlace(int olds, int news) =>

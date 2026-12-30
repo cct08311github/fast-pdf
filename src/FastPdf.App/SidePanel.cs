@@ -329,6 +329,9 @@ internal sealed class SearchPanel : DockPanel
     private readonly ListBox _list;
     private readonly DispatcherTimer _wait = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private Dictionary<int, List<SearchHit>> _byPage = [];
+    private readonly HashSet<int> _changed = [];
+    private readonly Dictionary<int, int> _reloads = [];
+    private int _first, _revision;
     private CancellationTokenSource? _running;
     private string _query = "";
     private int _current = -1;
@@ -407,6 +410,8 @@ internal sealed class SearchPanel : DockPanel
         _running?.Cancel();
         _running = null;
         _query = query;
+        _changed.Clear();
+        _reloads.Clear();
         _hits.Clear();
         _byPage = [];
         _current = -1;
@@ -418,22 +423,37 @@ internal sealed class SearchPanel : DockPanel
     /// <summary>Looks again, because the text of the document changed.</summary>
     public void Repeat()
     {
-        if (_hits.Count > 0 || _running is not null) Start(_query);
+        if (FolderSearch.HasQuery(_query)) Start(_query, _current >= 0 ? _hits[_current] : null);
     }
 
     /// <summary>Looks again on one page after its text changed. The window stays where it is.</summary>
     public async Task Reload(int page)
     {
-        if (_running is not null || _query.Trim().Length == 0) return;
+        if (!FolderSearch.HasQuery(_query)) return;
+        if (_running is not null) { _changed.Add(page); return; }
+        var revision = _reloads[page] = ++_revision;
         var query = _query;
         PageSearch found;
         try { found = await _document.SearchPageAsync(page, query); }
-        catch (Exception e) when (e is OperationCanceledException or InvalidOperationException or IOException) { return; }
-        if (_running is not null || query != _query) return;
+        catch (OperationCanceledException) { return; }
+        catch (Exception e) when (e is InvalidOperationException or IOException)
+        {
+            if (_reloads.GetValueOrDefault(page) == revision) _status.Text = $"第 {page + 1} 頁搜尋結果無法更新。";
+            return;
+        }
+        if (_running is not null || query != _query || _reloads.GetValueOrDefault(page) != revision) return;
+        _reloads.Remove(page);
         var old = _hits.Where(h => h.Page == page).ToArray();
-        if (old.Length == found.Hits.Count && old.Zip(found.Hits).All(p => p.First.Rects.SequenceEqual(p.Second.Rects))) return;
-        var at = old.Length > 0 ? _hits.IndexOf(old[0]) : _hits.Count;
-        var chosen = _current;
+        if (old.Length == found.Hits.Count && old.Zip(found.Hits).All(p => p.First.Snippet == p.Second.Snippet &&
+            p.First.MatchStart == p.Second.MatchStart && p.First.MatchLength == p.Second.MatchLength && p.First.Rects.SequenceEqual(p.Second.Rects))) return;
+        if (_hits.Count >= MaxHits || _hits.Count - old.Length + found.Hits.Count > MaxHits)
+        {
+            Repeat();
+            return;
+        }
+        int Order(int p) => p < _first ? p + _document.PageCount : p;
+        var at = _hits.TakeWhile(h => Order(h.Page) < Order(page)).Count();
+        var chosen = _current < 0 ? null : _hits[_current];
         _current = -1;
         // The list may choose another row by itself, which must not move the pages.
         _changing = true;
@@ -442,7 +462,12 @@ internal sealed class SearchPanel : DockPanel
         _changing = false;
         if (found.Hits.Count > 0) _byPage[page] = [.. found.Hits];
         else _byPage.Remove(page);
-        _current = Math.Min(Math.Max(0, chosen), _hits.Count - 1);
+        if (chosen is not null)
+        {
+            var keep = chosen.Page == page ? found.Hits.FirstOrDefault(h => h.Rects.SequenceEqual(chosen.Rects)) : chosen;
+            if (keep is not null) _current = _hits.IndexOf(keep);
+        }
+        if (_current < 0) _current = Math.Min(at, _hits.Count - 1);
         _list.SelectedIndex = _current;
         _view.SetHits(_byPage, _current >= 0 ? _hits[_current] : null);
         if (_hits.Count == 0) _status.Text = "找不到。";
@@ -452,6 +477,7 @@ internal sealed class SearchPanel : DockPanel
     private async Task Run(string query, CancellationTokenSource stop)
     {
         var (start, count, hasText) = (_wanted?.Page ?? _view.CurrentPage, _document.PageCount, false);
+        _first = start;
         try
         {
             for (var i = 0; i < count && _hits.Count < MaxHits; i++)
@@ -464,9 +490,9 @@ internal sealed class SearchPanel : DockPanel
                 hasText |= found.HasText;
                 if (found.Hits.Count > 0)
                 {
-                    _byPage[page] = [.. found.Hits];
-                    foreach (var hit in found.Hits) _hits.Add(hit);
-                    if (_current < 0) Go(Math.Max(0, found.Hits.ToList().FindIndex(h => _wanted is { } w && w.Page == h.Page && w.Rects.SequenceEqual(h.Rects))));
+                    _byPage[page] = [.. found.Hits.Take(MaxHits - _hits.Count)];
+                    foreach (var hit in _byPage[page]) _hits.Add(hit);
+                    if (_current < 0) Go(Math.Max(0, _byPage[page].FindIndex(h => _wanted is { } w && w.Page == h.Page && w.Rects.SequenceEqual(h.Rects))));
                     else _view.SetHits(_byPage, _hits[_current]);
                 }
                 if (i % 10 == 9) ShowStatus($"搜尋中 {i + 1} / {count} 頁");
@@ -487,6 +513,14 @@ internal sealed class SearchPanel : DockPanel
         _running = null;
         if (_hits.Count == 0) _status.Text = hasText ? "找不到。" : "這份文件沒有可搜尋的文字，可能是掃描檔。";
         else ShowStatus(_hits.Count >= MaxHits ? "結果太多，只列出前面的" : null);
+        if (_changed.Count == 0) return;
+        var queued = _changed.ToArray();
+        _changed.Clear();
+        foreach (var page in queued)
+        {
+            if (stop.IsCancellationRequested || _running is not null || _query != query) return;
+            await Reload(page);
+        }
     }
 
     private void ShowStatus(string? extra)

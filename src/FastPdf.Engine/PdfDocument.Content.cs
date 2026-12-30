@@ -73,7 +73,6 @@ public sealed partial class PdfDocument
     private static Dictionary<nint, ObjectCharacters> CharactersOf(nint text)
     {
         var characters = new Dictionary<nint, ObjectCharacters>();
-        nint continuation = 0;
         var count = CountChars(text);
         for (var i = 0; i < count; i++)
         {
@@ -84,19 +83,19 @@ public sealed partial class PdfDocument
             var (unicode, paired) = UnicodeAt(text, i, count);
             ref var list = ref CollectionsMarshal.GetValueRefOrAddDefault(characters, obj, out _);
             (list ??= []).Add((unicode, x, y));
-            if (obj == continuation) list.HasSplitPair = true;
             if (!paired) continue;
             i++;
             var next = Native.FPDFText_GetTextObject(text, i);
-            if (next != obj)
-            {
-                // A pair carried by two OCR boxes can be read, but neither box is safe to rewrite.
-                list.HasSplitPair = true;
-                continuation = next;
-            }
             // Two origins (e.g. an OCR text layer) mean we cannot assume a single PDF code.
-            if (origin == 0 || Native.FPDFText_GetCharOrigin(text, i, out var x2, out var y2) == 0 || x != x2 || y != y2)
+            if (next != obj || origin == 0 || Native.FPDFText_GetCharOrigin(text, i, out var x2, out var y2) == 0 || x != x2 || y != y2)
                 list.HasSplitPair = true;
+            if (next != 0 && next != obj)
+            {
+                // Mark both objects even when the second has no other characters, or was seen earlier.
+                // Adding a key may invalidate list, so do this only after its last use.
+                ref var tail = ref CollectionsMarshal.GetValueRefOrAddDefault(characters, next, out _);
+                (tail ??= []).HasSplitPair = true;
+            }
         }
         return characters;
     }
@@ -112,7 +111,7 @@ public sealed partial class PdfDocument
         {
             if (Native.FPDFPageObj_GetType(obj) != Native.ObjectText) continue;
             index++;
-            if (MarkOf(obj, PlacedMark) != 0 || !characters.TryGetValue(obj, out var list)) continue;
+            if (MarkOf(obj, PlacedMark) != 0 || !characters.TryGetValue(obj, out var list) || list.Count == 0) continue;
             var matrix = MatrixOf(obj);
             Native.FPDFTextObj_GetFontSize(obj, out var size);
             if (size <= 0 || Native.FPDFPageObj_GetBounds(obj, out var left, out var bottom, out var right, out var top) == 0) continue;

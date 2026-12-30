@@ -73,11 +73,12 @@ public sealed class PageTools(Qpdf qpdf)
         var done = 0;
         try
         {
-            for (; done < parts.Count; done++)
+            while (done < parts.Count)
             {
                 var part = parts[done];
                 await ExtractAsync(source, Enumerable.Range(part.First, part.Count), outputs[done], overwrite: false, ct).ConfigureAwait(false);
-                progress?.Report(done + 1);
+                done++;
+                progress?.Report(done);
             }
         }
         catch

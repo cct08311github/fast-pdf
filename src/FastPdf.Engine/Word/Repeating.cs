@@ -6,9 +6,6 @@ namespace FastPdf.Engine.Word;
 /// <summary>Finds the text that stands at the top or bottom of every page, and page numbers in it.</summary>
 internal static partial class Repeating
 {
-    [GeneratedRegex("[0-9０-９]+")]
-    private static partial Regex Number { get; }
-
     /// <summary>Takes the lines out of the pages and returns them for each page.</summary>
     public static (List<TextLine> Header, List<TextLine> Footer)[] Take(IReadOnlyList<PageLayout> pages, List<Segment>[] segments)
     {
@@ -81,10 +78,10 @@ internal static partial class Repeating
         }
     }
 
-    [GeneratedRegex(@"(?:^|[\t (（])(?:(?:Page|頁次|页次|頁碼|页码)(?:[ \t]+|[ \t]*[:：][ \t]*)([0-9０-９]+)|第[ \t]*([0-9０-９]+)[ \t]*[頁页])(?=$|[\t ,，/／)）共])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?:^|[\t (（])(?:(?:Page(?:[ \t]+|[ \t]*[:：][ \t]*)|(?:頁次|页次|頁碼|页码)[ \t]*[:：]?[ \t]*)([0-9０-９]+)|第[ \t]*([0-9０-９]+)(?:[ \t]*[/／][ \t]*[0-9０-９]+)?[ \t]*[頁页])(?=$|[\t ,，/／)）共])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex PageLabel { get; }
 
-    [GeneratedRegex(@"^[ \t]*(?:([0-9]+)(?:[ \t]*(?:/|of)[ \t]*[0-9]+)?|[-–—][ \t]*([0-9]+)[ \t]*[-–—])[ \t]*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^[ \t]*(?:([0-9０-９]+)(?:[ \t]*(?:[/／]|of)[ \t]*[0-9０-９]+)?|[-–—][ \t]*([0-9０-９]+)[ \t]*[-–—])[ \t]*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex BareNumber { get; }
 
     private static string Digits(string value) => value.All(char.IsAsciiDigit) ? value
@@ -209,26 +206,49 @@ internal static partial class Repeating
         segments.RemoveAll(last.Parts.Contains);
     }
 
-    /// <summary>Changes the number that counts the pages into a place holder. The difference to the count is the first number.</summary>
+    /// <summary>Only a single, identified counter advancing with the physical pages may become a Word field.</summary>
     public static int? MarkNumbers(IReadOnlyList<(int Page, List<Paragraph> Text)> places)
     {
-        var numbers = places.Where(p => p.Text.Count > 0).Select(p => (p.Page, Values: p.Text.SelectMany(t => t.Runs).SelectMany(r => Number.Matches(r.Text)).Select(m => long.TryParse(Digits(m.Value), out var v) ? v : -1).ToArray())).ToList();
-        if (numbers.Count < 2) return null;
-        var least = numbers.Min(n => n.Values.Length);
-        for (var i = 0; i < least; i++)
+        var found = new List<(List<Run> Runs, int Index, int At, int Length)>();
+        int? start = null;
+        foreach (var (page, text) in places)
         {
-            var start = numbers[0].Values[i] - numbers[0].Page;
-            // Word cannot start below zero, so such numbers stay as they are.
-            if (start is < 0 or > 1_000_000 || numbers.Any(n => n.Values[i] - n.Page != start)) continue;
-            foreach (var (_, text) in places)
+            if (text.Count == 0) continue;
+            var count = found.Count;
+            foreach (var paragraph in text)
             {
-                var seen = 0;
-                foreach (var paragraph in text)
-                    for (var r = 0; r < paragraph.Runs.Count; r++)
-                        paragraph.Runs[r] = paragraph.Runs[r] with { Text = Number.Replace(paragraph.Runs[r].Text, m => seen++ == i ? Run.PageNumber : m.Value) };
+                var label = PageLabel.Match(paragraph.Text);
+                if (!label.Success) label = BareNumber.Match(paragraph.Text);
+                if (!label.Success) continue;
+                var digits = label.Groups[1].Success ? label.Groups[1] : label.Groups[2];
+                var value = Digits(digits.Value);
+                // A padded number would lose its leading zeros in a normal PAGE field.
+                if (value.Length > 1 && value[0] == '0' || !int.TryParse(value, out var n)) return null;
+                start ??= n - page;
+                if (start is < 0 or > 1_000_000 || start != n - page) return null;
+                var at = digits.Index;
+                for (var i = 0; i < paragraph.Runs.Count; i++)
+                {
+                    var length = paragraph.Runs[i].Text.Length;
+                    if (at < length)
+                    {
+                        if (at + digits.Length > length) return null;
+                        found.Add((paragraph.Runs, i, at, digits.Length));
+                        break;
+                    }
+                    at -= length;
+                }
             }
-            return (int)start;
+            if (found.Count != count + 1) return null;
         }
-        return null;
+        if (found.Count < 2) return null;
+        foreach (var (runs, i, at, length) in found)
+        {
+            var run = runs[i];
+            runs[i] = run with { Text = run.Text.Substring(at, length), IsPageNumber = true };
+            if (at + length < run.Text.Length) runs.Insert(i + 1, run with { Text = run.Text[(at + length)..] });
+            if (at > 0) runs.Insert(i, run with { Text = run.Text[..at] });
+        }
+        return start;
     }
 }

@@ -41,7 +41,11 @@ internal sealed partial class MainWindow
             if (OperatingSystem.IsWindows())
             {
                 var link = Path.Combine(folder, $"{Guid.NewGuid():N}.pdf");
-                File.CreateSymbolicLink(link, @"\\unused.invalid\docs\a.pdf");
+                try { File.CreateSymbolicLink(link, @"\\unused.invalid\docs\a.pdf"); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    throw new IOException("The connection test requires permission to create a symbolic link.", e);
+                }
                 try
                 {
                     await RefuseAsync(background: false);
@@ -279,6 +283,22 @@ internal sealed partial class MainWindow
             Expect(alone.Tabs.Count == 0 && alone.StartTab is null && alone.Author == "selftest", "A second window brought back tabs.");
             alone.Save([original], original);
             Expect(File.ReadAllLines(saved).SequenceEqual(written), "A second window wrote the state.");
+            using (File.Open(saved, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                var unreadable = AppState.Load(file: saved);
+                Expect(!unreadable.CanSave && unreadable.Tabs.Count == 0, "An unreadable session was writable.");
+                alone = unreadable;
+            }
+            alone.Save([original], original);
+            Expect(File.ReadAllLines(saved).SequenceEqual(written), "An unreadable session was overwritten after the lock cleared.");
+            var many = Enumerable.Range(0, AppState.MaxTabs + 2).Select(i => new DocTab(Path.Combine(folder, $"tab-{i}.pdf"))).ToList();
+            File.WriteAllLines(saved, many.Select(t => $"tab\t{t.Path}").Append($"current\t{many[^1].Path}"));
+            var previous = AppState.Load(file: saved);
+            Expect(previous.Tabs.Count == AppState.MaxTabs && previous.StartTab == many[^1].Path, "The selected tab in an old session was lost.");
+            previous.Save(many, many[^2]);
+            var limit = AppState.Load(file: saved);
+            Expect(limit.Tabs.Count == AppState.MaxTabs && limit.StartTab == many[^2].Path, "The selected tab was past the session limit.");
+            Expect(SafeText.Line("甲\U000E0001\U00020000乙") == "甲 \U00020000乙", "The name filter lost a letter or kept a format character.");
             Expect(window._tabs.Count == count && window.CurrentTab == original, "The original tabs were not preserved.");
         }
 

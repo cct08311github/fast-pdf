@@ -210,6 +210,9 @@ public sealed class ToolRequestTests
         // The other window has gone: this process takes the pipe instead of sending.
         Assert.Equal((Handover.Owner, 2, 2, 200L), HandOver([Busy], ownAt: 2));
         Assert.Equal((Handover.Refused, 31, 30, 3000L), HandOver([Busy]));
+        var absent = new Reply(Delivery.NotRunning);
+        Assert.Equal((Handover.OwnWindow, 13, 13, 1200L), HandOver([absent, Busy, absent]));
+        Assert.Equal((Handover.Refused, 31, 31, 3000L), HandOver([.. Enumerable.Repeat(Busy, 29), absent]));
     }
 
     [Fact]
@@ -264,12 +267,11 @@ public sealed class ToolRequestTests
     }
 
     /// <summary>C: and D: are local disks.</summary>
-    private static bool LocalDisk(string path) => path.StartsWith(@"C:\", StringComparison.OrdinalIgnoreCase)
-        || path.StartsWith(@"D:\", StringComparison.OrdinalIgnoreCase);
+    private static string? LocalDisk(string name) => name.ToUpperInvariant() is "C:" or "D:" ? @"\Device\HarddiskVolume1" : null;
 
     private static Func<string, string?> Links(Dictionary<string, string> links) => path =>
     {
-        Assert.True(LocalDisk(path), $"Asked about {path}");
+        Assert.True(LocalDisk(path[..2]) is not null, $"Asked about {path}");
         return links.GetValueOrDefault(path);
     };
 
@@ -324,26 +326,57 @@ public sealed class ToolRequestTests
             [@"C:\work\mixed"] = @"..\a/b",
             [@"C:\work\globally"] = @"Globally\x",
             [@"C:\work\uncle"] = "UNCLE",
-        })));
+        })).Path);
+
+    [Theory]
+    [InlineData(@"S:\a.pdf")]
+    [InlineData(@"C:\first\a.pdf")]
+    public void The_folders_behind_a_drive_are_checked_first(string path)
+    {
+        static string? Target(string name) => name switch
+        {
+            "S:" => @"\??\T:\books",
+            "T:" => @"\??\D:\library",
+            _ => LocalDisk(name),
+        };
+        var links = Links(new()
+        {
+            [@"C:\first"] = @"S:\",
+            [@"D:\library"] = @"\\server\share",
+        });
+        Assert.Equal((@"\\server\share\books\a.pdf", false), RequestConnections.Follow(path, Target, links));
+        Assert.Equal([@"\\server"], RequestConnections.LinkedLocations([path], Target, links));
+        Assert.Equal((@"D:\library\books\a.pdf", true), RequestConnections.Follow(@"S:\a.pdf", Target, Links([])));
+        Assert.Equal((@"D:\library\a.pdf", true), RequestConnections.Follow(@"S:\up\a.pdf", Target, Links(new() { [@"D:\library\books\up"] = ".." })));
+    }
+
+    [Theory]
+    [InlineData("work.")]
+    [InlineData("work ")]
+    public void A_name_that_may_be_shortened_is_not_opened(string name)
+    {
+        var path = $@"C:\{name}\a.pdf";
+        Assert.Equal([path], RequestConnections.LinkedLocations([path], LocalDisk, _ => throw new InvalidOperationException()));
+    }
 
     [Theory]
     [InlineData(63, @"C:\0")]
     [InlineData(64, null)]
     public void Only_so_many_links_are_followed(int count, string? end) =>
         Assert.Equal(end is null ? null : $@"C:\{count}", RequestConnections.Follow(@"C:\0", LocalDisk,
-            path => int.Parse(path[3..]) is var i && i < count ? $@"C:\{i + 1}" : null));
+            path => int.Parse(path[3..]) is var i && i < count ? $@"C:\{i + 1}" : null).Path);
 
     [Fact]
     public void A_place_that_is_not_local_is_never_looked_into() =>
-        Assert.Equal(@"\\server\share\a.pdf", RequestConnections.Follow(@"\\server\share\a.pdf", LocalDisk, Links([])));
+        Assert.Equal((@"\\server\share\a.pdf", false), RequestConnections.Follow(@"\\server\share\a.pdf", LocalDisk, Links([])));
 
     [Fact]
     public void A_missing_entry_is_local_and_one_that_cannot_be_read_is_unknown()
     {
         foreach (var missing in new Exception[] { new FileNotFoundException(), new DirectoryNotFoundException() })
-            Assert.Equal(@"C:\gone\a.pdf", RequestConnections.Follow(@"C:\gone\a.pdf", LocalDisk, _ => throw missing));
+            Assert.Equal((@"C:\gone\a.pdf", true), RequestConnections.Follow(@"C:\gone\a.pdf", LocalDisk, _ => throw missing));
         foreach (var refused in new Exception[] { new UnauthorizedAccessException(), new IOException() })
-            Assert.Null(RequestConnections.Follow(@"C:\locked\a.pdf", LocalDisk, _ => throw refused));
+            Assert.Null(RequestConnections.Follow(@"C:\locked\a.pdf", LocalDisk, _ => throw refused).Path);
     }
 
     [Fact]
@@ -356,7 +389,7 @@ public sealed class ToolRequestTests
             [@"C:\lost"] = @"Volume{0}\",
         });
         var connections = new RequestConnections();
-        Assert.Equal(["C:"], connections.ToConfirm(RequestConnections.LinkedLocations([@"C:\a.pdf", @"C:\lost\a.pdf"], LocalDisk, links)));
+        Assert.Equal([@"C:\lost\a.pdf"], connections.ToConfirm(RequestConnections.LinkedLocations([@"C:\a.pdf", @"C:\lost\a.pdf"], LocalDisk, links)));
         Assert.Equal([@"\\server"], connections.ToConfirm(RequestConnections.LinkedLocations([@"C:\one\a.pdf", @"C:\two\b.pdf"], LocalDisk, links)));
     }
 
@@ -378,8 +411,8 @@ public sealed class ToolRequestTests
             // A relative target that names a device of the system: where it leads cannot be told.
             var device = Path.Combine(normal, "device.pdf");
             File.CreateSymbolicLink(device, @"PIPE\x.pdf");
-            Assert.Equal([plain[..2]], RequestConnections.Check([device]));
-            Assert.Equal([plain[..2]], RequestConnections.Check([device, plain]));
+            Assert.Equal([device], RequestConnections.Check([device]));
+            Assert.Equal([device], RequestConnections.Check([device, plain]));
             Assert.False(RequestConnections.IsLocalFile(Path.Combine(link, "a.pdf")));
             Assert.True(RequestConnections.IsLocalFile(Path.Combine(link, "plain.pdf")));
         }

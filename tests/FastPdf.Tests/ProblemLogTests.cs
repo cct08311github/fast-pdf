@@ -233,6 +233,45 @@ public sealed class ProblemLogTests : IDisposable
     }
 
     [Fact]
+    public void A_failed_interruption_report_does_not_overwrite_the_original_start()
+    {
+        var previous = DateTime.UtcNow.AddMinutes(-5);
+        byte[] marker = [.. "FastPdf1"u8, .. BitConverter.GetBytes(previous.Ticks)];
+        File.WriteAllBytes(Marker, marker);
+        var log = new ProblemLog(_folder);
+        using (var occupied = new FileStream(Current, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            log.BeginSession();
+            try
+            {
+                Assert.True(File.Exists(Path.Combine(_folder, "recovery.session")));
+                Assert.Equal(marker, File.ReadAllBytes(Marker));
+            }
+            finally { log.EndSession(); }
+        }
+        log.BeginSession();
+        try { Assert.Contains($"previousStart={previous:O}", Assert.Single(File.ReadAllLines(Current))); }
+        finally { log.EndSession(); }
+        Assert.False(File.Exists(Marker));
+    }
+
+    [Fact]
+    public void The_second_window_has_finished_startup_even_without_the_marker()
+    {
+        var first = new ProblemLog(_folder);
+        first.BeginSession();
+        try
+        {
+            var second = new ProblemLog(_folder);
+            second.BeginSession();
+            try { second.Fatal(new InvalidOperationException()); }
+            finally { second.EndSession(); }
+            Assert.Contains("kind=Fatal stage=Ui", Assert.Single(File.ReadAllLines(Current)));
+        }
+        finally { first.EndSession(); }
+    }
+
+    [Fact]
     public void A_damaged_or_unrelated_marker_is_preserved_and_recovery_still_works()
     {
         var recovery = Path.Combine(_folder, "recovery.session");

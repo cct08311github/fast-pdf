@@ -81,6 +81,8 @@ jobs:
           if ((Get-FileHash -LiteralPath $prior).Hash -ne $before) { throw 'An earlier result changed.' }
       - name: Drop attachments and bring tabs back
         shell: pwsh
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: ./tools/check-drop.ps1 -Program (Resolve-Path artifacts/FastPdf/FastPdf.exe).Path -Results artifacts/results/drop
       - name: Show PDF files in the preview pane
         shell: pwsh

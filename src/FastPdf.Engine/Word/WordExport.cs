@@ -48,10 +48,19 @@ public static class WordExport
                 progress?.Report(layouts.Count);
             }
         }
-        finally { if (flat is not null) await flat.CloseAsync(); }
+        finally
+        {
+            if (flat is not null)
+            {
+                try { if (!ct.IsCancellationRequested) flat.ThrowIfIncomplete(); }
+                finally { await flat.CloseAsync(); }
+            }
+        }
         document.ThrowIfIncomplete();
         if (damaged.Count == pages.Count) throw new InvalidOperationException("這些頁面已經損壞，讀不出內容。");
         await Task.Run(() => Write(layouts, pictures, target), ct);
+        ct.ThrowIfCancellationRequested();
+        document.ThrowIfIncomplete();
         return new WordExportResult(pages.Count, scanned, damaged, count);
     }
 
@@ -65,7 +74,11 @@ public static class WordExport
             // Text in a drawing is part of its picture.
             if (withText) layout = layout with { Glyphs = [.. layout.Glyphs.Where(g => !(g.X > area.X && g.X < area.X + area.Width && g.Baseline > area.Y && g.Baseline < area.Y + area.Height + 1))] };
         }
-        return (layout with { Glyphs = [.. layout.Glyphs.Select(g => Behind(g, layout.Fills)).Where(g => g.Look.Back != g.Look.Color)] }, found);
+        return (layout with { Glyphs = [.. layout.Glyphs.Select((g, i) =>
+        {
+            if ((i & 255) == 0) ct.ThrowIfCancellationRequested();
+            return Behind(g, layout.Fills);
+        }).Where(g => g.Look.Back != g.Look.Color)] }, found);
     }
 
     private static Glyph Behind(Glyph glyph, IReadOnlyList<(PageRect Area, PdfColor Color)> fills)
@@ -82,9 +95,17 @@ public static class WordExport
         var segments = layouts.Select(l => Letters.Segments(l.Glyphs, l.Rules, Pitch(l.Glyphs))).ToArray();
         var edges = Repeating.Take(layouts, segments);
         var (left, right) = Edges(layouts, segments);
-        int? start = null;
-        var footers = RunningText([.. edges.Select(e => e.Footer)], false);
-        var headers = RunningText([.. edges.Select(e => e.Header)], true);
+        int? start;
+        List<Paragraph>[] footers, headers;
+        bool moved;
+        do
+        {
+            // Moving either edge into the body can change the width available to the other.
+            moved = false;
+            start = null;
+            footers = RunningText([.. edges.Select(e => e.Footer)], false);
+            headers = RunningText([.. edges.Select(e => e.Header)], true);
+        } while (moved);
         var result = new List<WordPage>();
         for (var i = 0; i < layouts.Count; i++)
         {
@@ -114,7 +135,7 @@ public static class WordExport
             // The writer reuses the other side when a template is missing.
             if (text.Length > 2 && (text[1].Count == 0) != (text[2].Count == 0)) fits = false;
             for (var i = 3; fits && i < text.Length; i++)
-                fits = text[i].Select(p => p.Text).SequenceEqual(text[i - 2].Select(p => p.Text));
+                fits = text[i].Select(p => p.Template).SequenceEqual(text[i - 2].Select(p => p.Template));
             if (fits)
             {
                 start ??= number;
@@ -123,8 +144,10 @@ public static class WordExport
             for (var i = 0; i < lines.Length; i++)
             {
                 segments[i].InsertRange(top ? 0 : segments[i].Count, lines[i].SelectMany(l => l.Parts));
+                lines[i].Clear();
                 text[i].Clear();
             }
+            moved = true;
             (left, right) = Edges(layouts, segments);
             return text;
         }

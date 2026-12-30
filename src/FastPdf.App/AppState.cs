@@ -9,7 +9,8 @@ namespace FastPdf.App;
 /// </summary>
 internal sealed class AppState
 {
-    private const int MaxSeen = 300, MaxTabs = 100;
+    private const int MaxSeen = 300;
+    public const int MaxTabs = 100;
     /// <summary>Where the program keeps what it remembers.</summary>
     public static string Folder { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FastPdf");
     private static readonly string FilePath = Path.Combine(Folder, "state.txt");
@@ -19,6 +20,7 @@ internal sealed class AppState
 
     /// <summary>Where this state is saved. Null when it must not be.</summary>
     private string? _file = FilePath;
+    public bool CanSave => _file is not null;
 
     public List<string> Tabs { get; private set; } = [];
     public string? CurrentTab { get; private set; }
@@ -61,11 +63,27 @@ internal sealed class AppState
         var state = new AppState { _file = file ?? FilePath };
         try
         {
-            foreach (var line in File.ReadLines(state._file)) state.Read(line.Split('\t'));
+            using var reader = File.OpenText(state._file);
+            while (reader.ReadLine() is { } line) state.Read(line.Split('\t'));
+            // Older files can name a selected tab beyond the limit. Only restore it if it really was a tab.
+            if (!alone && state.Tabs.Count == MaxTabs && state.CurrentTab is { } selected
+                && Path.IsPathFullyQualified(selected) && !state.Tabs.Contains(selected))
+            {
+                reader.DiscardBufferedData();
+                reader.BaseStream.Position = 0;
+                while (reader.ReadLine() is { } entry)
+                    if (entry == $"tab\t{selected}")
+                    {
+                        state.Tabs[^1] = selected;
+                        break;
+                    }
+            }
         }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            // The first run, or no access: start with nothing.
+            // Do not replace an unreadable session with an empty or partly read one.
+            state = new AppState { _file = null };
         }
         if (alone) (state.Tabs, state.CurrentTab, state._file) = ([], null, null);
         return state;
@@ -138,7 +156,10 @@ internal sealed class AppState
         lines.Add(string.Create(CultureInfo.InvariantCulture, $"text\t{Text.Size:0.#}\t{Write(Text.Color)}\t{(Text.Bold ? 1 : 0)}"));
         var w = Watermark;
         lines.Add(string.Create(CultureInfo.InvariantCulture, $"watermark\t{(w.UseImage ? 1 : 0)}\t{w.Size:0.###}\t{w.Opacity:0.###}\t{w.Angle:0.#}\t{Write(w.Color)}\t{w.Place}\t{(w.Under ? 1 : 0)}\t{SafeText.Line(w.Text)}\t{w.ImagePath}"));
-        lines.AddRange(Tabs.Select(t => $"tab\t{t}"));
+        var saved = Tabs.Take(MaxTabs).ToList();
+        if (Tabs.Count > MaxTabs && CurrentTab is not null && !saved.Contains(CurrentTab, StringComparer.OrdinalIgnoreCase))
+            saved[^1] = CurrentTab;
+        lines.AddRange(saved.Select(t => $"tab\t{t}"));
         if (CurrentTab is not null) lines.Add($"current\t{CurrentTab}");
         lines.AddRange(_seen.Select(s => string.Create(CultureInfo.InvariantCulture, $"seen\t{s.State.Position:0.####}\t{s.State.Zoom:0.####}\t{s.State.Turns}\t{s.Path}")));
         return lines;

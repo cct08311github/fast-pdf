@@ -340,7 +340,12 @@ internal sealed partial class MainWindow
                 return;
             }
             var early = loading?.Page is { IsCompletedSuccessfully: true, Result: { } page } && page.Document == document ? page : null;
-            Connect(tab, document, early, fromStart && password is null);
+            try { Connect(tab, document, early, fromStart && password is null); }
+            catch
+            {
+                if (tab.Document != document) await document.CloseAsync();
+                throw;
+            }
         }
         catch (PdfOpenException e)
         {
@@ -445,12 +450,13 @@ internal sealed partial class MainWindow
         {
             // The tab was closed.
         }
+        catch (Exception e) { ProblemLog.Report(ProblemStage.Open, e); }
     }
 
     private void UpdateHeader(DocTab tab)
     {
         tab.Header.Text = (tab.IsModified ? "● " : "") + tab.Name;
-        ToolTip.SetTip(tab.Header, tab.Path);
+        ToolTip.SetTip(tab.Header, SafeText.Line(tab.Path));
         if (_current == tab) Title = $"{tab.Name} - FastPdf";
     }
 
@@ -587,6 +593,11 @@ internal sealed partial class MainWindow
                 return;
             }
             if (!await MayCloseAsync(() => _tabs)) return;
+            if (_printing is not null)
+            {
+                Notify("列印還沒完成，請等列印結束或先按「取消」。");
+                return;
+            }
             _closeConfirmed = true;
             Close();
         });
@@ -594,6 +605,7 @@ internal sealed partial class MainWindow
 
     private void SaveSettings()
     {
+        if (_options.SelfTestFolder is not null || !_state.CanSave) return;
         var maximized = WindowState == WindowState.Maximized;
         if (_current is not { View.Bounds.Width: > 100 } tab || WindowState == WindowState.Minimized) return;
         var size = maximized && _options.Settings is { } old ? new Size(old.WindowWidth, old.WindowHeight) : ClientSize;

@@ -93,7 +93,9 @@ internal sealed class PreviewWindow
                 _document = document;
                 _sizesChanged = true;
                 Tell();
-                if (!await document.LoadPageSizesAsync(_closing.Token).ConfigureAwait(false)) return;
+                var resized = await document.LoadPageSizesAsync(_closing.Token).ConfigureAwait(false);
+                if (document.IsIncomplete) throw new IOException("讀取頁面大小時連線中斷。");
+                if (!resized) return;
                 _sizesChanged = true;
                 Tell();
             }
@@ -356,7 +358,7 @@ internal sealed class PreviewWindow
     {
         const uint white = 0xFFFFFF, center = 0x1, wordBreak = 0x10;
         Fill(dc, new Rect { Right = _width, Bottom = _height }, _background);
-        if (_layout is not { } layout || _document is not { } document)
+        if (_message is not null || _layout is not { } layout || _document is not { } document)
         {
             var text = _message ?? (Environment.TickCount64 - _started > PatienceMs ? "載入中…" : null);
             if (text is null) return;
@@ -435,8 +437,7 @@ internal sealed class PreviewWindow
         foreach (var images in new[] { _shown, _coming })
             foreach (var page in images.Keys.Where(p => p < from || p > to).ToArray())
             {
-                images[page].Drop();
-                images.Remove(page);
+                if (images.Remove(page, out var old)) old.Drop();
             }
         for (var page = from; page <= to; page++)
         {
@@ -445,6 +446,7 @@ internal sealed class PreviewWindow
             if (_coming.TryGetValue(page, out var coming))
             {
                 if (coming.Has(size)) continue;
+                _coming.Remove(page);
                 coming.Drop();
             }
             _coming[page] = new PageImage(document, page, size, page >= first && page <= last ? PdfPriority.Visible : PdfPriority.Neighbor, Tell);
@@ -513,6 +515,7 @@ internal sealed unsafe class PageImage
 {
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _render;
+    private int _dropped;
 
     public int Width { get; }
     public int Height { get; }
@@ -523,16 +526,35 @@ internal sealed unsafe class PageImage
     public PageImage(PdfDocument document, int page, (int Width, int Height) size, PdfPriority priority, Action finished)
     {
         (Width, Height) = size;
-        Pixels = (nint)NativeMemory.Alloc((nuint)Width * (nuint)Height * 4);
-        _render = document.RenderAsync(page, new RenderArea(Width, Height, 0, 0, Width, Height), Pixels, Width * 4, priority, ct: _stop.Token);
-        _render.ContinueWith(_ => finished(), _stop.Token, TaskContinuationOptions.None, TaskScheduler.Default);
+        Pixels = (nint)NativeMemory.Alloc(checked((nuint)Width * (nuint)Height * 4));
+        try
+        {
+            _render = document.RenderAsync(page, new RenderArea(Width, Height, 0, 0, Width, Height), Pixels, checked(Width * 4), priority, ct: _stop.Token);
+        }
+        catch
+        {
+            NativeMemory.Free((void*)Pixels);
+            _stop.Dispose();
+            throw;
+        }
+        try { _render.ContinueWith(_ => finished(), _stop.Token, TaskContinuationOptions.None, TaskScheduler.Default); }
+        catch { Drop(); throw; }
     }
 
     public bool Has((int Width, int Height) size) => size == (Width, Height);
 
     public void Drop()
     {
-        _stop.Cancel();
-        _render.ContinueWith(_ => NativeMemory.Free((void*)Pixels), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+        if (Interlocked.Exchange(ref _dropped, 1) != 0) return;
+        try { _stop.Cancel(); }
+        finally
+        {
+            _render.ContinueWith(render =>
+            {
+                _ = render.Exception;
+                NativeMemory.Free((void*)Pixels);
+                _stop.Dispose();
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
     }
 }

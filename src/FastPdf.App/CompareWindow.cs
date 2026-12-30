@@ -117,7 +117,7 @@ internal sealed class CompareWindow : Window
         FileDrop.Accept(this, dropped =>
         {
             if (dropped.Problem is { } problem) _ = Dialogs.ShowAsync(this, "無法開啟", problem);
-            else _ = TakeAsync(dropped.Paths);
+            else _ = DropAsync(dropped.Paths);
         });
         AddHandler(KeyDownEvent, OnKey, RoutingStrategies.Tunnel);
         Closed += async (_, _) =>
@@ -175,6 +175,28 @@ internal sealed class CompareWindow : Window
     {
         var chosen = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions { Title = pane == _old ? "選擇舊版 PDF" : "選擇新版 PDF", FileTypeFilter = [MainWindow.PdfFiles] });
         if (chosen.Count > 0 && chosen[0].TryGetLocalPath() is { } path) await LoadAsync(pane, path);
+    }
+
+    private async Task DropAsync(IReadOnlyList<string> paths)
+    {
+        if (_loading.Count != 0)
+        {
+            _status.Text = "檔案仍在開啟中，請稍後再拖入。";
+            return;
+        }
+        try
+        {
+            if (paths.Count > 2 && !await Dialogs.ConfirmAsync(this, "一次比對兩份文件",
+                $"只開啟前兩份文件「{SafeText.FileName(paths[0])}」和「{SafeText.FileName(paths[1])}」。", "繼續", "取消")) return;
+            await TakeAsync(paths);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception e)
+        {
+            if (_closed) return;
+            ProblemLog.Report(ProblemStage.Compare, e);
+            _status.Text = $"未完成拖入。{Problems.Explain(e)}";
+        }
     }
 
     private async Task TakeAsync(IReadOnlyList<string> paths)
@@ -367,9 +389,14 @@ internal sealed class CompareWindow : Window
         _swap.IsEnabled = _loading.Count == 0 && (_old.Document ?? _new.Document) is not null && _running is null;
         _previous.IsEnabled = _next.IsEnabled = _rows.Count > 0;
         if (_running is not null) return;
-        var unsaved = new[] { _old, _new }.Where(p => p.Path is { } path && _isUnsaved(path)).Select(p => SafeText.FileName(p.Path!)).ToList();
-        _status.Text = !both ? "在左右兩邊各選一份 PDF。" : unsaved.Count > 0 ? $"{string.Join("、", unsaved)} 有還沒儲存的修改，這裡看到的是上次儲存的內容。" : "";
+        _status.Text = !both ? "在左右兩邊各選一份 PDF。" : Unsaved();
         ToolTip.SetTip(_status, _status.Text);
+    }
+
+    private string Unsaved()
+    {
+        var unsaved = new[] { _old, _new }.Where(p => p.Path is { } path && _isUnsaved(path)).Select(p => SafeText.FileName(p.Path!)).ToList();
+        return unsaved.Count > 0 ? $"{string.Join("、", unsaved)} 有還沒儲存的修改，這裡看到的是上次儲存的內容。" : "";
     }
 
     // Scrolling and zooming
@@ -441,7 +468,7 @@ internal sealed class CompareWindow : Window
         _comparing = work.ContinueWith(_ => { }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
         try { result = await work; }
         catch (OperationCanceledException) { problem = "已停止比對。"; }
-        catch (Exception e) when (e is IOException or InvalidOperationException)
+        catch (Exception e)
         {
             if (!_closed && !stop.IsCancellationRequested) ProblemLog.Report(ProblemStage.Compare, e);
             problem = $"沒有完成比對。{Problems.Explain(e)}";
@@ -462,7 +489,7 @@ internal sealed class CompareWindow : Window
         _old.View!.SetDifferences(result.Differences, false);
         _new.View!.SetDifferences(result.Differences, true);
         _summary.Text = Summarize(result);
-        _remarks.Text = Remark(result);
+        _remarks.Text = string.Join("\n", new[] { Unsaved(), Remark(result) }.Where(s => s.Length > 0));
         _remarks.IsVisible = _remarks.Text.Length > 0;
         _side.IsVisible = true;
         _previous.IsEnabled = _next.IsEnabled = _rows.Count > 0;
@@ -486,7 +513,7 @@ internal sealed class CompareWindow : Window
         {
             foreach (var (name, pages) in new[] { ("舊版", result.OldWithoutText), ("新版", result.NewWithoutText) })
                 if (pages.Count > 0) lines.Add($"{name}有 {pages.Count} 頁沒有文字，這些頁改用畫面比對：第 {Pages(pages)} 頁。");
-            if (result.HasText) lines.Add("有文字的頁面只比對文字；字型、顏色、圖片、印章和標註的不同不會列出。全形與半形、空白與換行視為相同，每頁重複的頁首頁尾只列一次，頁碼不比對。");
+            if (result.HasText) lines.Add("有文字的頁面只比對文字，包括只有頁碼的掃描頁。圖片、字型、顏色、印章和標註不列入。全半形、空白和換行可能視為相同，重複的頁首頁尾只列一次。請另行核對被判為頁碼的數值及掃描區域。");
         }
         return string.Join("\n", lines);
 
@@ -553,7 +580,9 @@ internal sealed class CompareWindow : Window
     public void Step(int by)
     {
         if (_rows.Count == 0) return;
-        _list.SelectedIndex = ((_list.SelectedIndex + by) % _rows.Count + _rows.Count) % _rows.Count;
+        var next = ((_list.SelectedIndex + by) % _rows.Count + _rows.Count) % _rows.Count;
+        if (next == _list.SelectedIndex) Go(_rows[next]);
+        else _list.SelectedIndex = next;
         _list.ScrollIntoView(_list.SelectedIndex);
     }
 
@@ -572,7 +601,11 @@ internal sealed class CompareWindow : Window
             await clipboard.SetTextAsync(await document.GetTextAsync(selection));
             _status.Text = "已複製文字。";
         }
-        catch (Exception e) when (e is OperationCanceledException or InvalidOperationException or IOException) { }
+        catch (OperationCanceledException) { }
+        catch (Exception e)
+        {
+            if (!_closed) _status.Text = $"未能複製文字。{Problems.Explain(e)}";
+        }
     }
 
     private void OnKey(object? sender, KeyEventArgs e)

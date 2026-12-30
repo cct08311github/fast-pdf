@@ -64,7 +64,7 @@ internal static class Flow
     private static bool Join(List<Block> before, List<Block> after)
     {
         if (before.Count == 0 || after.Count == 0 || before[^1] is not Paragraph one || after[0] is not Paragraph two) return false;
-        if (!one.EndsFull || one.Bullet && two.Left < one.Left - 2 || two.Bullet || one.Heading > 0 || two.Heading > 0 || two.FirstLine > 2 || Paragraphs.HasMarker(two.Text) || Math.Abs(one.Size - two.Size) > 0.6
+        if (!one.EndsFull || one.RuleBelow || one.Bullet && two.Left < one.Left - 2 || two.Bullet || one.Heading > 0 || two.Heading > 0 || two.FirstLine > 2 || Paragraphs.HasMarker(two.Text) || Math.Abs(one.Size - two.Size) > 0.6
             || one.Runs.Count == 0 || two.Runs.Count == 0 || two.Alignment is Alignment.Center or Alignment.Right || one.Alignment is Alignment.Center or Alignment.Right) return false;
         var text = one.Runs[^1].Text;
         if (text.Length == 0 || two.Runs[0].Text.Length == 0 || Ends.Contains(text[^1])) return false;
@@ -79,6 +79,8 @@ internal static class Flow
         one.Runs.AddRange(two.Runs);
         one.Right = Math.Max(0, one.Right);
         one.EndsFull = two.EndsFull;
+        one.RuleBelow = two.RuleBelow;
+        one.After = two.After;
         after.RemoveAt(0);
         return true;
     }

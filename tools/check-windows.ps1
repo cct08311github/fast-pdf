@@ -22,6 +22,9 @@ if ($ReferenceProgram) {
 }
 New-Item -ItemType Directory -Force $Results | Out-Null
 $Results = (Resolve-Path $Results).Path
+foreach ($name in 'normal', 'graphics', 'startup.txt', 'startup-normal.log', 'startup-normal-reference.log', 'startup-graphics.log', 'startup-graphics-reference.log') {
+    if (Test-Path -LiteralPath (Join-Path $Results $name)) { throw 'Use a fresh folder for this run.' }
+}
 $fixtures = (Resolve-Path "$PSScriptRoot/../tests/FastPdf.Tests/fixtures").Path
 $log = "$profileFolder\timing.log"
 $state = "$profileFolder\state.txt"
@@ -96,7 +99,16 @@ function Measure-Start([string]$Name) {
 
 $printer = Get-Printer -ErrorAction SilentlyContinue | Where-Object Name -eq 'Microsoft Print to PDF'
 if ($printer) { $env:FASTPDF_TEST_PRINTER = $printer.Name } else { Write-Host 'No PDF printer here, so printing is not tested.' }
-Invoke-SelfTest "$Results"
+$normal = "$Results\normal"
+Invoke-SelfTest $normal
+# A second run must refuse this completed result without changing it.
+$previous = (Get-FileHash -LiteralPath "$normal\result.txt").Hash
+$blocked = Start-Process $Program -PassThru -ArgumentList '--selftest', "`"$normal`"", "`"$fixtures\A.pdf`""
+if (!$blocked.WaitForExit(10000)) { $blocked.Kill(); throw 'A non-empty self-test folder was accepted.' }
+if ($blocked.ExitCode -ne 2 -or (Get-FileHash -LiteralPath "$normal\result.txt").Hash -ne $previous) {
+    throw 'The self-test did not protect an earlier result.'
+}
+Write-Host 'Non-empty self-test folder refused. Earlier result unchanged.'
 Measure-Start 'normal'
 $env:FASTPDF_TEST_PRINTER = ''
 $env:FASTPDF_DRAWING = 'graphics'
@@ -153,6 +165,10 @@ try {
     Close-TestViewer $open[0]
     $tabs = @(Select-String '^tab\t.*\\many-\d+\.pdf$' $state).Count
     if ($tabs -ne 15) { throw "Only $tabs of 15 files were opened." }
+    $opened = @(Get-Content -LiteralPath $state | Where-Object { $_ -match '^tab\t' } | ForEach-Object { $_.Substring(4) })
+    if ($opened.Count -ne 15 -or (Compare-Object -ReferenceObject $files.FullName -DifferenceObject $opened)) {
+        throw 'The remembered paths do not match all 15 distinct inputs.'
+    }
 }
 finally {
     $runs | Where-Object { -not $_.HasExited } | ForEach-Object { $_.Kill(); $null = $_.WaitForExit(5000) }
@@ -166,10 +182,11 @@ foreach ($file in $files) { [IO.File]::Delete($file.FullName) }
 
 # Small pictures in the log, for whoever cannot download the results: the window, and the printed page opened again.
 . "$PSScriptRoot/show-picture.ps1"
-Show-Picture 'WINDOW' ([System.Drawing.Image]::FromFile("$Results/screen.png"))
-foreach ($name in 'annotations', 'organize', 'edit-line', 'edit-cover', 'edited', 'edit-image', 'watermarks', 'watermark-text', 'form', 'stamps', 'stamp-text', 'stamp-placed', 'read-scans', 'read-search', 'batch', 'meeting-laser', 'meeting-lens', 'meeting-pen', 'inbox', 'inbox-main') { Show-Picture $name.ToUpper() ([System.Drawing.Image]::FromFile("$Results/picture-$name.png")) }
-if (Test-Path "$Results/printed.pdf") {
-    $viewer = Start-Process $Program -PassThru -ArgumentList "`"$Results\printed.pdf`""
+Show-Picture 'WINDOW' ([System.Drawing.Image]::FromFile("$normal/screen.png"))
+foreach ($name in 'annotations', 'organize', 'edit-line', 'edit-cover', 'edited', 'edit-image', 'watermarks', 'watermark-text', 'form', 'stamps', 'stamp-text', 'stamp-placed', 'read-scans', 'read-search', 'batch', 'meeting-laser', 'meeting-lens', 'meeting-pen', 'inbox', 'inbox-main') { Show-Picture $name.ToUpper() ([System.Drawing.Image]::FromFile("$normal/picture-$name.png")) }
+if ($printer -and !(Test-Path -LiteralPath "$normal/printed.pdf")) { throw 'The print file is missing.' }
+if (Test-Path "$normal/printed.pdf") {
+    $viewer = Start-Process $Program -PassThru -ArgumentList "`"$normal\printed.pdf`""
     Start-Sleep -Seconds 3
     $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     $picture = [System.Drawing.Bitmap]::new($screen.Width, $screen.Height)

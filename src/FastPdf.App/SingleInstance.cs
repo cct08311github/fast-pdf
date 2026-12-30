@@ -12,8 +12,8 @@ internal sealed partial class SingleInstance : IDisposable
     public ToolRequests Requests { get; } = new();
     public string? FirstLocalFile { get; private set; }
 
-    /// <summary>Another window owns the pipe and this process opens its own all the same.</summary>
-    public bool IsSecondWindow { get; private set; }
+    /// <summary>Only a window that owns the pipe can update the shared session.</summary>
+    public bool IsSecondWindow => _server is null;
 
     /// <summary>Null means this process should open a window. Only a checked request can reach it.</summary>
     [SupportedOSPlatform("windows")]
@@ -52,7 +52,6 @@ internal sealed partial class SingleInstance : IDisposable
                 () => PipeClient.Ask(FastProgram.FastPdf, program, new Request(action)).GetAwaiter().GetResult(),
                 () => Environment.TickCount64, Thread.Sleep);
             if (outcome is Handover.Taken) return 0;
-            IsSecondWindow = outcome is Handover.SecondWindow;
             if (outcome is Handover.Owner or Handover.OwnWindow or Handover.SecondWindow) return null;
 
             // The file may already be on screen. Do not send again or open another copy.

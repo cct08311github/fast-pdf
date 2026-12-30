@@ -226,6 +226,77 @@ public sealed class OddFileTests : IDisposable
         await doc.CloseAsync();
     }
 
+    [Fact]
+    public async Task A_field_can_only_accept_text_that_can_be_fully_restored()
+    {
+        var doc = await Open("10 0 R", new() { [10] = Value("<< /Type /Annot /Subtype /Widget /FT /Tx /T (long) /Ff 4096 /Rect [20 20 240 90] /DA (/F 12 Tf 0 g) >>") },
+            catalog: "/AcroForm << /Fields [10 0 R] /DA (/F 12 Tf 0 g) >>");
+        var field = Assert.Single(await doc.GetFieldsAsync(0));
+        foreach (var length in new[] { PdfDocument.MaxContents, PdfDocument.MaxContents + 1 })
+            await Assert.ThrowsAsync<InvalidOperationException>(() => doc.SetFieldTextAsync(field, new string('X', length)));
+        Assert.False(doc.IsModified);
+        Assert.Equal("", Assert.Single(await doc.GetFieldsAsync(0)).Value);
+        var value = new string('a', PdfDocument.MaxContents - 2) + "Z";
+        await doc.SetFieldTextAsync(field, value);
+        Assert.Equal(value, Assert.Single(await doc.GetFieldsAsync(0)).Value);
+        await doc.UndoAsync();
+        Assert.Equal("", Assert.Single(await doc.GetFieldsAsync(0)).Value);
+        await doc.RedoAsync();
+        await doc.SaveAsync();
+        await doc.CloseAsync();
+        var read = await PdfDocument.OpenAsync(doc.FilePath);
+        try { Assert.Equal(value, Assert.Single(await read.GetFieldsAsync(0)).Value); }
+        finally { await read.CloseAsync(); }
+    }
+
+    [Fact]
+    public async Task An_annotation_over_the_limit_cannot_replace_existing_text()
+    {
+        var doc = await Open("", new());
+        var original = await doc.AddNoteAsync(0, (20, 20), "earlier", new PdfColor(200, 120, 20), "test");
+        await doc.SaveAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => doc.SetContentsAsync(original, new string('x', PdfDocument.MaxContents - 1) + "𠀀"));
+        Assert.False(doc.IsModified);
+        Assert.Equal("earlier", Assert.Single((await doc.GetItemsAsync(0)).Annotations).Contents);
+        await doc.UndoAsync();
+        await doc.SaveAsync();
+        Assert.Empty((await doc.GetItemsAsync(0)).Annotations);
+        await doc.RedoAsync();
+        await doc.SaveAsync();
+        await doc.CloseAsync();
+        var again = await PdfDocument.OpenAsync(doc.FilePath);
+        try { Assert.Equal("earlier", Assert.Single((await again.GetItemsAsync(0)).Annotations).Contents); }
+        finally { await again.CloseAsync(); }
+    }
+
+    [Fact]
+    public async Task An_early_jump_or_note_uses_the_size_of_the_page_it_is_on()
+    {
+        const int count = 25;
+        var kids = string.Join(' ', Enumerable.Range(3, count).Select(i => $"{i} 0 R"));
+        var objects = new SortedDictionary<int, byte[]>
+        {
+            [1] = Value("<< /Type /Catalog /Pages 2 0 R >>"),
+            [2] = Value($"<< /Type /Pages /Count {count} /Kids [{kids}] >>"),
+        };
+        for (var i = 0; i < count; i++)
+            objects[3 + i] = Value($"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {(i > 20 ? "900 500" : "300 200")}] >>");
+        var path = Path.Combine(_dir, "sizes.pdf");
+        File.WriteAllBytes(path, MadeFile.Pdf(objects));
+        var doc = await PdfDocument.OpenAsync(path);
+        try
+        {
+            var destination = new Destination(24, 0, 100);
+            var before = await doc.LocateAsync(destination);
+            Assert.Equal(400, before, 1);
+            var note = await doc.AddNoteAsync(23, (700, 300), "here", new PdfColor(200, 120, 20), "test");
+            Assert.Equal(700, note.Bounds.X, 1);
+            Assert.True(await doc.LoadPageSizesAsync());
+            Assert.Equal(before, await doc.LocateAsync(destination));
+        }
+        finally { await doc.CloseAsync(); }
+    }
+
     /// <summary>Some servers show a link to a folder above as an ordinary folder.</summary>
     [Fact]
     public void Folders_without_end_are_not_followed_for_ever()

@@ -20,9 +20,13 @@ internal static class SafeText
     private static string Clean(string text, char replacement)
     {
         var clean = new StringBuilder(text.Length);
-        foreach (var c in text)
-            clean.Append(char.GetUnicodeCategory(c) is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator
-                ? replacement : c);
+        foreach (var c in text.EnumerateRunes())
+        {
+            if (Rune.GetUnicodeCategory(c) is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)
+                clean.Append(replacement);
+            else if (c.IsBmp) clean.Append((char)c.Value);
+            else clean.Append(c.ToString());
+        }
         return clean.ToString();
     }
 }

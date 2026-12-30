@@ -76,6 +76,15 @@ internal static partial class Program
         }
         var requested = input is not null;
         var options = requested ? new StartOptions([], null) : StartOptions.Parse(args);
+        if (options.SelfTestFolder is { } resultsFolder)
+        {
+            try
+            {
+                Directory.CreateDirectory(resultsFolder);
+                if (Directory.EnumerateFileSystemEntries(resultsFolder).Any()) return 2;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return 2; }
+        }
         using var instance = options.SelfTestFolder is null && OperatingSystem.IsWindows() ? new SingleInstance() : null;
         if (OperatingSystem.IsWindows() && instance?.Start(options.Files, input) is { } exit) return exit;
 

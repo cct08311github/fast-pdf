@@ -74,7 +74,7 @@ internal sealed class DocxWriter(double left, double right)
         pages.Where(p => p.Edges.Length > 0).GroupBy(p => Kind((p.Header, p.Footer))).OrderByDescending(g => g.Count()).Select(g => (g.First().Header, g.First().Footer)).FirstOrDefault(([], []));
 
     private static string Kind((List<Paragraph> Header, List<Paragraph> Footer) edges) =>
-        $"{string.Join('\n', edges.Header.Select(p => p.Text))}\f{string.Join('\n', edges.Footer.Select(p => p.Text))}";
+        $"{string.Join('\n', edges.Header.Select(p => p.Template))}\f{string.Join('\n', edges.Footer.Select(p => p.Template))}";
 
     private void Body(List<WordPage> pages, List<Paragraph> header, List<Paragraph> footer, bool firstDiffers)
     {
@@ -184,21 +184,20 @@ internal sealed class DocxWriter(double left, double right)
     private void Write(Run run)
     {
         var format = Format(run);
-        var number = false;
-        foreach (var part in run.Text.Split(Run.PageNumber))
+        if (run.IsPageNumber)
         {
-            if (number) _xml.Append($"""<w:r>{format}<w:fldChar w:fldCharType="begin"/></w:r><w:r>{format}<w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r>{format}<w:fldChar w:fldCharType="separate"/></w:r><w:r>{format}<w:t>1</w:t></w:r><w:r>{format}<w:fldChar w:fldCharType="end"/></w:r>""");
-            number = true;
-            if (part.Length == 0) continue;
-            _xml.Append("<w:r>").Append(format);
-            var pieces = part.Split('\t');
-            for (var i = 0; i < pieces.Length; i++)
-            {
-                if (i > 0) _xml.Append("<w:tab/>");
-                if (pieces[i].Length > 0) _xml.Append("""<w:t xml:space="preserve">""").Append(Escape(pieces[i])).Append("</w:t>");
-            }
-            _xml.Append("</w:r>");
+            _xml.Append($"""<w:r>{format}<w:fldChar w:fldCharType="begin"/></w:r><w:r>{format}<w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r>{format}<w:fldChar w:fldCharType="separate"/></w:r><w:r>{format}<w:t>{run.Text}</w:t></w:r><w:r>{format}<w:fldChar w:fldCharType="end"/></w:r>""");
+            return;
         }
+        if (run.Text.Length == 0) return;
+        _xml.Append("<w:r>").Append(format);
+        var pieces = run.Text.Split('\t');
+        for (var i = 0; i < pieces.Length; i++)
+        {
+            if (i > 0) _xml.Append("<w:tab/>");
+            if (pieces[i].Length > 0) _xml.Append("""<w:t xml:space="preserve">""").Append(Escape(pieces[i])).Append("</w:t>");
+        }
+        _xml.Append("</w:r>");
     }
 
     private string Format(Run run)

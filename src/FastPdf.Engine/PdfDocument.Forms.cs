@@ -25,6 +25,7 @@ public sealed partial class PdfDocument
         if (_form == 0) return fields;
         // Many fields can share one long list, so a small file could fill the memory.
         var room = MaxOptionsPerPage;
+        var characters = MaxCharsPerPage;
         var count = Math.Min(Native.FPDFPage_GetAnnotCount(page), MaxAnnotationsPerPage);
         for (var i = 0; i < count; i++)
         {
@@ -36,6 +37,8 @@ public sealed partial class PdfDocument
                 if (Native.FPDFAnnot_GetRect(annot, out var rect) == 0 || !IsUsable(rect)) return;
                 if (ReadField(annot, pageIndex, index, ToDisplay(page, pageIndex, rect), room) is not { } field) return;
                 room -= field.Options.Count;
+                characters -= field.Name.Length + field.Value.Length + field.Options.Sum(o => o.Length);
+                if (characters < 0) throw new InvalidOperationException("這一頁的表單文字太多，無法完整讀取。");
                 fields.Add(field);
             });
         }
@@ -85,6 +88,8 @@ public sealed partial class PdfDocument
     {
         if (field.Kind != FieldKind.Text && !field.CanType) throw new ArgumentException("Not a text field.", nameof(field));
         text = field.Multiline ? text.ReplaceLineEndings("\r") : text.ReplaceLineEndings(" ");
+        if (text.Length >= MaxContents || text.Contains('\0'))
+            throw new InvalidOperationException($"表單欄位須少於 {MaxContents} 個字元，且不能含有空字元。");
         return FillAsync(field, page => Type(page, field, text));
     }
 
@@ -147,8 +152,22 @@ public sealed partial class PdfDocument
         return PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => WithPage(field.Page, page =>
         {
             var before = ReadFields(page, field.Page);
-            WithSamePages(page, field.Page, [field], () => work(page));
-            var after = ReadFields(page, field.Page);
+            List<FormField> after;
+            try
+            {
+                WithSamePages(page, field.Page, [field], () => work(page));
+                after = ReadFields(page, field.Page);
+                if (field.Kind is FieldKind.CheckBox or FieldKind.Radio && before.Any(f => f.Index == field.Index
+                    && after.Any(next => next.Index == f.Index && next.State == f.State))
+                    && !before.Select(f => f.State).SequenceEqual(after.Select(f => f.State)))
+                    throw new InvalidOperationException("未能變更選取的表單欄位。");
+            }
+            catch
+            {
+                try { Restore(page, field.Page, before); }
+                catch { RememberFailedChange(field.Page, form: true); }
+                throw;
+            }
             if (before.Select(f => f.State).SequenceEqual(after.Select(f => f.State))) return false;
             Record(new Edit(field.Page, p => Restore(p, field.Page, after), p => Restore(p, field.Page, before), AllPages: true));
             _filledPages.Add(field.Page);
@@ -232,6 +251,8 @@ public sealed partial class PdfDocument
             WithSamePages(page, pageIndex, [field], () => Restore(page, field));
             now = ReadFields(page, pageIndex).ToDictionary(f => f.Index);
         }
+        if (wanted.Any(f => !now.TryGetValue(f.Index, out var current) || current.State != f.State))
+            throw new InvalidOperationException("未能完整還原表單，請核對欄位內容。");
     }
 
     private void Restore(nint page, FormField field)

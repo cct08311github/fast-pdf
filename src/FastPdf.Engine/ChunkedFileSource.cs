@@ -52,14 +52,18 @@ public sealed class ChunkedFileSource : IDisposable, IByteSource
     {
         FilePath = path;
         _file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, FileOptions.RandomAccess);
-        Length = RandomAccess.GetLength(_file);
-        if (Length > LongestFile)
+        try
+        {
+            Length = RandomAccess.GetLength(_file);
+            if (Length > LongestFile) throw new IOException("The file is too large.");
+            LastWriteUtc = File.GetLastWriteTimeUtc(_file);
+            _chunks = new byte[(Length + ChunkSize - 1) / ChunkSize][];
+        }
+        catch
         {
             _file.Dispose();
-            throw new IOException("The file is too large.");
+            throw;
         }
-        LastWriteUtc = File.GetLastWriteTimeUtc(_file);
-        _chunks = new byte[(Length + ChunkSize - 1) / ChunkSize][];
         _keepAll = !isLocal && Length <= FullCacheLimit && Interlocked.Add(ref _shared, Length) <= SharedLimit;
         if (!isLocal && !_keepAll && Length <= FullCacheLimit) Interlocked.Add(ref _shared, -Length);
         Prefetch = prefetch && Length > 0 && _keepAll ? Task.Run(() => PrefetchAllAsync(persist)) : Task.CompletedTask;
@@ -172,13 +176,14 @@ public sealed class ChunkedFileSource : IDisposable, IByteSource
                             // Another thread may still be in a read with the old one.
                             _broken.Add(broken);
                             _file = file;
+                            _lastTry = long.MinValue;
                             return file;
                         }
                     }
                 }
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-            finally { _lastTry = Environment.TickCount64; }
+            _lastTry = Environment.TickCount64;
             file?.Dispose();
             return null;
         }

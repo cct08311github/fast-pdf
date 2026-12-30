@@ -316,6 +316,32 @@ public sealed class RedactionTests : IDisposable
     }
 
     [Fact]
+    public async Task A_second_folder_search_reads_the_new_contents_behind_a_link()
+    {
+        var target = MakeFile("test.pdf");
+        var stamp = File.GetLastWriteTimeUtc(target);
+        var link = At("link.pdf");
+        File.CreateSymbolicLink(link, target);
+        var search = new FolderSearch();
+        async Task<FileSearch> Find(string text)
+        {
+            var found = new List<FileSearch>();
+            await foreach (var file in search.SearchAsync(text, [link], TestContext.Current.CancellationToken)) found.Add(file);
+            return Assert.Single(found);
+        }
+        Assert.Empty((await Find("Final")).Hits);
+        var bytes = await File.ReadAllBytesAsync(target, TestContext.Current.CancellationToken);
+        var before = Encoding.Latin1.GetString(bytes);
+        var after = before.Replace("Again", "Final", StringComparison.Ordinal);
+        Assert.NotEqual(before, after);
+        await File.WriteAllBytesAsync(target, Encoding.Latin1.GetBytes(after), TestContext.Current.CancellationToken);
+        File.SetLastWriteTimeUtc(target, stamp);
+        var changed = await Find("Final");
+        Assert.Null(changed.Problem);
+        Assert.NotEmpty(changed.Hits);
+    }
+
+    [Fact]
     public async Task A_folder_is_searched_with_its_subfolders()
     {
         Directory.CreateDirectory(At("in/side"));

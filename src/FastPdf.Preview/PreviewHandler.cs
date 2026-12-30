@@ -54,7 +54,13 @@ internal unsafe partial class PreviewHandler : IInitializeWithStream, IObjectWit
             _window = window;
             var stream = _stream;
             _stream = 0;
-            window.Open(stream);
+            try { window.Open(stream); }
+            catch
+            {
+                _window = null;
+                window.Close();
+                throw;
+            }
         });
     }
 

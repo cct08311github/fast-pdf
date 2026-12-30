@@ -38,11 +38,16 @@ internal sealed unsafe class StreamSource : IByteSource
 
     public bool Read(long position, Span<byte> target)
     {
-        if (position < 0 || position + target.Length > Length) return false;
+        if (position < 0 || position > Length || target.Length > Length - position)
+        {
+            LastError = new EndOfStreamException();
+            return false;
+        }
         try
         {
             lock (_gate)
             {
+                ObjectDisposedException.ThrowIf(_stream == 0, this);
                 while (target.Length > 0)
                 {
                     var block = Block(position / BlockSize);
@@ -55,7 +60,7 @@ internal sealed unsafe class StreamSource : IByteSource
             }
             return true;
         }
-        catch (Exception e) when (e is IOException or COMException or ObjectDisposedException)
+        catch (Exception e)
         {
             LastError = e;
             return false;
@@ -73,7 +78,7 @@ internal sealed unsafe class StreamSource : IByteSource
         ObjectDisposedException.ThrowIf(_stream == 0, this);
         var start = index * BlockSize;
         block = new byte[(int)Math.Min(BlockSize, Length - start)];
-        Seek(start, SeekOrigin.Begin);
+        if (Seek(start, SeekOrigin.Begin) != start) throw new IOException("無法移到要讀取的位置。");
         fixed (byte* target = block)
         {
             for (var done = 0; done < block.Length;)
@@ -81,7 +86,7 @@ internal sealed unsafe class StreamSource : IByteSource
                 uint read = 0;
                 var result = ((delegate* unmanaged[Stdcall]<nint, byte*, uint, uint*, int>)Win32.Method(_stream, ReadSlot))(_stream, target + done, (uint)(block.Length - done), &read);
                 Marshal.ThrowExceptionForHR(result);
-                if (read == 0) throw new EndOfStreamException();
+                if (read == 0 || read > block.Length - done) throw new EndOfStreamException();
                 done += (int)read;
             }
         }
@@ -100,7 +105,7 @@ internal sealed unsafe class StreamSource : IByteSource
         ulong position = 0;
         var result = ((delegate* unmanaged[Stdcall]<nint, long, uint, ulong*, int>)Win32.Method(_stream, SeekSlot))(_stream, offset, (uint)origin, &position);
         Marshal.ThrowExceptionForHR(result);
-        return (long)position;
+        return checked((long)position);
     }
 
     public ValueTask DisposeAsync() => new(Task.Run(() =>

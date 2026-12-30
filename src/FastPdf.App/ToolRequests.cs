@@ -126,9 +126,11 @@ internal sealed class ToolRequests : IReceiver
                 if (own()) return Handover.Owner;
                 gone ??= now() + 1000;
                 if (now() >= gone) return Handover.OwnWindow;
+                if (now() >= until) return Handover.Refused;
                 sleep(100);
                 continue;
             }
+            gone = null;
             if (MayOpenHere(reply.Delivery)) return own() ? Handover.Owner : Handover.SecondWindow;
             if (reply.Delivery == Delivery.NoAnswer || reply.Answer?.Code == Code.NoAnswer)
             {

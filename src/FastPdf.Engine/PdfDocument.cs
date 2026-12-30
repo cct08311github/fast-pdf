@@ -27,6 +27,7 @@ public sealed partial class PdfDocument
 {
     private const int CoordinateScale = 16;
     private const int SizesReadAtOpen = 20;
+    private int _sizesRead;
     private const int AcroForm = 1;
     private const uint FieldTint = 0xFFB070; // Blue, green, red.
 
@@ -127,18 +128,20 @@ public sealed partial class PdfDocument
 
     private void Load()
     {
+        try { OpenAndReadProperties(); }
+        catch
+        {
+            Free();
+            throw;
+        }
+    }
+
+    private void OpenAndReadProperties()
+    {
         _version.Open(_password);
         PageCount = Native.FPDF_GetPageCount(_doc);
-        if (PageCount <= 0)
-        {
-            Free();
-            throw new PdfOpenException(OpenError.Format);
-        }
-        if (_failedReads > 0)
-        {
-            Free();
-            throw new PdfOpenException(OpenError.File, _source.LastError);
-        }
+        if (_failedReads > 0) throw new PdfOpenException(OpenError.File, _source.LastError);
+        if (PageCount <= 0) throw new PdfOpenException(OpenError.Format);
         _version.OpenForm();
 
         PageSizes = new PageSize[PageCount];
@@ -189,6 +192,7 @@ public sealed partial class PdfDocument
                 : new PageSize(595, 842);
             changed |= PageSizes[i] != PageSizes[0];
         }
+        if (from <= _sizesRead) _sizesRead = Math.Max(_sizesRead, to);
         return changed;
     }
 
@@ -203,6 +207,7 @@ public sealed partial class PdfDocument
     private unsafe void Render(int pageIndex, RenderArea area, nint pixels, int stride, PdfPriority priority,
         bool forPrinter, bool annotations, CancellationToken ct)
     {
+        var failures = _failedReads;
         WithPage(pageIndex, page =>
         {
             if (area.Width <= 0 || area.Height <= 0 || stride < (long)area.Width * 4)
@@ -245,6 +250,7 @@ public sealed partial class PdfDocument
             }
             return true;
         });
+        if (_failedReads != failures) throw new IOException($"第 {pageIndex + 1} 頁讀取不完整。", _source.LastError);
     }
 
     public async Task CloseAsync()
@@ -253,7 +259,7 @@ public sealed partial class PdfDocument
         {
             if (!_closed) Free();
         }).ConfigureAwait(false);
-        foreach (var version in _versions) await version.Source.DisposeAsync().ConfigureAwait(false);
+        await Task.WhenAll(_versions.Select(async version => await version.Source.DisposeAsync().ConfigureAwait(false))).ConfigureAwait(false);
     }
 
     private void Free()
@@ -270,10 +276,13 @@ public sealed partial class PdfDocument
     private T WithPage<T>(int index, Func<nint, T> work)
     {
         ThrowIfClosed();
+        var failures = _failedReads;
+        // An early jump can outrun the background size reader. It still reports the layout change later.
+        if (index >= _sizesRead && index < PageCount) ReadPageSizes(index, index + 1);
         var page = Native.FPDF_LoadPage(_doc, index);
         if (page == 0)
-            throw _source.LastError is { } e
-                ? new IOException("檔案讀不到。", e)
+            throw _failedReads != failures
+                ? new IOException("檔案讀不到。", _source.LastError)
                 : new InvalidOperationException($"Page {index + 1} is damaged.");
         if (_form != 0) Native.FORM_OnAfterLoadPage(page, _form);
         try
