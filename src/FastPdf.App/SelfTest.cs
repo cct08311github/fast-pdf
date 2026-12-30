@@ -183,6 +183,18 @@ internal static class SelfTest
             tool.Close();
         }
 
+        // Nothing but stopping is possible while a tool works, and all is back afterwards.
+        var waiting = new WaitingWindow();
+        waiting.Show(window);
+        await Picture(waiting, folder, "waiting");
+        waiting.GetVisualDescendants().OfType<Button>().First(b => b.Classes.Contains("primary")).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        var stop = waiting.GetVisualDescendants().OfType<Button>().First(b => Equals(b.Content, "取消"));
+        Expect(!waiting.Body.IsEffectivelyEnabled && stop.IsEffectivelyEnabled, "A tool window can be changed while it works.");
+        stop.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await Until(() => !waiting.IsRunning, "The tool did not stop.");
+        Expect(waiting.Body.IsEffectivelyEnabled, "A tool window stays locked after its work.");
+        waiting.Close();
+
         // A file that disappears after it was chosen, for example, must not end the program.
         var broken = new BrokenWindow();
         broken.Show(window);
@@ -234,6 +246,14 @@ internal static class SelfTest
             var found = string.Concat(At(left, top), At(right, top), At(left, bottom), At(right, bottom));
             Expect(found == expected[note - 1] && image.Width > image.Height == note < 5, $"A photo with note {note} is turned wrongly: {found}.");
         }
+    }
+
+    /// <summary>Works until it is stopped.</summary>
+    private sealed class WaitingWindow : ToolWindow
+    {
+        public Panel Body { get; } = new();
+        public WaitingWindow() : base("", "go") => Build(Body);
+        protected override Task RunAsync(CancellationToken ct) => Task.Delay(Timeout.Infinite, ct);
     }
 
     /// <summary>Fails in a way that no tool window expects.</summary>
@@ -697,6 +717,8 @@ internal static class SelfTest
 
         var data = new PersonalDataWindow(document, tab.Marks);
         data.Show(window);
+        var go = data.GetVisualDescendants().OfType<Button>().First(b => b.Classes.Contains("primary"));
+        await Until(() => go.IsEnabled, "The search for personal data did not end.");
         await Picture(data, folder, "redaction-personal-data");
         Expect(data.Entries.All(e => !e.IsTicked), "Something was ticked without the user.");
         data.Close();

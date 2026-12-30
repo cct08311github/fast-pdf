@@ -16,6 +16,7 @@ internal abstract class ToolWindow : Window
     private readonly TextBlock _message = new() { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button _go, _cancel;
     private CancellationTokenSource? _running;
+    private Control? _body;
     internal bool IsRunning => _running is not null;
 
     protected ToolWindow(string title, string go)
@@ -31,6 +32,9 @@ internal abstract class ToolWindow : Window
             if (IsRunning) return;
             using var stop = _running = new CancellationTokenSource();
             _go.IsEnabled = false;
+            // The work goes by what was chosen when it started. Only stopping it is left.
+            var body = LocksBody ? _body : null;
+            if (body is not null) body.IsEnabled = false;
             try { await RunAsync(stop.Token); }
             catch (OperationCanceledException) { Tell(Cancelled); }
             catch (Exception e)
@@ -49,6 +53,7 @@ internal abstract class ToolWindow : Window
             {
                 _running = null;
                 _go.IsEnabled = true;
+                if (body is not null) body.IsEnabled = true;
             }
         };
         _cancel.Click += (_, _) => { if (_running is { } running) running.Cancel(); else Close(); };
@@ -62,6 +67,12 @@ internal abstract class ToolWindow : Window
     protected virtual string Cancelled => "已取消，沒有留下任何新檔案。";
 
     protected abstract Task RunAsync(CancellationToken ct);
+
+    /// <summary>False for a window that keeps a part of itself in use while it works, and locks the rest itself.</summary>
+    protected virtual bool LocksBody => true;
+
+    /// <summary>Whether the button that starts the work can be pressed.</summary>
+    protected bool MayGo { set => _go.IsEnabled = value; }
 
     protected void Finish(object? result)
     {
@@ -80,6 +91,7 @@ internal abstract class ToolWindow : Window
         DockPanel.SetDock(bottom, Dock.Bottom);
         var root = new DockPanel { Margin = new Thickness(18) };
         root.Children.AddRange([bottom, body]);
+        _body = body;
         Content = root;
     }
 

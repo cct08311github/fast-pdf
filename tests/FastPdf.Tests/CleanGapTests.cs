@@ -80,6 +80,13 @@ public sealed class CleanGapTests : IDisposable
             (21, Content("/Type /Metadata /Subtype /XML", "<x>SECRETmetadata</x>")));
         var (_, text) = await Clean(file);
         Assert.DoesNotContain("SECRET", text);
+        // The same in a copy that keeps the text of this page.
+        var doc = await PdfDocument.OpenAsync(file);
+        await doc.SaveRedactedAsync(At("clean.pdf"), [new RedactionArea(0, new PageRect(200, 10, 20, 20))], false);
+        await doc.CloseAsync();
+        var plain = At("clean.qdf");
+        await Tool().RunAsync(["--qdf", "--object-streams=disable", "--decode-level=all", At("clean.pdf"), plain], null);
+        Assert.DoesNotContain("SECRET", Encoding.Latin1.GetString(await File.ReadAllBytesAsync(plain)));
     }
 
     [Fact]
@@ -175,6 +182,16 @@ public sealed class CleanGapTests : IDisposable
         Assert.StartsWith("第 1-3 頁", lines[0]);
         Assert.StartsWith("第 5 頁", lines[1]);
         Assert.Contains("共 30 頁", Assert.Single(SearchGaps.Describe(Enumerable.Range(0, 30).Select(i => new SearchGap(i * 2, SearchGapReason.Unreadable)))));
+    }
+
+    [Fact]
+    public void The_summary_lists_the_lines_and_pages_that_were_not_checked()
+    {
+        Assert.Empty(SearchGaps.Unfinished([], 0));
+        var lines = SearchGaps.Unfinished([new(0, SearchGapReason.NoText), new(0, SearchGapReason.NoText)], 2);
+        Assert.Equal(2, lines.Count);
+        Assert.Contains("2 行", lines[0]);
+        Assert.StartsWith("第 1 頁", lines[1]);
     }
 
     [Fact]

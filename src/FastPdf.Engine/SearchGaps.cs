@@ -31,6 +31,11 @@ public static class SearchGaps
         };
     }
 
+    /// <summary>All that a search for more to remove could not look at. Empty when it looked everywhere.</summary>
+    /// <param name="skipped">How many marked lines were not looked for.</param>
+    public static IReadOnlyList<string> Unfinished(IEnumerable<SearchGap> gaps, int skipped) =>
+        [.. skipped > 0 ? [$"標示的文字很多或很長，其中 {skipped} 行沒有檢查是否也出現在其他地方。"] : Array.Empty<string>(), .. Describe(gaps)];
+
     /// <summary>What a list of possible personal data says about itself.</summary>
     public static string Status(int found, int ticked, bool complete) => (found, complete) switch
     {

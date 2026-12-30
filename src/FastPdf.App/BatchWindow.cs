@@ -215,6 +215,9 @@ internal sealed class BatchWindow : ToolWindow
 
     // The work
 
+    // The list of files stays in use.
+    protected override bool LocksBody => false;
+
     protected override async Task RunAsync(CancellationToken ct)
     {
         if (_rows.Count == 0)
