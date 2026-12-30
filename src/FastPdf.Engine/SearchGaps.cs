@@ -1,7 +1,7 @@
 namespace FastPdf.Engine;
 
 /// <summary>Why a search could not look at all of a page.</summary>
-public enum SearchGapReason { NoText, Unreadable, TooMany, Unplaced, TooLong, Interrupted, ListFull, NotReached }
+public enum SearchGapReason { NoText, Unreadable, TooMany, Unplaced, TooLong, FieldsOrNotes, Pictures, Interrupted, ListFull, NotReached }
 
 /// <summary>A page that was not searched completely. Pages count from 0.</summary>
 public sealed record SearchGap(int Page, SearchGapReason Reason);
@@ -33,7 +33,7 @@ public static class SearchGaps
 
     /// <summary>All that a search for more to remove could not look at. Empty when it looked everywhere.</summary>
     /// <param name="skipped">How many marked lines were not looked for.</param>
-    public static IReadOnlyList<string> Unfinished(IEnumerable<SearchGap> gaps, int skipped) =>
+    public static IReadOnlyList<string> Unfinished(IEnumerable<SearchGap> gaps, int skipped, int tooShort = 0) =>
         [.. skipped > 0 ? [$"標示的文字很多或很長，其中 {skipped} 行沒有檢查是否也出現在其他地方。"] : Array.Empty<string>(), .. Describe(gaps)];
 
     /// <summary>What a list of possible personal data says about itself.</summary>

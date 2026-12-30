@@ -269,6 +269,12 @@ public sealed partial class PdfDocument
         }
     }
 
+    internal static async Task<string?> KeptNoteAsync(Task putting)
+    {
+        await putting.ConfigureAwait(false);
+        return null;
+    }
+
     /// <param name="expected">What has to be there still. Someone else may have saved it at any moment.</param>
     internal static async Task PutInPlaceAsync(string temp, string path, bool overwrite, FileStamp? expected = null)
     {

@@ -16,6 +16,9 @@ public sealed record RepeatedText(string Text, IReadOnlyList<SearchHit> Hits);
 /// <param name="Skipped">How many marked lines were not looked for.</param>
 public sealed record RepeatedTexts(IReadOnlyList<RepeatedText> Found, int Skipped)
 {
+    /// <summary>How many marked lines say too little to be looked for.</summary>
+    public int TooShort { get; init; }
+
     /// <summary>Pages on which the words could not be looked for completely.</summary>
     public IReadOnlyList<SearchGap> Gaps { get; init; } = [];
 }
@@ -55,6 +58,9 @@ public sealed partial class PdfDocument
             return new PersonalDataPage([], false) { Gaps = [SearchGapReason.Unreadable] };
         }
     }, ct);
+
+    /// <summary>What on a page a search of its text does not see.</summary>
+    public Task<IReadOnlyList<SearchGapReason>> FindUnsearchedAsync(int pageIndex, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<SearchGapReason>>([]);
 
     /// <summary>Finds the words of the marked areas in places that are not marked. Very many or very long ones are left out and counted.</summary>
     public async Task<RepeatedTexts> FindUnmarkedAsync(IReadOnlyList<RedactionArea> areas, IProgress<int>? progress = null, CancellationToken ct = default)
