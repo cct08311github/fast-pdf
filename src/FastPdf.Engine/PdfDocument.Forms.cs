@@ -188,9 +188,48 @@ public sealed partial class PdfDocument
     public Task SetFieldOptionsAsync(FormField field, IReadOnlyList<int> options)
     {
         if (field.Kind is not (FieldKind.Choice or FieldKind.List)) throw new ArgumentException("Not a list.", nameof(field));
-        // Once something is chosen in a drop-down list, nothing can clear it again.
-        if (field is { Kind: FieldKind.Choice, Selected.Count: 0 } && options.Count > 0) return FillInNewVersionAsync(field, page => Choose(page, field, options));
-        return FillAsync(field, page => Choose(page, field, options));
+        return ChooseAsync(field, options);
+    }
+
+    private async Task ChooseAsync(FormField field, IReadOnlyList<int> options)
+    {
+        CheckFill(field);
+        // Once something is chosen in a drop-down list, nothing can clear it again. A value that is none of the options
+        // may be lost by choosing, too.
+        if (field is { Kind: FieldKind.Choice, Selected.Count: 0 } && options.Count > 0 || !await CanChooseBackAsync(field, options).ConfigureAwait(false))
+            await FillInNewVersionAsync(field, page => Choose(page, field, options)).ConfigureAwait(false);
+        else await FillAsync(field, page => Choose(page, field, options)).ConfigureAwait(false);
+    }
+
+    /// <summary>Whether undo can give a list its present state back. Where in doubt, it is tried out on a copy.</summary>
+    private async Task<bool> CanChooseBackAsync(FormField field, IReadOnlyList<int> options)
+    {
+        var plain = await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => WithPage(field.Page, page =>
+        {
+            FormField? now = null;
+            WithAnnot(page, field.Index, annot => now = ReadField(annot, field.Page, field.Index, field.Bounds, field.Options.Count));
+            // Nothing chosen and no value, or the value is the chosen option.
+            return now is not null && (now.Selected.Count == 0 ? now.Value.Length == 0 : now.Options[now.Selected[0]] == now.Value);
+        })).ConfigureAwait(false);
+        if (plain) return true;
+
+        var copy = (await CopyAsync(PdfPriority.Visible, () => { }, () => true, () => { }, evenIncomplete: true).ConfigureAwait(false))!;
+        try
+        {
+            return await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => copy.WithPage(field.Page, page =>
+            {
+                var before = copy.ReadFields(page, field.Page);
+                if (before.FirstOrDefault(f => f.Index == field.Index) is not { } now) return false;
+                copy.WithSamePages(page, field.Page, [now], () => copy.Choose(page, now, options));
+                try { copy.Restore(page, field.Page, before); }
+                catch (InvalidOperationException) { return false; }
+                return true;
+            })).ConfigureAwait(false);
+        }
+        finally
+        {
+            await copy.CloseAsync().ConfigureAwait(false);
+        }
     }
 
     /// <summary>Clicks a check box or a round button.</summary>

@@ -12,6 +12,9 @@ public sealed partial class PdfDocument
     private const double AllPicturesArea = 50_000;
     private const int AnnotSquiggly = 11;
     private const int MaxAppearanceBytes = 1 << 20;
+    // All drawings of a page together. Far more than real stamps and signatures need, and many annotations that
+    // share a large drawing must not keep the only PDFium thread busy.
+    private const int MaxPageAppearanceBytes = 4 * MaxAppearanceBytes;
 
     /// <summary>What on a page a search of its text does not see.</summary>
     public Task<IReadOnlyList<SearchGapReason>> FindUnsearchedAsync(int pageIndex, CancellationToken ct = default) => PdfWorker.Shared.RunAsync<IReadOnlyList<SearchGapReason>>(PdfPriority.Search, () =>
@@ -34,17 +37,18 @@ public sealed partial class PdfDocument
     {
         var count = Native.FPDFPage_GetAnnotCount(page);
         if (count is < 0 or > MaxAnnotationsPerPage) return true;
+        var room = (long)MaxPageAppearanceBytes;
         for (var i = 0; i < count; i++)
         {
             // What cannot be opened counts as unsearched.
             var shows = true;
-            WithAnnot(page, i, annot => shows = MayShowWords(annot));
+            WithAnnot(page, i, annot => shows = MayShowWords(annot, ref room));
             if (shows) return true;
         }
         return false;
     }
 
-    private unsafe bool MayShowWords(nint annot)
+    private unsafe bool MayShowWords(nint annot, ref long room)
     {
         var kind = Native.FPDFAnnot_GetSubtype(annot);
         // Notes and links do not come along. Highlights, lines and ink are marks on the page, not words.
@@ -54,7 +58,7 @@ public sealed partial class PdfDocument
         if (kind == Native.AnnotWidget)
         {
             var form = _form;
-            if (form == 0) return Native.FPDFAnnot_HasKey(annot, "V") != 0 || AppearanceShowsWords(annot);
+            if (form == 0) return Native.FPDFAnnot_HasKey(annot, "V") != 0 || AppearanceShowsWords(annot, ref room);
             var type = Native.FPDFAnnot_GetFormFieldType(form, annot);
             if (type is CheckBoxField or RadioField) return false;
             if (ReadUtf16((buffer, bytes) => Native.FPDFAnnot_GetFormFieldValue(form, annot, buffer, bytes), MaxContents).Length > 0) return true;
@@ -62,15 +66,20 @@ public sealed partial class PdfDocument
             if (type == ListField && Native.FPDFAnnot_GetOptionCount(form, annot) > 0) return true;
         }
         // Buttons, signatures, stamps and the rest show what their drawing says.
-        return AppearanceShowsWords(annot);
+        return AppearanceShowsWords(annot, ref room);
     }
 
-    private static unsafe bool AppearanceShowsWords(nint annot)
+    private static unsafe bool AppearanceShowsWords(nint annot, ref long room)
     {
         var bytes = Native.FPDFAnnot_GetAP(annot, 0, null, new CULong(0)).Value;
         if (bytes <= 2) return false;
-        if (bytes > MaxAppearanceBytes) return true;
-        var drawing = ReadUtf16((buffer, size) => Native.FPDFAnnot_GetAP(annot, 0, buffer, size), MaxAppearanceBytes);
+        if (bytes > MaxAppearanceBytes || (room -= (long)bytes) < 0) return true;
+        // All of it: a string in a drawing may hold a zero byte. The last character only closes the text.
+        var buffer = new char[(int)(bytes / 2)];
+        fixed (char* p = buffer) Native.FPDFAnnot_GetAP(annot, 0, p, new CULong((nuint)buffer.Length * 2));
+        var drawing = new string(buffer, 0, buffer.Length - 1);
+        // Bytes that are no plain text are glyph codes, which cannot be told apart from words.
+        if (drawing.AsSpan().ContainsAnyExceptInRange('\u0001', '\u00ff')) return true;
         // Text, another drawing that may hold text, or a picture. Empty strings show nothing.
         return ShowsWords().IsMatch(EmptyText().Replace(drawing, ""));
     }
@@ -78,7 +87,8 @@ public sealed partial class PdfDocument
     [GeneratedRegex(@"(?<![A-Za-z/])(Tj|TJ|Do|BI)(?![A-Za-z])|[)>\]]\s*['""]")]
     private static partial Regex ShowsWords();
 
-    [GeneratedRegex(@"(\(\)|(?<!<)<>)\s*(Tj|'|"")")]
+    // A bracket after an odd number of backslashes is part of a string, not the start of an empty one.
+    [GeneratedRegex(@"(\((?<=(?<!\\)(?:\\\\)*\()\)|(?<!<)<>)\s*(Tj|'|"")")]
     private static partial Regex EmptyText();
 
     private static bool HasPicturesToRead(nint page)
