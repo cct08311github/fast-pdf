@@ -17,7 +17,13 @@ internal sealed record DrawState(double CharSpace, double WordSpace, string Font
 /// <summary>An operator that shows text or draws an object. Start and End are its place in the stream, with its operands.</summary>
 /// <param name="ActualTexts">The second copies of the text in the marked parts around it.</param>
 /// <param name="NamedProperties">A marked part around it takes its properties from the resources.</param>
-internal sealed record DrawOperator(int Start, int End, string Name, IReadOnlyList<TextElement> Text, string Raw, DrawState State, IReadOnlyList<int> ActualTexts, bool NamedProperties = false);
+internal sealed record DrawOperator(int Start, int End, string Name, IReadOnlyList<TextElement> Text, string Raw, DrawState State, TextCopy? ActualTexts, bool NamedProperties = false);
+
+/// <summary>
+/// A second copy of some text, by its number, and the next one further out. Marked parts inside each other share the
+/// outer links, so deep nesting does not copy the list again at every level.
+/// </summary>
+internal sealed record TextCopy(int Number, TextCopy? Outer);
 
 /// <summary>
 /// Finds the text and image operators in the instructions of a page. Everything else is left exactly as it is, which is
@@ -33,6 +39,7 @@ internal sealed class ContentStream
 
     private readonly byte[] _data;
     private readonly List<(int Start, int End, byte[] New)> _changes = [];
+    private readonly HashSet<int> _dropped = [];
     private int _at;
 
     /// <summary>Operators that show at least one character, in order. PDFium makes one text object of each.</summary>
@@ -65,8 +72,8 @@ internal sealed class ContentStream
         var operands = new List<Token>();
         var state = DrawState.Start;
         var saved = new Stack<DrawState>();
-        var marked = new Stack<(int[] ActualTexts, bool Named)>();
-        (int[] ActualTexts, bool Named) Around() => marked.TryPeek(out var mark) ? mark : ([], false);
+        var marked = new Stack<(TextCopy? ActualTexts, bool Named)>();
+        (TextCopy? ActualTexts, bool Named) Around() => marked.TryPeek(out var mark) ? mark : (null, false);
         while (true)
         {
             var token = Next();
@@ -113,7 +120,8 @@ internal sealed class ContentStream
                 case "BDC":
                     var around = Around();
                     var named = operands.Count >= 2 && operands[^1].Kind == Kind.Name;
-                    marked.Push(([.. around.ActualTexts, .. FindActualTexts(operands)], around.Named || named));
+                    var copies = FindActualTexts(operands).Aggregate(around.ActualTexts, (outer, number) => new TextCopy(number, outer));
+                    marked.Push((copies, around.Named || named));
                     break;
                 case "BMC": marked.Push(Around()); break;
                 case "EMC": marked.TryPop(out _); break;
@@ -126,11 +134,11 @@ internal sealed class ContentStream
                         Texts.Add(new DrawOperator(start, token.End, name, elements, "", state, Around().ActualTexts, Around().Named));
                     break;
                 case "Do":
-                    Drawings.Add(new DrawOperator(start, token.End, name, [], Raw(), state, []));
+                    Drawings.Add(new DrawOperator(start, token.End, name, [], Raw(), state, null));
                     break;
                 case "BI":
                     var end = SkipInlineImage();
-                    Drawings.Add(new DrawOperator(token.Start, end, name, [], Encoding.Latin1.GetString(_data, token.Start, end - token.Start), state, []));
+                    Drawings.Add(new DrawOperator(token.Start, end, name, [], Encoding.Latin1.GetString(_data, token.Start, end - token.Start), state, null));
                     break;
             }
             operands.Clear();
@@ -211,10 +219,13 @@ internal sealed class ContentStream
         _changes.Add((old.Start, old.End, Encoding.Latin1.GetBytes(text.ToString())));
         if (!textChanged) return;
         // The second copy of the text no longer says what is on the page. The rest of the properties stays.
-        foreach (var (start, end) in old.ActualTexts.Select(i => _actualTexts[i]))
+        for (var copy = old.ActualTexts; copy is not null; copy = copy.Outer)
         {
+            var (start, end) = _actualTexts[copy.Number];
             if (end < 0) throw new InvalidDataException("A replacement text cannot be taken out.");
-            if (!_changes.Any(c => c.Start == start)) _changes.Add((start, end, []));
+            // Taken out before, and then so was everything further out.
+            if (!_dropped.Add(copy.Number)) break;
+            _changes.Add((start, end, []));
         }
     }
 
