@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace FastPdf.Engine;
@@ -121,9 +122,12 @@ public sealed partial class PdfDocument
             {
                 result.AddRange(glyphs.Operator.Text);
                 Move(-lead);
-                _content.Replace(glyphs.Operator, result);
+                _content.Replace(glyphs.Operator, result, textChanged: false);
                 return shift;
             }
+
+            // Replacement text that the resources hold cannot be taken out of the page.
+            if (glyphs.Operator.NamedProperties && HasReplacementText(_objects[part.Index])) throw new ContentChangeException(NotSafe);
 
             // Do not retype a supplementary character when the source codes are ambiguous.
             if (glyphs.Codes is null && part.Text.Any(char.IsSurrogate)) throw new ContentChangeException(NotSafe);
@@ -234,6 +238,14 @@ public sealed partial class PdfDocument
             result.AddRange(glyphs.Tail);
             _content.Replace(glyphs.Operator, result);
             return shift + (at - old) * scale;
+        }
+
+        private static unsafe bool HasReplacementText(nint obj)
+        {
+            var count = Native.FPDFPageObj_CountMarks(obj);
+            for (var i = 0; i < count; i++)
+                if (Native.FPDFPageObjMark_GetParamStringValue(Native.FPDFPageObj_GetMark(obj, new CULong((nuint)i)), "ActualText", null, new CULong(0), out _) != 0) return true;
+            return false;
         }
 
         /// <summary>From the page that is open now. PDFium can let go of a font together with the page it was read from.</summary>

@@ -132,4 +132,148 @@ public sealed class TextChangeTests : IDisposable
         }
         finally { await doc.CloseAsync(); }
     }
+
+    // Replacement text of marked parts
+
+    [Fact]
+    public async Task Text_with_replacement_text_from_the_resources_is_not_changed()
+    {
+        var doc = await Open("/Span /Alt BDC BT /F 20 Tf 40 150 Td (Hello) Tj ET EMC");
+        try
+        {
+            var line = await Line(doc, "Hel");
+            await Refused(doc, () => doc.ChangeLineAsync(line, "Help", Choose));
+        }
+        finally { await doc.CloseAsync(); }
+    }
+
+    [Fact]
+    public async Task Named_properties_without_replacement_text_stay()
+    {
+        var doc = await Open("/P /Plain BDC BT /F 20 Tf 40 150 Td (Hello) Tj ET EMC");
+        try
+        {
+            await doc.ChangeLineAsync(await Line(doc, "Hello"), "Help", Choose);
+            Assert.Equal("Help", (await Line(doc, "Hel")).Text);
+            Assert.Contains("/P /Plain BDC", await Saved(doc));
+        }
+        finally { await doc.CloseAsync(); }
+    }
+
+    [Theory]
+    [InlineData("/P << /MCID 3 /Lang (en-US) /ActualText (Hello) >> BDC", "EMC")]
+    [InlineData("/P << /ActualText (Hello) /MCID 3 /Lang (en-US) >> BDC /Span << /ActualText <48656C6C6F> >> BDC", "EMC EMC")]
+    public async Task Only_the_replacement_text_is_taken_out_of_a_marked_part(string open, string close)
+    {
+        var doc = await Open($"{open} BT /F 20 Tf 40 150 Td (Hello) Tj ET {close}");
+        try
+        {
+            await doc.ChangeLineAsync(await Line(doc, "Hello"), "Help", Choose);
+            Assert.Equal("Help", (await Line(doc, "Hel")).Text);
+            var saved = await Saved(doc);
+            // Only the one in the resources of the page is left.
+            Assert.Equal(2, saved.Split("ActualText").Length);
+            Assert.Contains("/P <<", saved);
+            Assert.Contains("/MCID 3", saved);
+            Assert.Contains("/Lang (en-US)", saved);
+        }
+        finally { await doc.CloseAsync(); }
+    }
+
+    [Fact]
+    public async Task Replacement_text_that_cannot_be_taken_out_keeps_the_text_as_it_is()
+    {
+        var doc = await Open("/P << /ActualText /Odd >> BDC BT /F 20 Tf 40 150 Td (Hello) Tj ET EMC");
+        try
+        {
+            var line = await Line(doc, "Hel");
+            await Refused(doc, () => doc.ChangeLineAsync(line, "Help", Choose));
+        }
+        finally { await doc.CloseAsync(); }
+    }
+
+    [Fact]
+    public async Task Replacement_text_of_text_that_only_moves_stays()
+    {
+        var doc = await Open("BT /F 20 Tf 40 150 Td (Hello ) Tj /Span << /ActualText (World) >> BDC (World) Tj EMC ET");
+        try
+        {
+            await doc.ChangeLineAsync(await Line(doc, "Hello"), "Hello! World", Choose);
+            Assert.Contains("/ActualText (World)", await Saved(doc));
+        }
+        finally { await doc.CloseAsync(); }
+    }
+
+    // Moving pictures
+
+    private const string Picture = "q 50 0 0 50 40 100 cm /Im Do Q";
+    private const string Stencil = "50 0 0 50 40 100 cm /Mask Do";
+    private static readonly PageRect Target = new(300, 50, 100, 100);
+
+    private static async Task Move(PdfDocument doc) => await doc.MoveImageAsync(Assert.Single((await doc.GetContentAsync(0)).Images), Target);
+
+    /// <summary>The color in the middle of the new place.</summary>
+    private static async Task<(int R, int G, int B)> Middle(PdfDocument doc)
+    {
+        var pixels = GC.AllocateArray<uint>(500 * 200, pinned: true);
+        await doc.RenderAsync(0, new RenderArea(500, 200, 0, 0, 500, 200), Marshal.UnsafeAddrOfPinnedArrayElement(pixels, 0), 500 * 4, PdfPriority.Visible);
+        var p = pixels[100 * 500 + 350];
+        return ((int)(p >> 16 & 255), (int)(p >> 8 & 255), (int)(p & 255));
+    }
+
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\t")]
+    [InlineData(" ")]
+    public async Task A_moved_stencil_keeps_its_color_space(string space)
+    {
+        var doc = await Open($"q /CS0{space}cs 1 0 0 sc 0 1 0 sc {Stencil} Q");
+        try
+        {
+            await Move(doc);
+            var (r, g, b) = await Middle(doc);
+            Assert.True(g > 200 && r < 120 && b < 120, $"{r} {g} {b}");
+        }
+        finally { await doc.CloseAsync(); }
+    }
+
+    [Theory]
+    [InlineData("/Pattern cs /P0 scn")]
+    [InlineData("q q /Pattern cs /P0 scn")]
+    public async Task A_picture_painted_with_a_pattern_is_not_moved(string state)
+    {
+        var close = state.StartsWith('q') ? " Q Q" : "";
+        var doc = await Open($"{state} q {Stencil} Q{close}");
+        try { await Refused(doc, () => Move(doc)); }
+        finally { await doc.CloseAsync(); }
+    }
+
+    [Theory]
+    [InlineData("/Soft gs")]
+    [InlineData("q /Half gs q /Soft gs")]
+    public async Task A_picture_under_a_soft_mask_is_not_moved(string state)
+    {
+        var close = state.StartsWith('q') ? " Q Q" : "";
+        var doc = await Open($"{state} {Picture}{close}");
+        try { await Refused(doc, () => Move(doc)); }
+        finally { await doc.CloseAsync(); }
+    }
+
+    [Theory]
+    [InlineData("q /Half gs q 0 0 1 rg", "Q Q")]
+    [InlineData("/Clear gs", "")]
+    [InlineData("q /Soft gs /Pattern cs /P0 scn Q /Half gs", "")]
+    public async Task A_picture_with_settings_that_can_be_repeated_is_moved(string before, string after)
+    {
+        var doc = await Open($"{before} {Picture} {after}");
+        try
+        {
+            await Move(doc);
+            var moved = Assert.Single((await doc.GetContentAsync(0)).Images);
+            Assert.Equal(300, moved.Bounds.X, 1.0);
+            var (r, _, b) = await Middle(doc);
+            Assert.True(r > 180 && b < 160, $"{r} {b}");
+        }
+        finally { await doc.CloseAsync(); }
+    }
 }

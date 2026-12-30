@@ -251,7 +251,7 @@ internal sealed class HiddenData
     }
 
     /// <summary>The bytes of a name, one character for each, like <see cref="ContentStream.Uses"/> has them.</summary>
-    private static string NameOf(string key) => key.StartsWith("n:/", StringComparison.Ordinal)
+    internal static string NameOf(string key) => key.StartsWith("n:/", StringComparison.Ordinal)
         ? ContentStream.DecodeName(key[3..])
         : Encoding.Latin1.GetString(Encoding.UTF8.GetBytes(key[1..]));
 

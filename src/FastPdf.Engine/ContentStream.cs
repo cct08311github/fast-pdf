@@ -7,13 +7,17 @@ namespace FastPdf.Engine;
 internal readonly record struct TextElement(byte[]? Text, double Move, string? Font = null);
 
 /// <summary>The graphics settings that matter when an operator is moved or its width is calculated.</summary>
-internal sealed record DrawState(double CharSpace, double WordSpace, string Font, IReadOnlyList<string> Settings, string? Fill)
+/// <param name="Space">The instruction that chose the color space of the fill, when one did.</param>
+/// <param name="Pattern">The fill is a pattern, which is placed on the page and not on what it paints.</param>
+internal sealed record DrawState(double CharSpace, double WordSpace, string Font, IReadOnlyList<(string Name, string Raw)> Settings, string? Space, string? Fill, bool Pattern)
 {
-    public static DrawState Start { get; } = new(0, 0, "", [], null);
+    public static DrawState Start { get; } = new(0, 0, "", [], null, null, false);
 }
 
 /// <summary>An operator that shows text or draws an object. Start and End are its place in the stream, with its operands.</summary>
-internal sealed record DrawOperator(int Start, int End, string Name, IReadOnlyList<TextElement> Text, string Raw, DrawState State, int? ActualText);
+/// <param name="ActualTexts">The second copies of the text in the marked parts around it.</param>
+/// <param name="NamedProperties">A marked part around it takes its properties from the resources.</param>
+internal sealed record DrawOperator(int Start, int End, string Name, IReadOnlyList<TextElement> Text, string Raw, DrawState State, IReadOnlyList<int> ActualTexts, bool NamedProperties = false);
 
 /// <summary>
 /// Finds the text and image operators in the instructions of a page. Everything else is left exactly as it is, which is
@@ -40,7 +44,7 @@ internal sealed class ContentStream
     /// <summary>How many q are still open at the end. Negative when there were too many Q.</summary>
     public int OpenStates { get; private set; }
 
-    /// <summary>Marked parts whose properties hold a second copy of the text.</summary>
+    /// <summary>Where marked parts hold a second copy of the text. End is -1 when it cannot be taken out.</summary>
     private readonly List<(int Start, int End)> _actualTexts = [];
 
     /// <summary>What the instructions take from the resources of the page: the kind, and the name without its slash.</summary>
@@ -61,7 +65,8 @@ internal sealed class ContentStream
         var operands = new List<Token>();
         var state = DrawState.Start;
         var saved = new Stack<DrawState>();
-        var marked = new Stack<int?>();
+        var marked = new Stack<(int[] ActualTexts, bool Named)>();
+        (int[] ActualTexts, bool Named) Around() => marked.TryPeek(out var mark) ? mark : ([], false);
         while (true)
         {
             var token = Next();
@@ -98,19 +103,19 @@ internal sealed class ContentStream
                 case "Tw": state = state with { WordSpace = Number(1) }; break;
                 case "Tf": state = state with { Font = operands.Count >= 2 ? Raw() : "" }; break;
                 case "gs":
-                    var setting = Raw();
+                    var setting = (operands.Count > 0 && operands[^1].Kind == Kind.Name ? NameOf(operands[^1]) : "", Raw());
                     state = state with { Settings = [.. state.Settings.Where(s => s != setting), setting] };
                     if (state.Settings.Count > MaxSettings) throw new InvalidDataException("Too many settings.");
                     break;
-                case "g" or "rg" or "k": state = state with { Fill = Raw() }; break;
-                case "cs": state = state with { Fill = Raw() }; break;
-                case "sc" or "scn": state = state with { Fill = state.Fill is { } space && space.EndsWith("cs", StringComparison.Ordinal) ? $"{space} {Raw()}" : state.Fill?.Contains(" cs ") == true ? $"{state.Fill[..(state.Fill.IndexOf(" cs ", StringComparison.Ordinal) + 3)]} {Raw()}" : Raw() }; break;
+                case "g" or "rg" or "k": state = state with { Space = null, Fill = Raw(), Pattern = false }; break;
+                case "cs": state = state with { Space = Raw(), Fill = null, Pattern = operands.Count > 0 && operands[^1].Kind == Kind.Name && NameOf(operands[^1]) == "Pattern" }; break;
+                case "sc" or "scn": state = state with { Fill = Raw(), Pattern = state.Pattern || operands.Any(o => o.Kind == Kind.Name) }; break;
                 case "BDC":
-                    var hasText = _data.AsSpan(start, token.End - start).IndexOf("/ActualText"u8) >= 0;
-                    if (hasText) _actualTexts.Add((start, token.End));
-                    marked.Push(hasText ? _actualTexts.Count - 1 : marked.TryPeek(out var outer) ? outer : null);
+                    var around = Around();
+                    var named = operands.Count >= 2 && operands[^1].Kind == Kind.Name;
+                    marked.Push(([.. around.ActualTexts, .. FindActualTexts(operands)], around.Named || named));
                     break;
-                case "BMC": marked.Push(marked.TryPeek(out var around) ? around : null); break;
+                case "BMC": marked.Push(Around()); break;
                 case "EMC": marked.TryPop(out _); break;
                 case "Tj" or "TJ" or "'" or "\"":
                     if (name == "\"") state = state with { WordSpace = Number(3), CharSpace = Number(2) };
@@ -118,18 +123,43 @@ internal sealed class ContentStream
                     if (name == "\"") text = text.TakeLast(1).ToList();
                     var elements = text.Select(o => new TextElement(o.Bytes, o.Number)).ToArray();
                     if (elements.Any(e => e.Text is { Length: > 0 }))
-                        Texts.Add(new DrawOperator(start, token.End, name, elements, "", state, marked.TryPeek(out var mark) ? mark : null));
+                        Texts.Add(new DrawOperator(start, token.End, name, elements, "", state, Around().ActualTexts, Around().Named));
                     break;
                 case "Do":
-                    Drawings.Add(new DrawOperator(start, token.End, name, [], Raw(), state, null));
+                    Drawings.Add(new DrawOperator(start, token.End, name, [], Raw(), state, []));
                     break;
                 case "BI":
                     var end = SkipInlineImage();
-                    Drawings.Add(new DrawOperator(token.Start, end, name, [], Encoding.Latin1.GetString(_data, token.Start, end - token.Start), state, null));
+                    Drawings.Add(new DrawOperator(token.Start, end, name, [], Encoding.Latin1.GetString(_data, token.Start, end - token.Start), state, []));
                     break;
             }
             operands.Clear();
         }
+    }
+
+    /// <summary>Notes each /ActualText of an inline property list, and returns their numbers.</summary>
+    private List<int> FindActualTexts(List<Token> operands)
+    {
+        var found = new List<int>();
+        var i = operands.FindIndex(o => o.Kind == Kind.DictStart) + 1;
+        if (i == 0) return found;
+        // Keys and values take turns. A value can be a whole array or dictionary.
+        while (i + 1 < operands.Count && operands[i].Kind == Kind.Name)
+        {
+            var (key, value) = (operands[i], operands[i + 1]);
+            var depth = 0;
+            do
+            {
+                if (++i >= operands.Count) break;
+                if (operands[i].Kind is Kind.DictStart or Kind.ArrayStart) depth++;
+                else if (operands[i].Kind is Kind.DictEnd or Kind.ArrayEnd) depth--;
+            } while (depth > 0);
+            i++;
+            if (NameOf(key) != "ActualText") continue;
+            found.Add(_actualTexts.Count);
+            _actualTexts.Add((key.Start, value.Kind == Kind.String ? value.End : -1));
+        }
+        return found;
     }
 
     /// <summary>Stands among the uses for a part that belongs to a layer.</summary>
@@ -157,7 +187,7 @@ internal sealed class ContentStream
     // Changes
 
     /// <summary>Writes other text in the place of a text operator.</summary>
-    public void Replace(DrawOperator old, IReadOnlyList<TextElement> elements)
+    public void Replace(DrawOperator old, IReadOnlyList<TextElement> elements, bool textChanged = true)
     {
         var text = new StringBuilder();
         if (old.Name is "\"") text.Append(CultureInfo.InvariantCulture, $"{N(old.State.WordSpace)} Tw {N(old.State.CharSpace)} Tc ");
@@ -179,9 +209,13 @@ internal sealed class ContentStream
         }
         if (open) text.Append("] TJ");
         _changes.Add((old.Start, old.End, Encoding.Latin1.GetBytes(text.ToString())));
-        // The second copy of the text no longer says what is on the page.
-        if (old.ActualText is { } index && _actualTexts[index] is var (start, end) && !_changes.Any(c => c.Start == start))
-            _changes.Add((start, end, "/Span BMC"u8.ToArray()));
+        if (!textChanged) return;
+        // The second copy of the text no longer says what is on the page. The rest of the properties stays.
+        foreach (var (start, end) in old.ActualTexts.Select(i => _actualTexts[i]))
+        {
+            if (end < 0) throw new InvalidDataException("A replacement text cannot be taken out.");
+            if (!_changes.Any(c => c.Start == start)) _changes.Add((start, end, []));
+        }
     }
 
     /// <summary>Leaves out everything from a place on.</summary>
@@ -190,12 +224,15 @@ internal sealed class ContentStream
     public void Remove(DrawOperator old) => _changes.Add((old.Start, old.End, []));
 
     /// <summary>Takes a drawing out and draws it at the end instead, on top of the rest and free of any clipping.</summary>
-    public void MoveToEnd(DrawOperator old, Affine matrix)
+    /// <param name="plain">The graphics settings that set no soft mask.</param>
+    public void MoveToEnd(DrawOperator old, Affine matrix, IReadOnlySet<string> plain)
     {
         if (HasExtraRestore) throw new InvalidDataException("The states of the page do not match.");
+        // A pattern or a soft mask stays where it is on the page, so the drawing would look different elsewhere.
+        if (old.State.Pattern || old.State.Settings.Any(s => !plain.Contains(s.Name))) throw new InvalidDataException("The state of a drawing cannot be repeated.");
         Remove(old);
         var close = new StringBuilder("\n").Insert(1, "Q ", Math.Max(0, OpenStates) + 1).Append('\n');
-        var settings = string.Join(' ', old.State.Settings.Append(old.State.Fill ?? "").Where(s => s.Length > 0));
+        var settings = string.Join(' ', old.State.Settings.Select(s => s.Raw).Append(old.State.Space).Append(old.State.Fill).Where(s => s is not null));
         _changes.Add((0, 0, "q\n"u8.ToArray()));
         _changes.Add((_data.Length, _data.Length, Encoding.Latin1.GetBytes(
             $"{close}q {settings} {N(matrix.A)} {N(matrix.B)} {N(matrix.C)} {N(matrix.D)} {N(matrix.E)} {N(matrix.F)} cm {old.Raw} Q\n")));

@@ -36,6 +36,33 @@ internal sealed record PageInstructions(string File, string Key, string Details,
         }
     }
 
+    /// <summary>The names of the graphics settings of the page that certainly set no soft mask.</summary>
+    public async Task<HashSet<string>> ReadPlainSettingsAsync(Qpdf qpdf, string? password, CancellationToken ct)
+    {
+        var json = await qpdf.RunAsync(["--json=2", "--json-key=qpdf", "--json-stream-data=none", File], password, ct).ConfigureAwait(false);
+        using var document = JsonDocument.Parse(json);
+        var objects = document.RootElement.GetProperty("qpdf")[1];
+        JsonElement Follow(JsonElement value) => value.ValueKind == JsonValueKind.String && objects.TryGetProperty($"obj:{value.GetString()}", out var target)
+            ? target.TryGetProperty("value", out var plain) ? plain : target.GetProperty("stream").GetProperty("dict")
+            : value;
+        JsonElement? Get(JsonElement dictionary, string key) =>
+            dictionary.ValueKind == JsonValueKind.Object && dictionary.TryGetProperty(key, out var value) ? Follow(value) : null;
+
+        // A page without resources of its own has those of the nearest node above it.
+        JsonElement? node = Follow(objects.GetProperty($"obj:{Key}").GetProperty("value"));
+        for (var i = 0; i < 64 && node is { } below && Get(below, "/Resources") is null; i++) node = Get(below, "/Parent");
+        var result = new HashSet<string>();
+        if (node is { } owner && Get(owner, "/Resources") is { } resources && Get(resources, "/ExtGState") is { ValueKind: JsonValueKind.Object } settings)
+            foreach (var setting in settings.EnumerateObject())
+            {
+                var dictionary = Follow(setting.Value);
+                if (dictionary.ValueKind != JsonValueKind.Object) continue;
+                if (Get(dictionary, "/SMask") is not { } mask || mask.ValueKind == JsonValueKind.String && mask.GetString() == "/None")
+                    result.Add(HiddenData.NameOf(setting.Name));
+            }
+        return result;
+    }
+
     private static (string Page, string[] Contents) ReadPage(string json, int page)
     {
         using var document = JsonDocument.Parse(json);

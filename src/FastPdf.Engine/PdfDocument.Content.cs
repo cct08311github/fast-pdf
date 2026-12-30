@@ -270,13 +270,19 @@ public sealed partial class PdfDocument
     {
         if (to.Width < 1 || to.Height < 1) throw new ArgumentOutOfRangeException(nameof(to));
         var from = image.Bounds;
+        HashSet<string> plain = [];
         return ChangePageAsync(image.Page, image.Change, (page, content) =>
         {
             var display = DisplayMatrix(page, image.Page);
             var shape = new Affine(to.Width / from.Width, 0, 0, to.Height / from.Height,
                 to.X - from.X * to.Width / from.Width, to.Y - from.Y * to.Height / from.Height);
-            content.MoveToEnd(content.Drawings[image.Index], image.Matrix.Then(Invert(display)).Then(shape).Then(display));
-        }, () => from, ct, to);
+            content.MoveToEnd(content.Drawings[image.Index], image.Matrix.Then(Invert(display)).Then(shape).Then(display), plain);
+        }, () => from, ct, to, prepare: async (page, _) =>
+        {
+            if (new ContentStream(page.Data).Drawings.Any(d => d.State.Settings.Count > 0))
+                plain = await page.ReadPlainSettingsAsync(Qpdf.Shared!, _password, ct).ConfigureAwait(false);
+            return false;
+        });
     }
 
     /// <summary>From displayed points, with the top left as the start, to the page's own coordinates.</summary>
