@@ -8,6 +8,9 @@ public sealed record FormField(int Page, int Index, FieldKind Kind, PageRect Bou
 {
     /// <summary>What tells two states of a field apart.</summary>
     internal string State => $"{Name}|{Value}|{Checked}|{string.Join(',', Selected)}";
+
+    /// <summary>Like <see cref="State"/>, but blind to how the lines of a text with several of them end.</summary>
+    internal string RestoredState => Multiline ? (this with { Value = Value.Replace("\r\n", "\n").Replace('\r', '\n') }).State : State;
 }
 
 public sealed partial class PdfDocument
@@ -128,8 +131,57 @@ public sealed partial class PdfDocument
         text = field.Multiline ? text.ReplaceLineEndings("\r") : text.ReplaceLineEndings(" ");
         if (text.Length >= MaxContents || text.Contains('\0'))
             throw new InvalidOperationException($"表單欄位須少於 {MaxContents} 個字元，且不能含有空字元。");
+        return TypeAsync(field, text);
+    }
+
+    private async Task TypeAsync(FormField field, string text)
+    {
+        CheckFill(field);
+        // Undo types the old value again. Where that cannot give it back, undo has to go back to the file as it was.
+        if (!await CanTypeBackAsync(field).ConfigureAwait(false))
+            await FillInNewVersionAsync(field, page => Type(page, field, text)).ConfigureAwait(false);
         // Only a text field surely keeps what is typed; a drop-down list may store another value for it.
-        return FillAsync(field, page => Type(page, field, text), field.Kind == FieldKind.Text ? text.Length : null);
+        else await FillAsync(field, page => Type(page, field, text), field.Kind == FieldKind.Text ? text.Length : null).ConfigureAwait(false);
+    }
+
+    /// <summary>Values of text fields that are known to survive being typed again.</summary>
+    private readonly HashSet<(int Page, int Index, string Name, string Value)> _typeable = [];
+
+    /// <summary>
+    /// Whether the value that a field has now can be typed into it again. Length limits can come from a parent field and
+    /// other things can change what is typed, so it is tried out on a copy of the document.
+    /// </summary>
+    private async Task<bool> CanTypeBackAsync(FormField field)
+    {
+        var known = await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => WithPage(field.Page, page =>
+        {
+            FormField? now = null;
+            WithAnnot(page, field.Index, annot => now = ReadField(annot, field.Page, field.Index, field.Bounds, field.Options.Count));
+            return now is { Kind: FieldKind.Text } && (now.Value.Length == 0 || _typeable.Contains((now.Page, now.Index, now.Name, now.Value)));
+        })).ConfigureAwait(false);
+        if (known) return true;
+
+        var copy = (await CopyAsync(PdfPriority.Visible, () => { }, () => true, () => { }, evenIncomplete: true).ConfigureAwait(false))!;
+        try
+        {
+            var tried = await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => copy.WithPage(field.Page, page =>
+            {
+                var before = copy.ReadFields(page, field.Page);
+                if (before.FirstOrDefault(f => f.Index == field.Index) is not { } now) return (Field: (FormField?)null, Back: false);
+                // Something else first, so that typing the old value has to do all of the work.
+                copy.WithSamePages(page, field.Page, [now], () => copy.Type(page, now, now.Value.Length == 0 ? "x" : ""));
+                try { copy.Restore(page, field.Page, before); }
+                catch (InvalidOperationException) { return (Field: now, Back: false); }
+                return (Field: now, Back: true);
+            })).ConfigureAwait(false);
+            if (tried is { Back: true, Field: { Kind: FieldKind.Text } text })
+                await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => { _typeable.Add((text.Page, text.Index, text.Name, text.Value)); }).ConfigureAwait(false);
+            return tried.Back;
+        }
+        finally
+        {
+            await copy.CloseAsync().ConfigureAwait(false);
+        }
     }
 
     /// <summary>Chooses options of a list by their numbers.</summary>
@@ -217,7 +269,10 @@ public sealed partial class PdfDocument
                 throw;
             }
             if (before.Select(f => f.State).SequenceEqual(after.Select(f => f.State))) return false;
-            Record(new Edit(field.Page, p => Restore(p, field.Page, after), p => Restore(p, field.Page, before), AllPages: true));
+            // What the editor itself has stored can be typed again.
+            if (field.Kind == FieldKind.Text && after.FirstOrDefault(f => f.Index == field.Index) is { } typed)
+                _typeable.Add((typed.Page, typed.Index, typed.Name, typed.Value));
+            Record(new Edit(field.Page, p => RestoreOrKeep(p, field.Page, after, before), p => RestoreOrKeep(p, field.Page, before, after), AllPages: true));
             _filledPages.Add(field.Page);
             return true;
         }));
@@ -293,19 +348,30 @@ public sealed partial class PdfDocument
         return found;
     }
 
+    /// <summary>A step that cannot be completed must not leave a third value behind.</summary>
+    private void RestoreOrKeep(nint page, int pageIndex, List<FormField> wanted, List<FormField> current)
+    {
+        try { Restore(page, pageIndex, wanted); }
+        catch
+        {
+            Restore(page, pageIndex, current);
+            throw;
+        }
+    }
+
     private void Restore(nint page, int pageIndex, List<FormField> wanted)
     {
         // One field at a time: this must also work when the whole page is too long to be read.
         string? Now(FormField field)
         {
             string? state = null;
-            WithAnnot(page, field.Index, annot => state = ReadField(annot, pageIndex, field.Index, field.Bounds, field.Options.Count)?.State);
+            WithAnnot(page, field.Index, annot => state = ReadField(annot, pageIndex, field.Index, field.Bounds, field.Options.Count)?.RestoredState);
             return state;
         }
         foreach (var field in wanted)
-            if (Now(field) is { } state && state != field.State)
+            if (Now(field) is { } state && state != field.RestoredState)
                 WithSamePages(page, pageIndex, [field], () => Restore(page, field));
-        if (wanted.Any(f => Now(f) != f.State)) throw new InvalidOperationException("未能完整還原表單，請核對欄位內容。");
+        if (wanted.Any(f => Now(f) != f.RestoredState)) throw new InvalidOperationException("未能完整還原表單，請核對欄位內容。");
     }
 
     private void Restore(nint page, FormField field)
