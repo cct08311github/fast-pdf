@@ -176,11 +176,11 @@ public sealed class ToolRequestTests
             });
             Send();
             Assert.Equal(limit, taken);
-            // And while the window reads.
-            var reading = ReadAll(receiver);
+            // Count while the window reads, without keeping gigabytes of already delivered requests.
+            var reading = receiver.ReadAllAsync().CountAsync();
             Send();
             receiver.Stop();
-            Assert.Equal(taken, (await reading).Count);
+            Assert.Equal(taken, await reading);
             Assert.False(receiver.HasWaiting);
         }
     }
