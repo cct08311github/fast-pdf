@@ -22,11 +22,18 @@ function Get-Fingerprint([string]$Path) {
     [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($plain))
 }
 
+# Restored as locked, without -r: that would also retarget the portable projects and change their lock files. Both
+# projects name win-x64 themselves, so publishing needs no further restore.
+foreach ($project in 'FastPdf.Preview', 'FastPdf.App') {
+    dotnet restore "$root/src/$project" --locked-mode
+    if ($LASTEXITCODE -ne 0) { throw "The locked restore of $project failed." }
+}
+
 # The preview comes first, because the program only installs exactly these two libraries for the whole computer.
-dotnet publish "$root/src/FastPdf.Preview" -c Release -r win-x64 -o "$Output/preview"
+dotnet publish "$root/src/FastPdf.Preview" -c Release -r win-x64 --no-restore -o "$Output/preview"
 if ($LASTEXITCODE -ne 0) { throw 'The build of the preview failed.' }
 $prints = "-p:PreviewFingerprint=$(Get-Fingerprint "$Output/preview/FastPdfPreview.dll")", "-p:PdfiumFingerprint=$(Get-Fingerprint "$Output/preview/pdfium.dll")"
-dotnet publish "$root/src/FastPdf.App" -c Release -r win-x64 -o $folder @prints
+dotnet publish "$root/src/FastPdf.App" -c Release -r win-x64 --no-restore -o $folder @prints
 if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
 Copy-Item "$Output/preview/FastPdfPreview.dll" $folder
 Remove-Item "$folder/*.pdb"
