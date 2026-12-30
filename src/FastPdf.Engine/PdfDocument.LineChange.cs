@@ -36,6 +36,10 @@ public sealed partial class PdfDocument
         /// <summary>The added text at the end of the page, once it is there.</summary>
         private DrawOperator[]? _ready;
         private int _used;
+
+        /// <summary>How many runs each choice of fonts gave. A choice can leave characters out, so lengths do not tell.</summary>
+        private readonly List<int> _groups = [];
+        private int _group;
         private nint[] _objects = [];
         private Dictionary<nint, ObjectCharacters> _characters = [];
 
@@ -47,10 +51,11 @@ public sealed partial class PdfDocument
 
         public void Apply(nint page, ContentStream content)
         {
-            (_page, _content, _used) = (page, content, 0);
+            (_page, _content, _used, _group) = (page, content, 0, 0);
             _fonts.Clear();
             _codeSizes.Clear();
             if (Missing.Count > 0) _ready = [.. content.Texts.TakeLast(Missing.Count)];
+            else _groups.Clear();
             _objects = [.. ObjectsOf(_page).Where(o => Native.FPDFPageObj_GetType(o) == Native.ObjectText)];
             var textPage = Native.FPDFText_LoadPage(_page);
             if (textPage == 0) throw new ContentChangeException(NotSafe);
@@ -137,11 +142,15 @@ public sealed partial class PdfDocument
                 var bold = weight >= 600 || name.Contains("bold", StringComparison.OrdinalIgnoreCase);
                 var serif = (Native.FPDFFont_GetFlags(font) & 2) != 0;
                 if (state.Font.Length == 0) throw new ContentChangeException(NotSafe);
-                if (_ready is null) Missing.AddRange(fonts(missing.ToString(), name, bold, serif));
-                for (var left = missing.Length; left > 0 && _used < Missing.Count; _used++)
+                if (_ready is null)
+                {
+                    var runs = fonts(missing.ToString(), name, bold, serif);
+                    _groups.Add(runs.Count);
+                    Missing.AddRange(runs);
+                }
+                for (var left = _groups[_group++]; left > 0; left--, _used++)
                 {
                     var run = Missing[_used];
-                    left -= run.Text.Length;
                     at += run.Width * part.Size + run.Text.EnumerateRunes().Count() * state.CharSpace;
                     if (_ready is null) continue;
                     var source = _ready[_used];
