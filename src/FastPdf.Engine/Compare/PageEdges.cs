@@ -84,7 +84,8 @@ internal static class PageEdges
             // Do not use this shortcut for repeated data, shortened runs or internal gaps.
             if (left.Count == right.Count && left[0].Page != right[0].Page
                 && right[0].Page - left[0].Page == @new.Pages.Count - old.Pages.Count
-                && (title || counter >= 0 && PageOnly(left[0].Words, counter))) return true;
+                && (title || counter >= 0 && PageOnly(left[0].Words, counter))
+                && PagesAddedBefore(left, right[0].Page - left[0].Page)) return true;
 
             // Chapter boundaries can move. The words carrying this title must still be
             // the same, in order, even if they crossed a page break. In doubt keep the row.
@@ -108,6 +109,18 @@ internal static class PageEdges
                     any |= word != null;
                 }
             return any;
+
+            // The counts alone also fit pages added after a run that itself moved. Require the body
+            // of one of its pages to have moved by the same distance.
+            bool PagesAddedBefore(List<Line> run, int shift)
+            {
+                foreach (var line in run)
+                {
+                    var body = Body(old, oldBody, line.Page);
+                    if (body.Any(w => w != null) && body.SequenceEqual(Body(@new, newBody, line.Page + shift))) return true;
+                }
+                return false;
+            }
 
             static IEnumerable<(int, int)> Gaps(List<Line> lines)
             {
