@@ -217,6 +217,9 @@ public sealed partial class PdfDocument
                 // The codes are unclear, so the whole part is typed again.
                 var runes = part.Text.EnumerateRunes().ToArray();
                 if (runes.Where((x, i) => x.Value == 0xFFFD && !gone.Contains(i)).Any()) throw new ContentChangeException(NotSafe);
+                // Typing again would lose the room between the characters that stay.
+                var inside = glyphs.Operator.Text.SkipWhile(IsRoom).Reverse().SkipWhile(IsRoom);
+                if (runes.Where((_, i) => !gone.Contains(i)).Any() && inside.Any(e => e.Text is null && e.Move != 0)) throw new ContentChangeException(NotSafe);
                 old = LengthOf(part, scale);
                 for (var i = 0; i < runes.Length; i++)
                 {
@@ -250,10 +253,11 @@ public sealed partial class PdfDocument
         private static double WidthOf(FontCodes codes, nint font, uint unicode) =>
             codes.Widths.TryGetValue(unicode, out var width) ? width : GlyphWidth(font, unicode);
 
+        private static bool IsRoom(TextElement e) => e.Text is null or { Length: 0 };
+
         private Glyphs Read(int index)
         {
             var op = _content.Texts[index];
-            static bool IsRoom(TextElement e) => e.Text is null or { Length: 0 };
             var lead = op.Text.TakeWhile(IsRoom).Sum(e => e.Move);
             // Kept as it is, because PDFium leaves out the room before an empty text at the end.
             TextElement[] tail = op.Text.All(IsRoom) ? [] : [.. op.Text.Reverse().TakeWhile(IsRoom).Reverse()];

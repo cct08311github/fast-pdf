@@ -103,4 +103,33 @@ public sealed class TextChangeTests : IDisposable
         }
         finally { await doc.CloseAsync(); }
     }
+
+    // Uncertain codes
+
+    [Fact]
+    public async Task Room_inside_a_text_with_uncertain_codes_is_not_dropped()
+    {
+        var doc = await Open("BT /F 20 Tf 40 150 Td [(o\\001ce) -500 ( 100)] TJ ET");
+        try
+        {
+            var line = await Line(doc, "ce");
+            await Refused(doc, () => doc.ChangeLineAsync(line, line.Text.Replace("100", "150"), Choose));
+        }
+        finally { await doc.CloseAsync(); }
+    }
+
+    [Theory]
+    [InlineData("[(o\\001ce ) 0 (100)] TJ")]
+    [InlineData("[-500 (o\\001ce 100) -500] TJ")]
+    public async Task A_text_with_uncertain_codes_and_no_room_inside_can_change(string show)
+    {
+        var doc = await Open($"BT /F 20 Tf 40 150 Td {show} ET");
+        try
+        {
+            var line = await Line(doc, "ce");
+            await doc.ChangeLineAsync(line, line.Text.Replace("100", "150"), Choose);
+            Assert.Contains("150", (await Line(doc, "ce")).Text);
+        }
+        finally { await doc.CloseAsync(); }
+    }
 }
