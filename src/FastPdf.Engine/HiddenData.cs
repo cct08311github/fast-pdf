@@ -29,9 +29,6 @@ internal sealed class HiddenData
 
     private static readonly string[] Kinds = ["/Font", "/XObject", "/ExtGState", "/ColorSpace", "/Pattern", "/Shading", "/Properties"];
 
-    /// <summary>The names in these belong to the file, so there they do not mean what they mean elsewhere.</summary>
-    private static readonly HashSet<string> NamesOfTheFile = [.. Kinds, "/CharProcs", "/Colorants"];
-
     /// <summary>Something with instructions: a page, a form, a pattern, or a font that is drawn.</summary>
     /// <param name="Dict">Where its resources are.</param>
     /// <param name="Uses">Null when the instructions cannot be read.</param>
@@ -49,6 +46,12 @@ internal sealed class HiddenData
     private readonly HashSet<string> _changed = [];
     private readonly Dictionary<string, Drawn> _drawn = [];
     private readonly HashSet<string> _unclear = [];
+
+    /// <summary>
+    /// Objects that are resources ("/Resources") or a list whose names belong to the file (the kind of the list). In such
+    /// a list a name does not mean what it means elsewhere.
+    /// </summary>
+    private readonly Dictionary<string, string> _lists = [];
 
     private HiddenData(Qpdf qpdf, string file, string temp, string json)
     {
@@ -119,8 +122,9 @@ internal sealed class HiddenData
     private static async Task<HiddenData> FindAsync(Qpdf qpdf, string file, string temp, CancellationToken ct)
     {
         var data = new HiddenData(qpdf, file, temp, await qpdf.RunAsync(["--json=2", "--json-key=qpdf", "--json-stream-data=none", file], null, ct, MostObjects).ConfigureAwait(false));
+        foreach (var (_, dict, _) in data.Dictionaries()) data.FindLists(dict, null);
         foreach (var (key, value) in data._objects)
-            if (key != "trailer" && Drop(value, false)) data._changed.Add(key);
+            if (key != "trailer" && data.Drop(value is JsonObject item ? item["stream"]?["dict"] ?? item["value"] : null, data._lists.GetValueOrDefault(key), key)) data._changed.Add(key);
         // What a layer hides would show in the new file, which has no layers.
         foreach (var (key, dict, isStream) in data.Dictionaries())
             if (isStream && dict.ContainsKey("/OC")) data._unclear.Add(key);
@@ -132,22 +136,87 @@ internal sealed class HiddenData
 
     // Entries that never show
 
-    private static bool Drop(JsonNode? value, bool names)
+    private static bool HasResources(JsonObject dict, string? subtype) =>
+        TextOf(dict["/Type"]) is "/Page" or "/Pages" || dict.ContainsKey("/PatternType") || subtype is "/Form" or "/Type3";
+
+    /// <summary>What an entry holds, when its name says so where it is: resources, a list, or anything else.</summary>
+    private string? ListUnder(JsonObject entries, string? list, string name)
+    {
+        if (list == "/Resources") return Kinds.Contains(name) ? name : null;
+        if (list is not null) return null;
+        var subtype = TextOf(Follow(entries["/Subtype"]));
+        return name switch
+        {
+            "/Resources" when HasResources(entries, subtype) => name,
+            "/CharProcs" when subtype == "/Type3" => name,
+            "/Colorants" => name,
+            _ => null,
+        };
+    }
+
+    /// <summary>Notes the resources and lists that are objects of their own.</summary>
+    private void FindLists(JsonNode? value, string? list)
+    {
+        if (value is JsonArray array)
+        {
+            foreach (var item in array) FindLists(item, null);
+        }
+        else if (value is JsonObject entries)
+        {
+            foreach (var (name, item) in entries)
+            {
+                var under = ListUnder(entries, list, name);
+                var target = item;
+                for (var i = 0; under is not null && i < 10 && TextOf(target) is { } text && IsReference(text); i++)
+                {
+                    if (!_lists.TryAdd($"obj:{text}", under)) break;
+                    var found = _objects[$"obj:{text}"];
+                    target = found?["stream"]?["dict"] ?? found?["value"];
+                }
+                FindLists(target, under);
+            }
+        }
+    }
+
+    private bool Drop(JsonNode? value, string? list, string owner)
     {
         var dropped = false;
         if (value is JsonArray array)
         {
-            foreach (var item in array) dropped |= Drop(item, false);
+            foreach (var item in array) dropped |= Drop(item, null, owner);
             return dropped;
         }
         if (value is not JsonObject entries) return false;
-        var page = !names && TextOf(entries["/Type"]) == "/Page";
+        var isList = list is not null && list != "/Resources";
+        var page = list is null && TextOf(entries["/Type"]) == "/Page";
         foreach (var (name, item) in entries.ToArray())
         {
-            if (!names && Everywhere.Contains(name) || page && !OfPages.Contains(name)) dropped |= entries.Remove(name);
-            else dropped |= Drop(item, NamesOfTheFile.Contains(name));
+            if (!isList && Everywhere.Contains(name) || page && !OfPages.Contains(name)) dropped |= entries.Remove(name);
+            else
+            {
+                // Lists of resources are looked at where their unused entries go. Nothing else takes from these two.
+                if (list is "/CharProcs" or "/Colorants" && Everywhere.Contains(name) && !Fits(list, item)) _unclear.Add(owner);
+                dropped |= Drop(item, ListUnder(entries, list, name), owner);
+            }
         }
         return dropped;
+    }
+
+    /// <summary>Whether this is what such a list holds, and not the data that its name stands for elsewhere.</summary>
+    private bool Fits(string list, JsonNode? item)
+    {
+        var target = Follow(item);
+        var entries = target as JsonObject;
+        if (entries is not null && TextOf(Follow(entries["/Type"])) is "/Metadata" or "/Filespec" or "/EmbeddedFile") return false;
+        var stream = TextOf(item) is { } text && IsReference(text) && _objects[$"obj:{text}"]?["stream"] is not null;
+        return list switch
+        {
+            "/XObject" => stream && TextOf(Follow(entries?["/Subtype"])) is "/Form" or "/Image" or "/PS",
+            "/CharProcs" => stream,
+            "/Colorants" => target is JsonArray { Count: > 0 } color && TextOf(color[0]) == "/Separation",
+            "/ColorSpace" => target is JsonArray || TextOf(target) is ['/', ..],
+            _ => entries is not null,
+        };
     }
 
     // Resources that are not used
@@ -289,7 +358,11 @@ internal sealed class HiddenData
             if (Follow(value) is JsonObject old)
                 foreach (var (name, item) in old)
                 {
-                    if (uses.Contains((kind, NameOf(name))) || kind == "/ColorSpace" && NameOf(name).StartsWith("Default", StringComparison.Ordinal)) entries[name] = item?.DeepClone();
+                    if (uses.Contains((kind, NameOf(name))) || kind == "/ColorSpace" && NameOf(name).StartsWith("Default", StringComparison.Ordinal))
+                    {
+                        if (Everywhere.Contains(name) && !Fits(kind, item)) _unclear.Add(drawn.Key);
+                        entries[name] = item?.DeepClone();
+                    }
                     else dropped = true;
                 }
             if (entries.Count > 0) kept[kind] = entries;
@@ -356,7 +429,7 @@ internal sealed class HiddenData
                 else if (clean.Length != data!.Length)
                 {
                     await File.WriteAllBytesAsync(path, clean, ct).ConfigureAwait(false);
-                    Drop(dict, false);
+                    Drop(dict, null, key);
                     dict.Remove("/Length");
                     if (filters.Length > 1) dict["/Filter"] = filter;
                     _objects[key] = new JsonObject { ["stream"] = new JsonObject { ["datafile"] = path, ["dict"] = dict.DeepClone() } };

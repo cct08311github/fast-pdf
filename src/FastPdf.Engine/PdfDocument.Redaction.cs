@@ -14,10 +14,17 @@ public sealed record RedactionResult(int Areas, IReadOnlyList<int> Pages, IReadO
 public sealed record RepeatedText(string Text, IReadOnlyList<SearchHit> Hits);
 
 /// <param name="Skipped">How many marked lines were not looked for.</param>
-public sealed record RepeatedTexts(IReadOnlyList<RepeatedText> Found, int Skipped);
+public sealed record RepeatedTexts(IReadOnlyList<RepeatedText> Found, int Skipped)
+{
+    /// <summary>Pages on which the words could not be looked for completely.</summary>
+    public IReadOnlyList<SearchGap> Gaps { get; init; } = [];
+}
 
 /// <summary>What a page holds that may be personal data. Not checked means that a person has to look at the page.</summary>
-public sealed record PersonalDataPage(IReadOnlyList<PersonalDataHit> Hits, bool IsChecked);
+public sealed record PersonalDataPage(IReadOnlyList<PersonalDataHit> Hits, bool IsChecked)
+{
+    public IReadOnlyList<SearchGapReason> Gaps { get; init; } = [];
+}
 
 public sealed partial class PdfDocument
 {
@@ -35,14 +42,17 @@ public sealed partial class PdfDocument
             {
                 var content = FoldedTextOf(pageIndex, text);
                 var hits = new List<PersonalDataHit>();
-                foreach (var match in PersonalData.Find(content.Text))
+                var unplaced = false;
+                var matches = PersonalData.Find(content.Text, out var more);
+                foreach (var match in matches)
                     if (MakeHit(page, text, pageIndex, content, match.Start, match.Length) is { } place) hits.Add(new PersonalDataHit(match.Kind, place, match.IsCertain));
-                return new PersonalDataPage(hits, content.Text.Length > 0);
+                    else unplaced = true;
+                return new PersonalDataPage(hits, content.Text.Length > 0) { Gaps = GapsOf(pageIndex, content.Text, more, unplaced) };
             });
         }
         catch (Exception e) when (e is InvalidOperationException or System.Text.RegularExpressions.RegexMatchTimeoutException)
         {
-            return new PersonalDataPage([], false);
+            return new PersonalDataPage([], false) { Gaps = [SearchGapReason.Unreadable] };
         }
     }, ct);
 
@@ -52,25 +62,34 @@ public sealed partial class PdfDocument
         const int longest = 200, mostTexts = 300;
         var texts = new Dictionary<string, string>();
         var skipped = new HashSet<string>();
+        var gaps = new HashSet<SearchGap>();
         foreach (var group in areas.GroupBy(a => a.Page))
-            foreach (var text in await PdfWorker.Shared.RunAsync(PdfPriority.Search, () => TextsUnder(group.Key, group), ct).ConfigureAwait(false))
+        {
+            var (under, gap) = await PdfWorker.Shared.RunAsync(PdfPriority.Search, () => TextsUnder(group.Key, group), ct).ConfigureAwait(false);
+            if (gap is { } reason) gaps.Add(new SearchGap(group.Key, reason));
+            foreach (var text in under)
             {
                 var folded = FoldedText.FoldQuery(text);
                 if (!IsTelling(folded) || texts.ContainsKey(folded)) continue;
                 if (folded.Length <= longest && texts.Count < mostTexts) texts.Add(folded, text.Trim());
                 else skipped.Add(folded);
             }
-        if (texts.Count == 0) return new RepeatedTexts([], skipped.Count);
+        }
+        if (texts.Count == 0) return new RepeatedTexts([], skipped.Count) { Gaps = [.. gaps.OrderBy(g => g.Page)] };
         var found = texts.ToDictionary(t => t.Key, _ => new List<SearchHit>());
         var marked = areas.ToLookup(a => a.Page, a => a.Bounds);
         for (var page = 0; page < PageCount; page++)
         {
             foreach (var (folded, text) in texts)
-                foreach (var hit in (await SearchPageAsync(page, text, ct).ConfigureAwait(false)).Hits)
+            {
+                var search = await SearchPageAsync(page, text, ct).ConfigureAwait(false);
+                gaps.UnionWith(search.Gaps.Select(reason => new SearchGap(page, reason)));
+                foreach (var hit in search.Hits)
                     if (!hit.Rects.All(r => marked[page].Any(a => CoversMiddle(a, r)))) found[folded].Add(hit);
+            }
             progress?.Report(page + 1);
         }
-        return new RepeatedTexts([.. found.Where(f => f.Value.Count > 0).Select(f => new RepeatedText(texts[f.Key], f.Value))], skipped.Count);
+        return new RepeatedTexts([.. found.Where(f => f.Value.Count > 0).Select(f => new RepeatedText(texts[f.Key], f.Value))], skipped.Count) { Gaps = [.. gaps.OrderBy(g => g.Page)] };
 
         // One short number or one character is in too many places to say anything.
         static bool IsTelling(string text) => text.Length >= 4 || text.Length >= 2 && text.All(c => c >= 0x2E80);
@@ -78,10 +97,14 @@ public sealed partial class PdfDocument
             a.Y <= r.Y + r.Height / 2 && a.Y + a.Height >= r.Y + r.Height / 2 && a.X <= r.X + r.Width * 0.1 && a.X + a.Width >= r.X + r.Width * 0.9;
     }
 
-    private IReadOnlyList<string> TextsUnder(int pageIndex, IEnumerable<RedactionArea> areas)
+    private (IReadOnlyList<string> Texts, SearchGapReason? Gap) TextsUnder(int pageIndex, IEnumerable<RedactionArea> areas)
     {
-        try { return WithText(pageIndex, (page, text) => areas.SelectMany(a => TextIn(page, text, pageIndex, a.Bounds).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)).ToArray()); }
-        catch (InvalidOperationException) { return []; }
+        try
+        {
+            return WithText(pageIndex, (page, text) => ((IReadOnlyList<string>)areas.SelectMany(a => TextIn(page, text, pageIndex, a.Bounds).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)).ToArray(),
+                CountChars(text) == 0 ? SearchGapReason.NoText : (SearchGapReason?)null));
+        }
+        catch (InvalidOperationException) { return ([], SearchGapReason.Unreadable); }
     }
 
     private unsafe string TextIn(nint page, nint text, int pageIndex, PageRect area)
@@ -108,7 +131,8 @@ public sealed partial class PdfDocument
         Func<byte[], int, int, byte[]?>? jpeg = null, IProgress<int>? progress = null, CancellationToken ct = default)
     {
         if (areas.Count == 0 && !allPictures) throw new ArgumentException("No areas.", nameof(areas));
-        if (areas.Any(a => a.Page < 0 || a.Page >= PageCount || !(a.Bounds is { Width: > 0, Height: > 0 }))) throw new ArgumentOutOfRangeException(nameof(areas));
+        if (areas.Any(a => a.Page < 0 || a.Page >= PageCount || !(a.Bounds is { Width: > 0, Height: > 0 }) ||
+                !double.IsFinite(a.Bounds.X + a.Bounds.Width) || !double.IsFinite(a.Bounds.Y + a.Bounds.Height))) throw new ArgumentOutOfRangeException(nameof(areas));
         if (!CanEditContent) throw new InvalidOperationException("這份 PDF 的權限設定不允許修改內容。");
         path = Path.GetFullPath(path);
         if (FilePath.Length > 0 && PageTools.SamePath(path, FilePath)) throw new PageToolException(PageToolError.ReplacesSource, "The new file cannot replace its source.");
@@ -293,7 +317,8 @@ public sealed partial class PdfDocument
 
     /// <summary>
     /// Writes the pages into an empty document. Notes, fields and links stop being objects of their own. Returns the pages
-    /// with marks on layers, and writes nothing then: a mark on a hidden layer would show in the new file.
+    /// with marks on layers, or whose notes and fields cannot become part of the page, and writes nothing then: a mark on a
+    /// hidden layer would show in the new file, and what is left over must not come along.
     /// </summary>
     private unsafe IReadOnlyList<int> WritePlain(int[] pages, string path)
     {
@@ -306,15 +331,12 @@ public sealed partial class PdfDocument
             return found;
         })).ToArray();
         if (layered.Length > 0) return layered;
-        foreach (var index in pages)
-            WithPage(index, page =>
-            {
-                DrawMarks(page);
-                Native.FPDFPage_Flatten(page, asShown);
-                for (var i = Native.FPDFPage_GetAnnotCount(page) - 1; i >= 0; i--)
-                    if (Native.FPDFPage_RemoveAnnot(page, i) == 0) throw new InvalidOperationException($"第 {index + 1} 頁的標註無法移除，沒有產生新檔。");
-                return true;
-            });
+        var stubborn = pages.Where(index => !WithPage(index, page =>
+        {
+            DrawMarks(page);
+            return TryFlatten(() => Native.FPDFPage_Flatten(page, asShown), () => Native.FPDFPage_GetAnnotCount(page), i => Native.FPDFPage_RemoveAnnot(page, i) != 0);
+        })).ToArray();
+        if (stubborn.Length > 0) return stubborn;
         var target = new FileVersion(new MemorySource());
         target.Create();
         try
@@ -402,6 +424,16 @@ public sealed partial class PdfDocument
         }
 
         static IOException NotBlack(int page) => new($"檢查時發現第 {page + 1} 頁的標示範圍沒有完全塗黑，已放棄。");
+    }
+
+    /// <summary>Makes notes and fields part of a page. False when something is left, so the page has to be a picture.</summary>
+    internal static bool TryFlatten(Func<int> flatten, Func<int> count, Func<int, bool> remove)
+    {
+        const int failed = 0;
+        if (flatten() == failed) return false;
+        for (var i = count() - 1; i >= 0; i--)
+            if (!remove(i)) return false;
+        return true;
     }
 
     private void CheckPlain(int pageIndex, bool picture) => WithPage(pageIndex, page =>

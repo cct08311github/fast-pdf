@@ -11,6 +11,9 @@ public sealed record PageSearch(IReadOnlyList<SearchHit> Hits, bool HasText)
 {
     /// <summary>The text of the page as it was searched.</summary>
     internal string Text { get; init; } = "";
+
+    /// <summary>Why this page was not searched completely. Empty when it was.</summary>
+    public IReadOnlyList<SearchGapReason> Gaps { get; init; } = [];
 }
 
 public sealed partial class PdfDocument
@@ -22,6 +25,9 @@ public sealed partial class PdfDocument
     /// <summary>Text of pages that were searched before. Only used on the PDFium thread.</summary>
     private readonly Dictionary<int, FoldedText> _textCache = [];
     private long _textCacheSize;
+
+    /// <summary>Pages with more text than is read.</summary>
+    private readonly HashSet<int> _cutPages = [];
 
     /// <summary>Finds the text between two points. Points are in displayed page points. Null when there is no text.</summary>
     public Task<TextRange?> SelectTextAsync(int pageIndex, (double X, double Y) from, (double X, double Y) to, CancellationToken ct = default) =>
@@ -102,14 +108,14 @@ public sealed partial class PdfDocument
             var folded = FoldedText.FoldQuery(query);
             if (_textCache.TryGetValue(pageIndex, out var known) &&
                 (folded.Length == 0 || !known.Text.Contains(folded, StringComparison.Ordinal)))
-                return new PageSearch([], known.Text.Length > 0) { Text = known.Text };
+                return new PageSearch([], known.Text.Length > 0) { Text = known.Text, Gaps = GapsOf(pageIndex, known.Text, false, false) };
             try
             {
                 return WithText(pageIndex, (page, text) => Search(page, text, pageIndex, folded));
             }
             catch (InvalidOperationException)
             {
-                return new PageSearch([], false);
+                return new PageSearch([], false) { Gaps = [SearchGapReason.Unreadable] };
             }
         }, ct);
 
@@ -117,14 +123,31 @@ public sealed partial class PdfDocument
     {
         var content = FoldedTextOf(pageIndex, text);
         var hits = new List<SearchHit>();
-        for (var at = 0; query.Length > 0 && hits.Count < MaxHitsPerPage;)
+        var (tooMany, unplaced) = (false, false);
+        for (var at = 0; query.Length > 0;)
         {
             at = content.Text.IndexOf(query, at, StringComparison.Ordinal);
             if (at < 0) break;
+            if (hits.Count >= MaxHitsPerPage)
+            {
+                tooMany = true;
+                break;
+            }
             if (MakeHit(page, text, pageIndex, content, at, query.Length) is { } hit) hits.Add(hit);
+            else unplaced = true;
             at += query.Length;
         }
-        return new PageSearch(hits, content.Text.Length > 0) { Text = content.Text };
+        return new PageSearch(hits, content.Text.Length > 0) { Text = content.Text, Gaps = GapsOf(pageIndex, content.Text, tooMany, unplaced) };
+    }
+
+    private IReadOnlyList<SearchGapReason> GapsOf(int pageIndex, string content, bool tooMany, bool unplaced)
+    {
+        var gaps = new List<SearchGapReason>();
+        if (content.Length == 0) gaps.Add(SearchGapReason.NoText);
+        if (tooMany) gaps.Add(SearchGapReason.TooMany);
+        if (unplaced) gaps.Add(SearchGapReason.Unplaced);
+        if (_cutPages.Contains(pageIndex)) gaps.Add(SearchGapReason.TooLong);
+        return gaps;
     }
 
     /// <summary>A place in the text prepared for searching. Null when nothing of it is on the page.</summary>
@@ -153,6 +176,8 @@ public sealed partial class PdfDocument
     {
         if (_textCache.TryGetValue(pageIndex, out var known)) return known;
         var count = CountChars(text);
+        if (Native.FPDFText_CountChars(text) > MaxCharsPerPage) _cutPages.Add(pageIndex);
+        else _cutPages.Remove(pageIndex);
         var folded = FoldedText.Fold(count, i => TextUnit(text, i, count));
         if (_textCacheSize + folded.Text.Length > TextCacheLimit)
         {
