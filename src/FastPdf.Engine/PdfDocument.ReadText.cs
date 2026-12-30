@@ -46,9 +46,10 @@ public sealed partial class PdfDocument
 
     /// <summary>
     /// Puts the text over the picture it was read from, without drawing it. It can then be searched, selected and copied.
-    /// Places are in points from the top left of the page as it is shown.
+    /// Places are in points from the top left of the page as it is shown. With a revision, nothing is written when the
+    /// document was changed after that revision was taken.
     /// </summary>
-    public async Task AddReadTextAsync(IReadOnlyList<(int Page, IReadOnlyList<ReadLine> Lines)> pages, CancellationToken ct = default)
+    public async Task AddReadTextAsync(IReadOnlyList<(int Page, IReadOnlyList<ReadLine> Lines)> pages, CancellationToken ct = default, int? revision = null)
     {
         if (pages.Count == 0) throw new ArgumentException("No pages.", nameof(pages));
         if (!CanEditContent) throw new InvalidOperationException("這份 PDF 不允許修改內容。");
@@ -69,7 +70,7 @@ public sealed partial class PdfDocument
             {
                 TryDelete(layer);
             }
-        }, null, ct).ConfigureAwait(false);
+        }, null, ct, revision).ConfigureAwait(false);
     }
 }
 

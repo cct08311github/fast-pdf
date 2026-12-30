@@ -21,6 +21,8 @@ public static class DocumentReader
         {
             ct.ThrowIfCancellationRequested();
             var (pixels, width, height, scale) = await document.PaintForReadingAsync(pages[i], ct).ConfigureAwait(false);
+        // Taken before the first page is painted: the text belongs to the pages as they are now.
+        var revision = await document.GetRevisionAsync(ct).ConfigureAwait(false);
             var lines = await Task.Run(() => reader.Read(new ColorPicture(pixels, width, height), ct), ct).ConfigureAwait(false);
             if (lines.Count == 0) nothing.Add(pages[i]);
             else
@@ -30,7 +32,23 @@ public static class DocumentReader
             }
             progress?.Report(i + 1);
         }
-        if (read.Count > 0) await document.AddReadTextAsync(read, ct).ConfigureAwait(false);
-        return new ReadResult(read.Count, read.Sum(p => p.Lines.Sum(l => l.Characters.Count(c => c.Text != " "))), nothing, unsure);
+        var read = texts.Where(t => t.Text.Lines.Count > 0).Select(t => (t.Page, t.Text.Lines)).ToArray();
+        if (read.Length > 0) await document.AddReadTextAsync(read, ct, revision).ConfigureAwait(false);
+        return Summarize(texts);
+    }
+
+    internal static ReadResult Summarize(IReadOnlyList<(int Page, PageText Text)> pages)
+    {
+        var read = pages.Where(p => p.Text.Lines.Count > 0).ToArray();
+        // A page whose lines were all left out has text, so it does not count as one with nothing on it.
+        var nothing = pages.Where(p => p.Text is { Lines.Count: 0, LeftOut: 0, Unfinished: false }).Select(p => p.Page).ToArray();
+        var leftOut = pages.Where(p => p.Text.LeftOut > 0).ToArray();
+        var unsure = read.Where(p => p.Text.Lines.Sum(l => l.Sure * l.Characters.Count) / p.Text.Lines.Sum(l => l.Characters.Count) < SureEnough).Select(p => p.Page).ToArray();
+        return new ReadResult(read.Length, read.Sum(p => p.Text.Lines.Sum(l => l.Characters.Count(c => c.Text != " "))), nothing, unsure)
+        {
+            LeftOut = [.. leftOut.Select(p => p.Page)],
+            LinesLeftOut = leftOut.Sum(p => p.Text.LeftOut),
+            Unfinished = [.. pages.Where(p => p.Text.Unfinished).Select(p => p.Page)],
+        };
     }
 }
