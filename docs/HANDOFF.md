@@ -1,6 +1,6 @@
 # FastPdf 交接
 
-**接力棒：** 進行中（送審凍結）｜Codex，2026-12-30 12:14（UTC+8）接手，[#22 登記 8209583246](https://github.com/cct08311github/fast-pdf/issues/22#issuecomment-8209583246)。`codex/22-common-candidate` 只申請併回 `claude/project-thread-mg5att`。凍結期間由原負責人處理，結果記在候選 PR。如需修改或在合併前交棒，先解除凍結並推送交接紀錄，新提交須重新驗收與送審。核實併回且在 #22 記錄這一階段完工後，從整合分支接手，重新驗收並進行 1.8.2 全版審查。
+**接力棒：** 進行中｜Codex，2026-12-30 14:04（UTC+8）接手，[#22 登記 8211816463](https://github.com/cct08311github/fast-pdf/issues/22#issuecomment-8211816463)。[PR #39](https://github.com/cct08311github/fast-pdf/pull/39) 已併回 `claude/project-thread-mg5att`，合併提交 `f3bbed8` 與候選版 `4d7613f` 的檔案樹相同。候選階段[已完工](https://github.com/cct08311github/fast-pdf/issues/22#issuecomment-8211814003)，以下候選分支紀錄保留供查閱。從本分支重驗並審查 1.8.2 全版，通過前不可合入 `main` 或發佈。
 
 **審查規則已更新（使用者 2026-12-29）：** 最多三輪，只剩低風險時列清單一次決定，合併和發佈前先問。見 [工作方式](workflow.md#審查與交付)。
 
