@@ -579,13 +579,13 @@ internal sealed partial class MainWindow
 
     public Task WatermarkAsync(DocTab tab, WatermarkChoice choice) => ChangeAsync(tab, async document =>
     {
-        await AddWatermarkAsync(document, choice.Settings, choice.Pages, CancellationToken.None);
+        await AddWatermarkAsync(document, choice.Settings, choice.Picture, choice.Pages, CancellationToken.None);
         return new PageChange(choice.Pages[0], true);
     });
 
-    private static async Task AddWatermarkAsync(PdfDocument document, WatermarkSettings settings, IEnumerable<int> pages, CancellationToken ct)
+    private static async Task AddWatermarkAsync(PdfDocument document, WatermarkSettings settings, WatermarkImage? picture, IEnumerable<int> pages, CancellationToken ct)
     {
-        var layout = await Task.Run(() => Watermarks.Prepare(settings), ct);
+        var layout = await Task.Run(() => Watermarks.Prepare(settings, picture), ct);
         await document.AddWatermarkAsync(layout, [.. pages.Distinct()], settings.Under, ct);
     }
 }

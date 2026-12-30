@@ -573,7 +573,7 @@ internal sealed partial class MainWindow
             {
                 if (job.Watermark is { } watermark)
                 {
-                    try { await AddWatermarkAsync(copy, watermark, job.Pages, stop.Token); }
+                    try { await AddWatermarkAsync(copy, watermark, job.Picture, job.Pages, stop.Token); }
                     catch
                     {
                         Printing.Close(target);

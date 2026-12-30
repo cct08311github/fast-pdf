@@ -399,6 +399,7 @@ internal sealed class PrintWindow : ToolWindow
     private readonly CheckBox _watermark = new() { Content = "加上浮水印（只印在紙上，不會存進檔案）" };
     private readonly TextBlock _watermarkText = new() { Foreground = Look.QuietInk, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly AppState _state;
+    private WatermarkImage? _picture;
 
     public PrintWindow(PdfDocument document, int currentPage, AppState state) : base("列印", "選擇印表機…")
     {
@@ -434,7 +435,7 @@ internal sealed class PrintWindow : ToolWindow
     private async Task ChooseWatermarkAsync()
     {
         if (await new WatermarkWindow(_document, _currentPage, _state.Watermark, choosePages: false).ShowDialog<WatermarkChoice?>(this) is not { } choice) return;
-        _state.Watermark = choice.Settings;
+        (_state.Watermark, _picture) = (choice.Settings, choice.Picture);
         _watermark.IsChecked = true;
         ShowWatermark();
     }
@@ -446,7 +447,7 @@ internal sealed class PrintWindow : ToolWindow
         if (ranges is null) Tell($"頁碼看不懂，或超出 1 到 {_document.PageCount} 頁。");
         else if (_watermark.IsChecked == true && _state.Watermark.Problem is { } problem) Tell($"浮水印還沒設定好：{problem}");
         else Finish(new PrintJob([.. ranges.SelectMany(r => Enumerable.Range(r.First - 1, r.Count))], (PrintScale)_scale.SelectedIndex, _annotations.IsChecked == true,
-            _watermark.IsChecked == true ? _state.Watermark : null));
+            _watermark.IsChecked == true ? _state.Watermark : null, _picture));
         return Task.CompletedTask;
     }
 }

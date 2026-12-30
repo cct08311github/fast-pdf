@@ -330,6 +330,16 @@ internal static class SelfTest
             await Picture(choose, folder, $"watermark-{name}");
             choose.Close();
         }
+        // What was shown is used, also when the file is gone by now.
+        var shown = Watermarks.ReadImage(logo);
+        var gone = settings with { UseImage = true, ImagePath = Path.Combine(folder, "gone.png") };
+        await window.WatermarkAsync(tab, new WatermarkChoice(gone, [0], shown));
+        Expect(await window.SaveAsync(tab), "Saving the file with a remembered picture failed.");
+        var statuses = new List<BatchStatus>();
+        var kept = Path.Combine(folder, "batch-kept");
+        Directory.CreateDirectory(kept);
+        await Batch.RunAsync([document.FilePath], BatchWork.Watermark, gone, kept, (_, status) => statuses.Add(status), CancellationToken.None, _ => Task.CompletedTask, shown);
+        Expect(statuses[^1].State == BatchState.Done, $"The batch did not use the picture it was given: {statuses[^1].Text}");
 
         tab = await Take("form.pdf");
         document = tab.Document!;

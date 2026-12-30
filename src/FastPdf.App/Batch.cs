@@ -33,10 +33,10 @@ internal static class Batch
 
     /// <summary>Works on one file after another. A problem with one does not stop the rest.</summary>
     public static async Task RunAsync(IReadOnlyList<string> files, BatchWork work, WatermarkSettings watermark, string folder,
-        Action<int, BatchStatus> tell, CancellationToken ct, Func<string[], Task> checkInputs)
+        Action<int, BatchStatus> tell, CancellationToken ct, Func<string[], Task> checkInputs, WatermarkImage? picture = null)
     {
         // Read once, so that a missing picture is noticed before the first file.
-        var marks = work == BatchWork.Watermark ? await Task.Run(() => Watermarks.Prepare(watermark), ct) : null;
+        var marks = work == BatchWork.Watermark ? await Task.Run(() => Watermarks.Prepare(watermark, picture), ct) : null;
         for (var i = 0; i < files.Count; i++)
         {
             ct.ThrowIfCancellationRequested();

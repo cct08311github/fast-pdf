@@ -36,6 +36,8 @@ internal sealed class BatchWindow : ToolWindow
     private readonly CheckBox _deep = new() { Content = "加入資料夾時包含子資料夾" };
     private readonly StackPanel _side;
     private WatermarkSettings _watermark;
+    /// <summary>The picture that was shown when the watermark was chosen here.</summary>
+    private WatermarkImage? _picture;
 
     /// <summary>The watermark that was chosen here, to start with next time.</summary>
     public WatermarkSettings Watermark => _watermark;
@@ -201,7 +203,7 @@ internal sealed class BatchWindow : ToolWindow
                 return;
             }
             await document.LoadPageSizesAsync();
-            if (await new WatermarkWindow(document, 0, _watermark, choosePages: false).ShowDialog<WatermarkChoice?>(this) is { } choice) _watermark = choice.Settings;
+            if (await new WatermarkWindow(document, 0, _watermark, choosePages: false).ShowDialog<WatermarkChoice?>(this) is { } choice) (_watermark, _picture) = (choice.Settings, choice.Picture);
         }
         catch (Exception e) when (e is IOException or InvalidOperationException)
         {
@@ -260,7 +262,7 @@ internal sealed class BatchWindow : ToolWindow
                 rows[i].Status = status;
                 Tell($"處理中，第 {i + 1} / {rows.Length} 個檔案");
                 if (status.State == BatchState.Working) _list.ScrollIntoView(i);
-            }, ct, CheckInputs(ct));
+            }, ct, CheckInputs(ct), _picture);
             Tell(Summary());
         }
         finally { _side.IsEnabled = _work.IsEnabled = _look.IsEnabled = _deep.IsEnabled = true; }
