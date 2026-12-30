@@ -50,7 +50,7 @@ internal sealed partial class MainWindow
         var preload = _options.Preload;
         _options.Preload = null;
         if (preload is null) _firstPage.TrySetResult();
-        Show(first, preload);
+        ShowFiles(first, preload);
     }
 
     /// <summary>Closes the tabs of last time whose files have been deleted, moved or renamed since.</summary>
@@ -98,7 +98,7 @@ internal sealed partial class MainWindow
             first ??= tab;
         }
         if (first is null) return;
-        Show(first);
+        ShowFiles(first);
         SaveState();
     }
 
@@ -155,9 +155,38 @@ internal sealed partial class MainWindow
             if (file.Page is { } number) tab.RequestPage(number);
         }
         var first = tabs[request.Files[0].Path];
-        Show(first);
+        ShowFiles(first);
         SaveState();
         return first;
+    }
+
+    // A background tab can point through a local link to a server. Check only its path before
+    // remembering it. Opening the document still waits for the user to select the tab.
+    private void ShowFiles(DocTab? first, EarlyLoad? loading = null)
+    {
+        var pending = new List<(DocTab Tab, string Path)>();
+        if (OperatingSystem.IsWindows() && _tabs.Count > 1)
+        {
+            var previous = _state.Tabs.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var tab in _tabs)
+            {
+                if (tab == first || tab.Restored || tab.Temporary || tab.NeedsConnectionCheck || tab.Loading is not null
+                    || tab.IsLoading || tab.Document is not null || tab.Problem is not null || previous.Contains(tab.Path)) continue;
+                tab.NeedsConnectionCheck = true;
+                pending.Add((tab, tab.Path));
+            }
+        }
+        Show(first, loading);
+        if (pending.Count == 0) return;
+        _ = RunSafely(async () =>
+        {
+            var local = await Task.Run(() => pending.Where(item => RequestConnections.IsLocalFile(item.Path)).ToArray());
+            if (_windowClosed || local.Length == 0) return;
+            // A selection since then owns its connection decision, even after a refusal.
+            foreach (var (tab, path) in local)
+                if (tab.Loading is null && !tab.IsLoading && tab.Path == path && tab.Problem is null) tab.NeedsConnectionCheck = false;
+            SaveState();
+        });
     }
 
     /// <summary>A temporary visit ends when the user takes the file as his own: it is then remembered like others.</summary>

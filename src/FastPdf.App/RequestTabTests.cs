@@ -44,7 +44,15 @@ internal sealed partial class MainWindow
                 File.CreateSymbolicLink(link, @"\\unused.invalid\docs\a.pdf");
                 try
                 {
-                    var blocked = window.OpenRequested(new OpenAction([new(link)]));
+                    await RefuseAsync(background: false);
+                    await RefuseAsync(background: true);
+                }
+                finally { File.Delete(link); }
+
+                async Task RefuseAsync(bool background)
+                {
+                    window.OpenRequested(background ? new OpenAction([new(original.Path), new(link), new(last)]) : new OpenAction([new(link)]));
+                    var blocked = window.Find(link)!;
                     void CheckSelection()
                     {
                         var lines = state.Snapshot([original, blocked], blocked);
@@ -52,6 +60,17 @@ internal sealed partial class MainWindow
                             "A pending or refused connection entered the saved session.");
                     }
                     CheckSelection();
+                    if (background)
+                    {
+                        var local = window.Find(last)!;
+                        Expect(window.CurrentTab == original && blocked.Loading is null && local.Loading is null,
+                            "A background document started loading.");
+                        await Until(() => !local.NeedsConnectionCheck, "The local tab was not checked.");
+                        var lines = state.Snapshot([original, blocked, local], original);
+                        Expect(lines.Contains($"tab\t{last}") && !state.Tabs.Contains(link) && local.Loading is null && blocked.Loading is null,
+                            "Only the local background tab should be remembered, without opening either document.");
+                        window.SelectTab(blocked);
+                    }
                     await Until(() => blocked.Problem is not null || window.OwnedWindows.Count != 0, "No question about the link.");
                     var question = window.OwnedWindows.Single();
                     Expect(question.Title == "要連線到網路位置嗎？", "The link did not ask about its server.");
@@ -60,9 +79,13 @@ internal sealed partial class MainWindow
                     await blocked.Loading!.WaitAsync(TimeSpan.FromSeconds(10));
                     Expect(blocked.Document is null && blocked.NeedsConnectionCheck, "The link was not refused.");
                     CheckSelection();
+                    state.Snapshot([blocked], blocked);
+                    Expect(state.StartTab is null && !state.Tabs.Contains(link), "The refused link would reopen on its own.");
+                    state.Snapshot([original], original);
+                    window.Open(original.Path);
                     await window.CloseTabAsync(blocked);
+                    if (background) await window.CloseTabAsync(window.Find(last)!);
                 }
-                finally { File.Delete(link); }
             }
 
             // The drive changed after preloading, and another tab is active. Discard the old document
