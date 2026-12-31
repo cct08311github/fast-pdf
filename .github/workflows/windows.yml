@@ -143,7 +143,10 @@ jobs:
           unzip -q artifact.zip -d release
           cd release
           version=$(cat version.txt)
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The version '$version' does not have four numbers."
+            exit 1
+          fi
           title=$(head -n 1 release-notes.md | tr -d '\r')
           if [ "$title" = '## 尚未發佈' ]; then
             echo "Version $version is not to be released yet."
@@ -168,7 +171,12 @@ jobs:
             exit 1
           fi
           zip="FastPdf-$version-win-x64.zip"
-          [ "$(awk '{ print $2 }' "$zip.sha256")" = "$zip" ]
+          # The file comes from Windows, so its line can end with a carriage return.
+          named=$(tr -d '\r' < "$zip.sha256" | awk '{ print $2 }')
+          if [ "$named" != "$zip" ]; then
+            echo "::error::The checksum file names '$named', not $zip."
+            exit 1
+          fi
           sha256sum --check --strict "$zip.sha256"
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Certify where the download comes from
