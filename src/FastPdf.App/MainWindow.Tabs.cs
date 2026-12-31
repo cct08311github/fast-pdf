@@ -50,13 +50,14 @@ internal sealed partial class MainWindow
         var preload = _options.Preload;
         _options.Preload = null;
         if (preload is null) _firstPage.TrySetResult();
-        Show(first, preload);
+        ShowFiles(first, preload);
     }
 
     /// <summary>Closes the tabs of last time whose files have been deleted, moved or renamed since.</summary>
     private async Task CloseMissingAsync()
     {
-        var candidates = _state.Tabs.Except(_options.Files, StringComparer.OrdinalIgnoreCase).Where(RequestConnections.IsLocal).ToArray();
+        var last = _state.Tabs.Except(_options.Files, StringComparer.OrdinalIgnoreCase).ToArray();
+        var candidates = await Task.Run(() => last.Where(RequestConnections.IsLocalFile).ToArray());
         var closed = 0;
         await foreach (var answer in MissingFiles.FindAsync(candidates))
         {
@@ -92,11 +93,12 @@ internal sealed partial class MainWindow
         foreach (var path in paths.Select(Path.GetFullPath).ToArray())
         {
             var tab = Find(path) ?? AddTab(path);
+            MakeOrdinary(tab);
             tab.Restored = false;
             first ??= tab;
         }
         if (first is null) return;
-        Show(first);
+        ShowFiles(first);
         SaveState();
     }
 
@@ -145,6 +147,7 @@ internal sealed partial class MainWindow
             else
             {
                 if (request.Temporary) tab.Temporary = true;
+                else MakeOrdinary(tab);
                 // Only a new request retries an unavailable file or a cancelled password or connection.
                 if (tab is { Document: null, IsLoading: false }) tab.Problem = null;
             }
@@ -152,9 +155,46 @@ internal sealed partial class MainWindow
             if (file.Page is { } number) tab.RequestPage(number);
         }
         var first = tabs[request.Files[0].Path];
-        Show(first);
+        ShowFiles(first);
         SaveState();
         return first;
+    }
+
+    // A background tab can point through a local link to a server. Check only its path before
+    // remembering it. Opening the document still waits for the user to select the tab.
+    private void ShowFiles(DocTab? first, EarlyLoad? loading = null)
+    {
+        var pending = new List<(DocTab Tab, string Path)>();
+        if (OperatingSystem.IsWindows() && _tabs.Count > 1)
+        {
+            var previous = _state.Tabs.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var tab in _tabs)
+            {
+                if (tab == first || tab.Restored || tab.Temporary || tab.NeedsConnectionCheck || tab.Loading is not null
+                    || tab.IsLoading || tab.Document is not null || tab.Problem is not null || previous.Contains(tab.Path)) continue;
+                tab.NeedsConnectionCheck = true;
+                pending.Add((tab, tab.Path));
+            }
+        }
+        Show(first, loading);
+        if (pending.Count == 0) return;
+        _ = RunSafely(async () =>
+        {
+            var local = await Task.Run(() => pending.Where(item => RequestConnections.IsLocalFile(item.Path)).ToArray());
+            if (_windowClosed || local.Length == 0) return;
+            // A selection since then owns its connection decision, even after a refusal.
+            foreach (var (tab, path) in local)
+                if (tab.Loading is null && !tab.IsLoading && tab.Path == path && tab.Problem is null) tab.NeedsConnectionCheck = false;
+            SaveState();
+        });
+    }
+
+    /// <summary>A temporary visit ends when the user takes the file as his own: it is then remembered like others.</summary>
+    private void MakeOrdinary(DocTab tab)
+    {
+        if (!tab.Temporary) return;
+        tab.Temporary = false;
+        if (tab.Document is not null) _ = Inbox?.SeenAsync(tab.Path);
     }
 
     private DocTab AddTab(string path, bool temporary = false)
@@ -163,6 +203,7 @@ internal sealed partial class MainWindow
         {
             Start = temporary ? default : _state.Find(path),
             Temporary = temporary,
+            // The drive only: no disk read before the first page. LoadAsync follows links before reading.
             NeedsConnectionCheck = !RequestConnections.IsLocal(path),
         };
         tab.Header.Text = tab.Name;
@@ -232,6 +273,9 @@ internal sealed partial class MainWindow
     private async Task LoadAsync(DocTab tab, EarlyLoad? loading)
     {
         var fromStart = loading is not null;
+        // A background check may still be pending. A fresh open checks the path itself, even if
+        // the user switches away. A discarded preload below still requires a foreground decision.
+        var checkLocalPath = loading is null;
         tab.IsLoading = true;
         tab.Clock.Restart();
         LastFirstPageMs = null;
@@ -250,7 +294,13 @@ internal sealed partial class MainWindow
             for (var attempt = 0; ; attempt++)
             {
                 // A delayed load or password retry may now point at a different server.
-                if (tab.NeedsConnectionCheck || loading is null && !RequestConnections.IsLocal(tab.Path))
+                if (checkLocalPath)
+                {
+                    // Show returns to callers that save the session while the link check is still in progress.
+                    tab.NeedsConnectionCheck = true;
+                    tab.NeedsConnectionCheck = !await Task.Run(() => RequestConnections.IsLocalFile(tab.Path));
+                }
+                if (tab.NeedsConnectionCheck)
                 {
                     if (!IsVisible) await WaitUntilShown();
                     if (!CanAskFor(tab) || !await MayConnectAsync(this, [tab.Path], () => CanAskFor(tab)))
@@ -269,6 +319,7 @@ internal sealed partial class MainWindow
                 catch (PdfOpenException e) when (e.Error == OpenError.Password)
                 {
                     loading = null;
+                    checkLocalPath = true;
                     if (!IsVisible) await WaitUntilShown();
                     await WaitToReceiveAsync();
                     password = CanAskFor(tab) ? await Dialogs.AskPasswordAsync(this, tab.Name, attempt > 0) : null;
@@ -289,7 +340,12 @@ internal sealed partial class MainWindow
                 return;
             }
             var early = loading?.Page is { IsCompletedSuccessfully: true, Result: { } page } && page.Document == document ? page : null;
-            Connect(tab, document, early, fromStart && password is null);
+            try { Connect(tab, document, early, fromStart && password is null); }
+            catch
+            {
+                if (tab.Document != document) await document.CloseAsync();
+                throw;
+            }
         }
         catch (PdfOpenException e)
         {
@@ -311,6 +367,7 @@ internal sealed partial class MainWindow
                 if (tab is { View: not null, WhenOpen: { } next }) next();
             }
             tab.WhenOpen = null;
+            if (!fromStart && !tab.NeedsConnectionCheck && !tab.Temporary && !_windowClosed && _tabs.Contains(tab)) SaveState();
             if (tab.Document is not null && !tab.Temporary) _ = Inbox?.SeenAsync(tab.Path);
         }
     }
@@ -393,12 +450,13 @@ internal sealed partial class MainWindow
         {
             // The tab was closed.
         }
+        catch (Exception e) { ProblemLog.Report(ProblemStage.Open, e); }
     }
 
     private void UpdateHeader(DocTab tab)
     {
         tab.Header.Text = (tab.IsModified ? "● " : "") + tab.Name;
-        ToolTip.SetTip(tab.Header, tab.Path);
+        ToolTip.SetTip(tab.Header, SafeText.Line(tab.Path));
         if (_current == tab) Title = $"{tab.Name} - FastPdf";
     }
 
@@ -535,6 +593,11 @@ internal sealed partial class MainWindow
                 return;
             }
             if (!await MayCloseAsync(() => _tabs)) return;
+            if (_printing is not null)
+            {
+                Notify("列印還沒完成，請等列印結束或先按「取消」。");
+                return;
+            }
             _closeConfirmed = true;
             Close();
         });
@@ -542,6 +605,7 @@ internal sealed partial class MainWindow
 
     private void SaveSettings()
     {
+        if (_options.SelfTestFolder is not null || !_state.CanSave) return;
         var maximized = WindowState == WindowState.Maximized;
         if (_current is not { View.Bounds.Width: > 100 } tab || WindowState == WindowState.Minimized) return;
         var size = maximized && _options.Settings is { } old ? new Size(old.WindowWidth, old.WindowHeight) : ClientSize;

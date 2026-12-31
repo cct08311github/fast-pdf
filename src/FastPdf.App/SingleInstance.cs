@@ -12,20 +12,19 @@ internal sealed partial class SingleInstance : IDisposable
     public ToolRequests Requests { get; } = new();
     public string? FirstLocalFile { get; private set; }
 
+    /// <summary>Only a window that owns the pipe can update the shared session.</summary>
+    public bool IsSecondWindow => _server is null;
+
     /// <summary>Null means this process should open a window. Only a checked request can reach it.</summary>
     [SupportedOSPlatform("windows")]
-    public int? Start(string[] files, bool requested)
+    public int? Start(string[] files, StandardRequest? input)
     {
-        StandardRequest? input = null;
         try
         {
-            if (requested)
+            if (input is not null)
             {
-                var (request, result) = StandardRequest.Read(FastProgram.FastPdf, Requests.Offers);
-                if (request is null) return result;
-                input = request;
                 // Reserve the first request before other callers can reach the server.
-                var (answer, first) = Requests.PrepareStart(input.Action, RequestConnections.IsLocal);
+                var (answer, first) = Requests.PrepareStart(input.Request.Action, RequestConnections.IsLocalFile);
                 if (answer.Code != Code.Taken)
                 {
                     input.Reply(answer);
@@ -46,20 +45,35 @@ internal sealed partial class SingleInstance : IDisposable
                 input.Reply(new Answer(Code.Busy));
                 return 0;
             }
-            if (requested) return 2;
             // A raised process cannot be a client either. A regular double-click can still open its own window.
             if (e is UnauthorizedAccessException || Environment.ProcessPath is not { } program) return null;
-            var request = new Request(ToolRequests.FromFiles(files));
-            var reply = PipeClient.Ask(FastProgram.FastPdf, program, request).GetAwaiter().GetResult();
-            if (ToolRequests.MayOpenHere(reply.Delivery)) return null;
-            if (reply.Answer?.Code == Code.Taken) return 0;
+            var action = ToolRequests.FromFiles(files);
+            var outcome = ToolRequests.HandOver(TryOwn,
+                () => PipeClient.Ask(FastProgram.FastPdf, program, new Request(action)).GetAwaiter().GetResult(),
+                () => Environment.TickCount64, Thread.Sleep);
+            if (outcome is Handover.Taken) return 0;
+            if (outcome is Handover.Owner or Handover.OwnWindow or Handover.SecondWindow) return null;
 
             // The file may already be on screen. Do not send again or open another copy.
-            var message = reply.Delivery == Delivery.NoAnswer
+            var message = outcome is Handover.NoAnswer
                 ? "沒有收到回覆。請先查看已開啟的 FastPdf 視窗，確認文件是否已經開啟。"
                 : "已開啟的 FastPdf 目前無法接收這項要求。請稍後再試。";
             _ = MessageBox(0, message, "FastPdf", 0x30);
             return 1;
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private bool TryOwn()
+    {
+        try
+        {
+            _server = new PipeServer(FastProgram.FastPdf, Requests);
+            return true;
+        }
+        catch (Exception e) when (e is Win32Exception or UnauthorizedAccessException or IOException)
+        {
+            return false;
         }
     }
 

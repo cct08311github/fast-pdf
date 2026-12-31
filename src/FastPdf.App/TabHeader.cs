@@ -37,7 +37,7 @@ internal sealed class TabHeader : Border
         Padding = new Thickness(10, 0, 4, 0);
         Height = 34;
         CornerRadius = new CornerRadius(6, 6, 0, 0);
-        ToolTip.SetTip(this, path);
+        ToolTip.SetTip(this, SafeText.Line(path));
         IsSelected = false;
     }
 

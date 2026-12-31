@@ -13,7 +13,9 @@ internal sealed record FoldedText(string Text, int[] Map)
 
     /// <summary>For comparing: case matters, and a raised or circled number is not the plain one.</summary>
     private static readonly Lazy<Dictionary<char, string>> ExactTable = new(() =>
-        FoldingTable.Entries.Split('\0').Where(e => e[0] is not ('\u00B2' or '\u00B3' or '\u00B9' or >= '\u2070' and <= '\u209F' or >= '\u2460' and <= '\u24FF')).ToDictionary(e => e[0], e => e[1..]));
+        FoldingTable.Entries.Split('\0').Where(e => e[0] is not ('\u00B2' or '\u00B3' or '\u00B9'
+            or >= '\u2070' and <= '\u209F' or >= '\u2460' and <= '\u24FF' or >= '\u3251' and <= '\u325F'
+            or >= '\u3280' and <= '\u3289' or >= '\u32B1' and <= '\u32BF')).ToDictionary(e => e[0], e => e[1..]));
 
     public static string FoldQuery(string query)
     {

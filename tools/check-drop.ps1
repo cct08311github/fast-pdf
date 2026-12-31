@@ -1,18 +1,27 @@
 # Drags attachments onto the running program the way Outlook does, with the real mouse pointer, and checks which tabs come
 # back after a restart. With -Without it checks that an older program does not react.
 param([Parameter(Mandatory)][string]$Program, [Parameter(Mandatory)][string]$Results, [switch]$Without)
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path -LiteralPath "$PSScriptRoot\..").Path
+$data = [IO.Path]::Combine([Environment]::GetFolderPath('LocalApplicationData'), 'FastPdf')
+if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+    $root -ine $env:GITHUB_WORKSPACE -or $data -ine "$env:LOCALAPPDATA\FastPdf" -or
+    $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Results) -ine "$root\artifacts\results\drop" -or
+    [IO.Path]::GetFullPath($Program) -ine "$root\artifacts\FastPdf\FastPdf.exe" -or
+    (Test-Path -LiteralPath $Results) -or [Diagnostics.Process]::GetProcessesByName('FastPdf').Length) {
+    throw 'Use a fresh GitHub-hosted Windows runner, the isolated build and a new output folder.'
+}
+$Results = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Results)
 if ($PSVersionTable.PSVersion.Major -gt 5) {
     # The stand-in for Outlook needs Windows Forms of the .NET Framework.
     & "$env:windir\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -STA -ExecutionPolicy Bypass -File $PSCommandPath $Program $Results $(if ($Without) { '-Without' })
     if ($LASTEXITCODE -ne 0) { throw 'Dropping files failed.' }
     return
 }
-$ErrorActionPreference = 'Stop'
 trap { Write-Host "$_ $($_.ScriptStackTrace)"; exit 1 }
-New-Item -ItemType Directory -Force $Results | Out-Null
+New-Item -ItemType Directory -Path $Results | Out-Null
 $Results = (Resolve-Path $Results).Path
 $fixtures = (Resolve-Path "$PSScriptRoot\..\tests\FastPdf.Tests\fixtures").Path
-$data = "$env:LOCALAPPDATA\FastPdf"
 $state = "$data\state.txt"
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -Path "$PSScriptRoot\drag-source.cs" -ReferencedAssemblies System.Windows.Forms, System.Drawing
@@ -69,8 +78,8 @@ if ($copies.Count -ne 3) { throw "There are $($copies.Count) copies." }
 if ((Get-FileHash ($copies | Where-Object Name -eq 'evil__.pdf').FullName).Hash -ne (Get-FileHash "$fixtures\features.pdf").Hash) { throw 'The copy differs.' }
 'Several attachments in memory open, under harmless names: ' + ($copies.Name -join ', ')
 
-$folder = "$env:TEMP\drop files"
-New-Item -ItemType Directory -Force "$folder\old" | Out-Null
+$folder = "$Results\drop files"
+New-Item -ItemType Directory -Path "$folder\old" -Force | Out-Null
 foreach ($name in 'kept', 'deleted', 'old\deleted too') { Copy-Item "$fixtures\A.pdf" "$folder\$name.pdf" }
 foreach ($name in 'kept', 'deleted', 'old\deleted too') {
     [DragSource]::DragFile($run.MainWindowHandle, "$folder\$name.pdf") | Out-Null
@@ -90,7 +99,8 @@ if (@($lines -match '^tab\t').Count -ne 3) { throw "Remembered: $lines" }
 
 # Tabs of the next start: deleted files go, files on a server or drive that cannot be reached stay.
 Remove-Item "$folder\deleted.pdf"
-Remove-Item "$folder\old" -Recurse
+Remove-Item -LiteralPath "$folder\old\deleted too.pdf"
+[IO.Directory]::Delete("$folder\old")
 $tab = [char]9
 $away = '\\no-such-server.invalid\share\away.pdf', 'Q:\folder\away too.pdf'
 [IO.File]::WriteAllLines($state, [string[]](@($away | ForEach-Object { "tab$tab$_" }) + $lines))

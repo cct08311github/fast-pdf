@@ -84,7 +84,8 @@ internal sealed partial class MainWindow
     {
         var count = _current?.Marks.Count ?? 0;
         _marked.Text = $"已標示 {count} 處";
-        if (_makeClean is not null) _makeClean.IsEnabled = count > 0;
+        // Not while a search is still adding places.
+        if (_makeClean is not null) _makeClean.IsEnabled = count > 0 && _current?.Searching is 0;
     }
 
     /// <summary>Takes back the last marks that were added.</summary>
@@ -114,7 +115,9 @@ internal sealed partial class MainWindow
         if (_current is not { Document: { } document, View: { } view } tab) return;
         var window = new PersonalDataWindow(document, tab.Marks);
         window.Shown += hit => view.BringIntoView(hit.Page, hit.Rects[0]);
-        if (await window.ShowDialog<IReadOnlyList<SearchHit>?>(this) is { Count: > 0 } chosen) Mark(tab, chosen.SelectMany(h => h.Rects.Select(r => Over(h.Page, r))));
+        var chosen = await window.ShowDialog<IReadOnlyList<SearchHit>?>(this);
+        tab.PersonalGaps = window.Gaps;
+        if (chosen is { Count: > 0 }) Mark(tab, chosen.SelectMany(h => h.Rects.Select(r => Over(h.Page, r))));
     }
 
     private const int MostSame = 50_000;
@@ -126,17 +129,36 @@ internal sealed partial class MainWindow
         if (string.IsNullOrWhiteSpace(text)) return;
         Notify("尋找中…");
         var hits = new List<SearchHit>();
-        var full = 0;
-        for (var page = 0; page < document.PageCount && hits.Count < MostSame; page++)
+        var gaps = new List<SearchGap>();
+        tab.Searching++;
+        UpdateMarks();
+        try
         {
-            var found = (await document.SearchPageAsync(page, text)).Hits;
-            if (found.Count >= PdfDocument.MaxHitsPerPage) full++;
-            hits.AddRange(found);
+            for (var page = 0; page < document.PageCount; page++)
+            {
+                if (hits.Count >= MostSame)
+                {
+                    gaps.Add(new SearchGap(page, SearchGapReason.ListFull));
+                    continue;
+                }
+                var found = await document.SearchPageAsync(page, text);
+                // A page that cannot be read is named by both.
+                gaps.AddRange(found.Gaps.Union(await document.FindUnsearchedAsync(page)).Select(reason => new SearchGap(page, reason)));
+                hits.AddRange(found.Hits);
+            }
+        }
+        finally
+        {
+            tab.Searching--;
+            UpdateMarks();
         }
         Mark(tab, hits.SelectMany(h => h.Rects.Select(r => Over(h.Page, r))));
-        if (full > 0 || hits.Count >= MostSame)
+        tab.TextGaps.UnionWith(gaps);
+        if (gaps.Count > 0)
         {
-            await Dialogs.ShowAsync(this, "沒有全部標示", $"這段文字出現太多次，只標示了前面 {hits.Count} 處，後面還有沒標示的地方。請改用比較長的文字，或直接框選整個範圍。");
+            var marked = hits.Count == 0 ? "目前沒有找到這段文字" : $"已標示 {hits.Count} 處";
+            var tip = gaps.Any(g => g.Reason is SearchGapReason.TooMany or SearchGapReason.ListFull) ? "\n\n出現太多次時，請改用比較長的文字，或直接框選整個範圍。" : "";
+            await Dialogs.ShowAsync(this, "還沒查完", $"{marked}，但下列地方沒有查完，可能還有沒標示的地方：\n\n{string.Join('\n', SearchGaps.Describe(gaps))}{tip}");
             return;
         }
         Notify(hits.Count == 0 ? "找不到這段文字。掃描頁或圖片裡的字要自己框選" : $"已標示 {hits.Count} 處，在 {hits.Select(h => h.Page).Distinct().Count()} 頁裡");
@@ -145,8 +167,13 @@ internal sealed partial class MainWindow
     private async Task MakeCleanFileAsync()
     {
         if (_current is not { Document: { } document } tab || tab.Marks.Count == 0) return;
+        if (tab.Searching > 0)
+        {
+            Notify("還在尋找，完成後才能產生新檔");
+            return;
+        }
         await IdleAsync();
-        var window = new CleanFileWindow(document, tab.Marks);
+        var window = new CleanFileWindow(document, tab.Marks, [.. tab.PersonalGaps, .. tab.TextGaps]);
         window.MoreMarks += areas => Mark(tab, areas);
         if (await window.ShowDialog<CleanFile?>(this) is not { } file) return;
         tab.HasUnusedMarks = false;

@@ -16,6 +16,23 @@ public sealed class ProblemLogTests : IDisposable
 
     public void Dispose() => Directory.Delete(_folder, recursive: true);
 
+    [Fact]
+    public void A_failed_request_read_ends_the_launch_and_only_unexpected_errors_are_logged()
+    {
+        var log = new ProblemLog(_folder);
+        foreach (var error in new Exception[] { new IOException(), new UnauthorizedAccessException(), new Win32Exception(5) })
+        {
+            Assert.Equal(2, ToolRequests.ReadFailure(error, log.Fatal));
+            Assert.False(File.Exists(Current));
+        }
+
+        var failure = new InvalidOperationException("sample-request.pdf");
+        Assert.Equal(2, ToolRequests.ReadFailure(failure, log.Fatal));
+        var line = Assert.Single(File.ReadAllLines(Current));
+        Assert.Contains("kind=Fatal stage=Startup type=InvalidOperationException", line);
+        Assert.DoesNotContain("sample-request.pdf", line);
+    }
+
     private sealed class PrivateException : Exception
     {
         public override string Message => throw new InvalidOperationException("Message must not be read");
@@ -41,7 +58,7 @@ public sealed class ProblemLogTests : IDisposable
         var line = Assert.Single(File.ReadAllLines(Current));
         Assert.True(DateTime.TryParseExact(line.Split(' ')[0], "O", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var time));
         Assert.Equal(DateTimeKind.Utc, time.Kind);
-        Assert.Contains($"version={typeof(ProblemLog).Assembly.GetName().Version!.ToString(3)}", line);
+        Assert.Contains($"version={typeof(ProblemLog).Assembly.GetName().Version!.ToString(4)}", line);
         Assert.Contains("kind=Handled stage=Open type=PdfOpenException", line);
         Assert.Contains("error=Format", line);
         Assert.Contains($"inner=IOException hr=0x{inner.HResult:X8}", line);
@@ -213,6 +230,45 @@ public sealed class ProblemLogTests : IDisposable
         first.EndSession();
         Assert.False(File.Exists(Marker));
         Assert.Single(File.ReadAllLines(Current));
+    }
+
+    [Fact]
+    public void A_failed_interruption_report_does_not_overwrite_the_original_start()
+    {
+        var previous = DateTime.UtcNow.AddMinutes(-5);
+        byte[] marker = [.. "FastPdf1"u8, .. BitConverter.GetBytes(previous.Ticks)];
+        File.WriteAllBytes(Marker, marker);
+        var log = new ProblemLog(_folder);
+        using (var occupied = new FileStream(Current, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            log.BeginSession();
+            try
+            {
+                Assert.True(File.Exists(Path.Combine(_folder, "recovery.session")));
+                Assert.Equal(marker, File.ReadAllBytes(Marker));
+            }
+            finally { log.EndSession(); }
+        }
+        log.BeginSession();
+        try { Assert.Contains($"previousStart={previous:O}", Assert.Single(File.ReadAllLines(Current))); }
+        finally { log.EndSession(); }
+        Assert.False(File.Exists(Marker));
+    }
+
+    [Fact]
+    public void The_second_window_has_finished_startup_even_without_the_marker()
+    {
+        var first = new ProblemLog(_folder);
+        first.BeginSession();
+        try
+        {
+            var second = new ProblemLog(_folder);
+            second.BeginSession();
+            try { second.Fatal(new InvalidOperationException()); }
+            finally { second.EndSession(); }
+            Assert.Contains("kind=Fatal stage=Ui", Assert.Single(File.ReadAllLines(Current)));
+        }
+        finally { first.EndSession(); }
     }
 
     [Fact]

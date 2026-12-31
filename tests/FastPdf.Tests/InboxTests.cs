@@ -86,7 +86,8 @@ public sealed class InboxTests : IDisposable
     [Fact]
     public void A_file_that_was_opened_before_the_first_look_is_read()
     {
-        var inbox = Watched();
+        var inbox = new Inbox(Store);
+        inbox.Watch(Folder);
         inbox.Seen(File("a.pdf"), Start);
         Assert.Empty(inbox.Update([File("a.pdf")], Start).New);
         Assert.True(Assert.Single(inbox.Files).IsRead);
@@ -119,6 +120,59 @@ public sealed class InboxTests : IDisposable
         again.Watch(_root);
         Assert.Empty(again.Files);
         Assert.Empty(new Inbox(Store).Files);
+    }
+
+    [Fact]
+    public void Selecting_the_same_folder_preserves_the_users_marks()
+    {
+        var inbox = Watched(File("a.pdf"));
+        inbox.SetToDo("a.pdf", true);
+        inbox.SetRead("a.pdf", false);
+        foreach (var path in new[] { Folder, Folder + Path.DirectorySeparatorChar })
+        {
+            inbox.Watch(path);
+            Assert.True(Assert.Single(inbox.Files) is { IsToDo: true, IsRead: false });
+            Assert.Equal(inbox.Files, new Inbox(Store).Files);
+        }
+    }
+
+    [Fact]
+    public void An_interrupted_save_does_not_block_the_next_writer()
+    {
+        var inbox = Watched(File("a.pdf"));
+        System.IO.File.WriteAllText(Store + ".new", "earlier");
+        inbox.SetToDo("a.pdf", true);
+        Assert.Null(inbox.SaveProblem);
+        Assert.True(Assert.Single(new Inbox(Store).Files).IsToDo);
+        Assert.Equal("earlier", System.IO.File.ReadAllText(Store + ".new"));
+    }
+
+    [Fact]
+    public void A_stale_view_cannot_erase_new_marks()
+    {
+        var first = Watched(File("a.pdf"), File("b.pdf"));
+        var other = new Inbox(Store);
+        first.SetToDo("a.pdf", true);
+        other.SetToDo("b.pdf", true);
+        Assert.NotNull(other.SaveProblem);
+        Assert.Equal(first.Files, new Inbox(Store).Files);
+        Assert.False(System.IO.File.Exists(Store + ".new"));
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(Store)!, Path.GetFileName(Store) + ".*.new"));
+    }
+
+    [Fact]
+    public void Marked_files_stay_in_a_limited_list_and_older_files_do_not_arrive_as_new()
+    {
+        var inbox = Watched(File("a.pdf"));
+        inbox.SetToDo("a.pdf", true);
+        var files = new[] { File("a.pdf"), File("b.pdf", 1), File("c.pdf", 2) };
+        var latest = Inbox.Latest(files, inbox.Marked(), 2);
+        Assert.Equal(["c.pdf"], inbox.Update(latest, Start.AddHours(2)).New);
+        Assert.True(inbox.Limited);
+        Assert.Contains(inbox.Files, f => f is { Name: "a.pdf", IsToDo: true });
+        var again = new Inbox(Store);
+        Assert.Empty(again.Update(Inbox.Latest(files[..2], again.Marked(), 2), Start.AddHours(3)).New);
+        Assert.False(again.Limited);
     }
 
     [Fact]

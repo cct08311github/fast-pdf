@@ -16,6 +16,7 @@ internal abstract class ToolWindow : Window
     private readonly TextBlock _message = new() { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button _go, _cancel;
     private CancellationTokenSource? _running;
+    private Control? _body;
     internal bool IsRunning => _running is not null;
 
     protected ToolWindow(string title, string go)
@@ -31,8 +32,13 @@ internal abstract class ToolWindow : Window
             if (IsRunning) return;
             using var stop = _running = new CancellationTokenSource();
             _go.IsEnabled = false;
+            // The work goes by what was chosen when it started. Only stopping it is left.
+            var body = LocksBody ? _body : null;
+            if (body is not null) body.IsEnabled = false;
             try { await RunAsync(stop.Token); }
             catch (OperationCanceledException) { Tell(Cancelled); }
+            // The new file is there; only the one it replaced could not be removed.
+            catch (BackupKeptException e) when (e.IsSaved) { Tell(e.Message); }
             catch (Exception e)
             {
                 // Nobody waits for a click, so anything that got past here would end the program.
@@ -49,6 +55,7 @@ internal abstract class ToolWindow : Window
             {
                 _running = null;
                 _go.IsEnabled = true;
+                if (body is not null) body.IsEnabled = true;
             }
         };
         _cancel.Click += (_, _) => { if (_running is { } running) running.Cancel(); else Close(); };
@@ -62,6 +69,12 @@ internal abstract class ToolWindow : Window
     protected virtual string Cancelled => "已取消，沒有留下任何新檔案。";
 
     protected abstract Task RunAsync(CancellationToken ct);
+
+    /// <summary>False for a window that keeps a part of itself in use while it works, and locks the rest itself.</summary>
+    protected virtual bool LocksBody => true;
+
+    /// <summary>Whether the button that starts the work can be pressed.</summary>
+    protected bool MayGo { set => _go.IsEnabled = value; }
 
     protected void Finish(object? result)
     {
@@ -80,6 +93,7 @@ internal abstract class ToolWindow : Window
         DockPanel.SetDock(bottom, Dock.Bottom);
         var root = new DockPanel { Margin = new Thickness(18) };
         root.Children.AddRange([bottom, body]);
+        _body = body;
         Content = root;
     }
 
@@ -99,7 +113,7 @@ internal abstract class ToolWindow : Window
         return async paths =>
         {
             ct.ThrowIfCancellationRequested();
-            if (paths.All(RequestConnections.IsLocal)) return;
+            if (await Task.Run(() => paths.All(RequestConnections.IsLocalFile))) return;
             var allowed = await Dispatcher.UIThread.InvokeAsync(() =>
                 MainWindow.MayConnectAsync(this, paths, () => IsVisible && !ct.IsCancellationRequested, confirmed));
             if (!allowed) throw new OperationCanceledException(ct);
@@ -399,6 +413,7 @@ internal sealed class PrintWindow : ToolWindow
     private readonly CheckBox _watermark = new() { Content = "加上浮水印（只印在紙上，不會存進檔案）" };
     private readonly TextBlock _watermarkText = new() { Foreground = Look.QuietInk, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly AppState _state;
+    private WatermarkImage? _picture;
 
     public PrintWindow(PdfDocument document, int currentPage, AppState state) : base("列印", "選擇印表機…")
     {
@@ -434,7 +449,7 @@ internal sealed class PrintWindow : ToolWindow
     private async Task ChooseWatermarkAsync()
     {
         if (await new WatermarkWindow(_document, _currentPage, _state.Watermark, choosePages: false).ShowDialog<WatermarkChoice?>(this) is not { } choice) return;
-        _state.Watermark = choice.Settings;
+        (_state.Watermark, _picture) = (choice.Settings, choice.Picture);
         _watermark.IsChecked = true;
         ShowWatermark();
     }
@@ -446,7 +461,7 @@ internal sealed class PrintWindow : ToolWindow
         if (ranges is null) Tell($"頁碼看不懂，或超出 1 到 {_document.PageCount} 頁。");
         else if (_watermark.IsChecked == true && _state.Watermark.Problem is { } problem) Tell($"浮水印還沒設定好：{problem}");
         else Finish(new PrintJob([.. ranges.SelectMany(r => Enumerable.Range(r.First - 1, r.Count))], (PrintScale)_scale.SelectedIndex, _annotations.IsChecked == true,
-            _watermark.IsChecked == true ? _state.Watermark : null));
+            _watermark.IsChecked == true ? _state.Watermark : null, _picture));
         return Task.CompletedTask;
     }
 }

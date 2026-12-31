@@ -19,46 +19,116 @@ public sealed class FolderSearch
 
     private sealed record Known(long Length, DateTime Written, string[] Pages);
 
-    private sealed record Opened(string Path, PdfDocument? Document, Known? Known, (long, DateTime) Stamp, Exception? Problem);
+    private sealed record Opened(string Path, PdfDocument? Document, Known? Known, (long, DateTime) Stamp, Exception? Problem, bool Cacheable = true);
 
     private readonly Dictionary<string, Known> _known = new(StringComparer.OrdinalIgnoreCase);
     private long _remembered;
 
     /// <summary>Lists the PDFs of a folder. Folders that cannot be read go to <paramref name="problems"/>.</summary>
-    public static List<string> ListFiles(string folder, bool deep, List<FileSearch> problems, CancellationToken ct)
+    /// <param name="mayFollow">
+    /// Says whether a file that is a link may be read. One that may not goes to <paramref name="problems"/>. Without it
+    /// links are read like other files.
+    /// </param>
+    public static List<string> ListFiles(string folder, bool deep, List<FileSearch> problems, CancellationToken ct,
+        Func<string, bool>? mayFollow = null)
     {
         var files = new List<string>();
         var folders = new Stack<(string Path, int Depth)>([(Path.GetFullPath(folder), 0)]);
-        var looked = 0;
+        int seen = 0, discovered = 1;
+        bool IsPdf(FileInfo entry)
+        {
+            ct.ThrowIfCancellationRequested();
+            return Path.GetExtension(entry.Name).Equals(".pdf", StringComparison.OrdinalIgnoreCase);
+        }
+        void Omitted(string path, string reason) => problems.Add(new FileSearch(path, [], false, 0, 0, new IOException(reason)));
+        var reached = false;
         while (folders.TryPop(out var place))
         {
             var (next, depth) = place;
             ct.ThrowIfCancellationRequested();
-            // Links that look like folders can show the same files again and again.
-            if (++looked > MostFolders || files.Count > MostFiles)
-            {
-                problems.Add(new FileSearch(next, [], false, 0, 0, new IOException("資料夾或檔案太多，其餘的沒有搜尋。請改選比較小的資料夾。")));
-                break;
-            }
             try
             {
+                var directory = new DirectoryInfo(next);
                 var options = new EnumerationOptions { IgnoreInaccessible = false, AttributesToSkip = 0 };
-                files.AddRange(Directory.EnumerateFiles(next, "*", options)
-                    .Where(f => Path.GetExtension(f).Equals(".pdf", StringComparison.OrdinalIgnoreCase)).Order(StringComparer.CurrentCultureIgnoreCase));
-                if (!deep) break;
-                // Some servers show a link as an ordinary folder.
-                if (depth == Deepest) throw new IOException("資料夾的層數太多，更深的沒有搜尋。");
-                // A link to a folder can lead back to where it is, and then there is no end.
-                foreach (var inside in new DirectoryInfo(next).EnumerateDirectories("*", options).OrderByDescending(d => d.Name, StringComparer.CurrentCultureIgnoreCase))
-                    if (!inside.Attributes.HasFlag(FileAttributes.ReparsePoint) || inside.LinkTarget is null) folders.Push((inside.FullName, depth + 1));
+                foreach (var file in directory.EnumerateFiles("*", options).Where(IsPdf).Take(MostFiles - seen + 1)
+                    .OrderBy(f => f.FullName, StringComparer.CurrentCultureIgnoreCase))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (seen == MostFiles)
+                    {
+                        Omitted(next, "PDF 太多，其餘的沒有搜尋。請改選比較小的資料夾。");
+                        return files;
+                    }
+                    seen++;
+                    try
+                    {
+                        if (mayFollow is null || !IsLink(file) || mayFollow(file.FullName)) files.Add(file.FullName);
+                        else Omitted(file.FullName, "這個檔案是連結，指向網路或無法確認的位置，沒有搜尋。請直接搜尋那個資料夾。");
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+                    {
+                        problems.Add(new FileSearch(file.FullName, [], false, 0, 0, e));
+                    }
+                }
+                if (!deep || reached) continue;
+                var children = new List<string>();
+                foreach (var inside in directory.EnumerateDirectories("*", options))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (discovered + problems.Count >= MostFolders + MostFiles)
+                    {
+                        Omitted(next, "項目太多，其餘的沒有搜尋。請改選比較小的資料夾。");
+                        return files;
+                    }
+                    try
+                    {
+                        if (inside.Attributes.HasFlag(FileAttributes.ReparsePoint) && inside.LinkTarget is not null)
+                        {
+                            Omitted(inside.FullName, "未搜尋連結的資料夾。");
+                            continue;
+                        }
+                        if (depth == Deepest)
+                        {
+                            Omitted(next, "資料夾的層數太多，更深的沒有搜尋。");
+                            break;
+                        }
+                        if (discovered == MostFolders)
+                        {
+                            Omitted(next, "資料夾太多，其餘的沒有搜尋。請改選比較小的資料夾。");
+                            reached = true;
+                            break;
+                        }
+                        children.Add(inside.FullName);
+                        discovered++;
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException)
+                    {
+                        problems.Add(new FileSearch(inside.FullName, [], false, 0, 0, e));
+                    }
+                }
+                foreach (var child in children.OrderDescending(StringComparer.CurrentCultureIgnoreCase)) folders.Push((child, depth + 1));
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
             {
                 problems.Add(new FileSearch(next, [], false, 0, 0, e));
             }
         }
         return files;
     }
+
+    /// <summary>
+    /// The attributes came with the list, so an ordinary file costs no further look. Files that a cloud drive keeps
+    /// offline and deduplicated files have the attribute too, but lead nowhere else.
+    /// </summary>
+    private static bool IsLink(FileInfo file)
+    {
+        if (!file.Attributes.HasFlag(FileAttributes.ReparsePoint)) return false;
+        try { return file.LinkTarget is not null; }
+        // Where it leads is then unknown, which the caller has to decide about.
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return true; }
+    }
+
+    public static bool HasQuery(string text) => !string.IsNullOrWhiteSpace(text) && FoldedText.FoldQuery(text).Length > 0;
 
     /// <summary>Gives a result for every file, in the order of the list. Not for two searches at the same time.</summary>
     public async IAsyncEnumerable<FileSearch> SearchAsync(string query, IReadOnlyList<string> files, [EnumeratorCancellation] CancellationToken ct = default)
@@ -74,6 +144,7 @@ public sealed class FolderSearch
             {
                 while (coming.Count < ReadAhead && next < files.Count)
                 {
+                    ct.ThrowIfCancellationRequested();
                     var path = files[next++];
                     var known = _known.GetValueOrDefault(path);
                     coming.Enqueue(Task.Run(() => OpenAsync(path, known, folded), CancellationToken.None));
@@ -103,6 +174,9 @@ public sealed class FolderSearch
         try
         {
             var info = new FileInfo(path);
+            // A link's own size and time need not change when its target changes.
+            var cacheable = !IsLink(info);
+            if (!cacheable) known = null;
             var stamp = (info.Length, info.LastWriteTimeUtc);
             if (known is not null && (known.Length, known.Written) != stamp) known = null;
             if (known is not null && !known.Pages.Any(p => p.Contains(folded, StringComparison.Ordinal))) return new Opened(path, null, known, stamp, null);
@@ -114,7 +188,7 @@ public sealed class FolderSearch
                 await source.DisposeAsync().ConfigureAwait(false);
                 throw;
             }
-            return new Opened(path, await PdfDocument.OpenAsync(source, path, null).ConfigureAwait(false), known, stamp, null);
+            return new Opened(path, await PdfDocument.OpenAsync(source, path, null).ConfigureAwait(false), known, stamp, null, cacheable);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or PdfOpenException)
         {
@@ -125,6 +199,7 @@ public sealed class FolderSearch
     private async Task<FileSearch> SearchAsync(Opened file, string query, string folded, CancellationToken ct)
     {
         if (file.Problem is not null) return new FileSearch(file.Path, [], false, 0, 0, file.Problem);
+        if (!file.Cacheable && _known.Remove(file.Path, out var previous)) _remembered -= Size(previous);
         if (file.Document is not { } document) return new FileSearch(file.Path, [], false, file.Known!.Pages.Length, file.Known.Pages.Count(p => p.Length == 0));
         var hits = new List<SearchHit>();
         // The file can have changed between looking at its date and opening it.
@@ -135,6 +210,7 @@ public sealed class FolderSearch
         {
             for (var page = 0; page < document.PageCount; page++)
             {
+                ct.ThrowIfCancellationRequested();
                 if (file.Known is not null && !texts[page].Contains(folded, StringComparison.Ordinal)) continue;
                 var found = await document.SearchPageAsync(page, query, ct).ConfigureAwait(false);
                 if (found.Text.Length == 0) empty++;
@@ -148,9 +224,9 @@ public sealed class FolderSearch
         }
         catch (Exception e) when (e is IOException or InvalidOperationException)
         {
-            return new FileSearch(file.Path, hits, false, document.PageCount, 0, e);
+            return new FileSearch(file.Path, hits.Count > MaxHitsPerFile ? hits[..MaxHitsPerFile] : hits, hits.Count > MaxHitsPerFile, document.PageCount, 0, e);
         }
-        if (file.Known is null && size <= MaxRemembered) Remember(file, texts);
+        if (file.Cacheable && file.Known is null && size <= MaxRemembered) Remember(file, texts);
         var more = hits.Count > MaxHitsPerFile;
         return new FileSearch(file.Path, more ? hits[..MaxHitsPerFile] : hits, more, texts.Length, file.Known is null ? empty : texts.Count(t => t.Length == 0));
     }
@@ -162,7 +238,7 @@ public sealed class FolderSearch
         if (_remembered + Size(known) > MaxRemembered) return;
         _known[file.Path] = known;
         _remembered += Size(known);
-
-        static long Size(Known k) => k.Pages.Sum(p => (long)p.Length) + k.Pages.Length;
     }
+
+    private static long Size(Known k) => k.Pages.Sum(p => (long)p.Length) + k.Pages.Length;
 }

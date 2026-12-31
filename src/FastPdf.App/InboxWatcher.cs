@@ -49,7 +49,11 @@ internal sealed class InboxWatcher
 
     public void Change(Func<Inbox, bool> change)
     {
-        if (change(Inbox)) Changed?.Invoke();
+        if (change(Inbox))
+        {
+            _changes++;
+            Changed?.Invoke();
+        }
     }
 
     /// <summary>The user opened a file, or changed it here. The way it is now counts as read.</summary>
@@ -82,7 +86,8 @@ internal sealed class InboxWatcher
         do
         {
             (changes, found, problem) = (_changes, null, null);
-            try { found = await Task.Run(() => Inbox.Look(folder)); }
+            var marked = Inbox.Marked();
+            try { found = await Task.Run(() => Inbox.Look(folder, marked)); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { problem = e; }
             if (_watch != watch) return;
             while (_seeing.Count > 0 && problem is null)

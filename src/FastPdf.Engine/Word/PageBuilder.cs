@@ -18,33 +18,43 @@ internal static class PageBuilder
             // A picture behind a page of text is a scan with recognised text, or a background.
             if (area.Width * area.Height > whole * 0.7)
             {
-                if (page.Glyphs.Count <= 30) return [(area, true)];
+                if (TextIn(area) <= 30) result.Add((area, true));
                 continue;
             }
             images.Add(area);
         }
         // Drawings: shapes with curves or slanted lines, and everything that touches them.
-        var clusters = new List<(PageRect Area, int Count)>();
+        var clusters = new List<(PageRect Area, int Count, bool Tilted)>();
         foreach (var drawing in page.Drawings) Add(Clip(drawing, page.Size), 1);
+        foreach (var letter in page.Tilted) Add(Clip(letter, page.Size), 1, tilted: true);
         foreach (var chart in Charts(page)) Add(chart, 3);
         foreach (var image in images)
+        {
+            // Keep the image on its own until a drawing that really contains it has qualified.
+            if (!result.Any(r => Contains(r.Area, image))) result.Add((image, false));
             if (clusters.Any(c => Touch(c.Area, image, 3))) Add(image, 1);
-            else result.Add((image, false));
+        }
         if (clusters.Count > 0)
             foreach (var fill in page.Fills)
                 if (clusters.Any(c => Touch(c.Area, fill.Area, 1)) && fill.Area.Width * fill.Area.Height < whole * 0.4) Add(fill.Area, 1);
         // Straight lines that touch a drawing belong to it, and so do the letters that stand at its edges.
         foreach (var rule in clusters.Count > 0 ? page.Rules : [])
             if (new PageRect(rule.X1, rule.Y1, rule.X2 - rule.X1, rule.Y2 - rule.Y1) is var line && line.Width < page.Size.Width * 0.6 && clusters.Any(c => Touch(c.Area, line, 1))) Add(line, 0);
-        for (var i = 0; i < clusters.Count; i++) clusters[i] = (Widen(clusters[i].Area), clusters[i].Count);
-        foreach (var (area, count) in clusters)
-            if (area.Width > 24 && area.Height > 24 && area.Width * area.Height < whole * 0.75 && (count > 2 || TextIn(area) < 20))
+        foreach (var (bounds, count, tilted) in clusters)
+        {
+            var area = Widen(bounds);
+            if (tilted || area.Width > 24 && area.Height > 24 && area.Width * area.Height < whole * 0.75 && (count > 2 || TextIn(area) < 20))
             {
                 // The drawing shows the pictures in it.
-                result.RemoveAll(r => r.Area.X + r.Area.Width / 2 > area.X && r.Area.X + r.Area.Width / 2 < area.X + area.Width && r.Area.Y + r.Area.Height / 2 > area.Y && r.Area.Y + r.Area.Height / 2 < area.Y + area.Height);
-                result.Add((new PageRect(area.X - 1, area.Y - 1, area.Width + 2, area.Height + 2), true));
+                if (result.Any(r => r.WithText && Contains(r.Area, area))) continue;
+                result.RemoveAll(r => Contains(area, r.Area));
+                result.Add((Clip(new PageRect(area.X - 1, area.Y - 1, area.Width + 2, area.Height + 2), page.Size), true));
             }
+        }
         return result;
+
+        static bool Contains(PageRect outer, PageRect inner) => inner.X >= outer.X && inner.Y >= outer.Y &&
+            inner.X + inner.Width <= outer.X + outer.Width && inner.Y + inner.Height <= outer.Y + outer.Height;
 
         int TextIn(PageRect area) => page.Glyphs.Count(g => g.X > area.X && g.X < area.X + area.Width && g.Baseline > area.Y && g.Baseline < area.Y + area.Height);
 
@@ -59,17 +69,18 @@ internal static class PageBuilder
             return area with { X = left, Width = right - left };
         }
 
-        void Add(PageRect area, int count)
+        void Add(PageRect area, int count, bool tilted = false)
         {
             for (var i = clusters.Count - 1; i >= 0; i--)
                 if (Touch(clusters[i].Area, area, 12))
                 {
                     area = Join(area, clusters[i].Area);
                     count += clusters[i].Count;
+                    tilted |= clusters[i].Tilted;
                     clusters.RemoveAt(i);
                     i = clusters.Count;
                 }
-            clusters.Add((area, count));
+            clusters.Add((area, count, tilted));
         }
     }
 

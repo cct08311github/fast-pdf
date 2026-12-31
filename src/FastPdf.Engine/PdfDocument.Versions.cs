@@ -111,11 +111,14 @@ public sealed partial class PdfDocument
     /// <summary>Counts every change, also undo and redo, to notice one that happens during a rewrite.</summary>
     private int _changes;
 
+    /// <summary>Another number after every change. Work that takes long keeps it to know whether the pages are still the same.</summary>
+    public Task<int> GetRevisionAsync(CancellationToken ct = default) => PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => _changes, ct);
+
     /// <summary>
     /// Makes a new version of the file. <paramref name="rewrite"/> gets the path to read and the path to write.
     /// <paramref name="finish"/> runs with the new version in place; when it fails, the old version comes back.
     /// </summary>
-    private async Task RewriteAsync(int page, bool allPages, Func<string, string, Task> rewrite, Action<FileVersion>? finish, CancellationToken ct)
+    private async Task RewriteAsync(int page, bool allPages, Func<string, string, Task> rewrite, Action<FileVersion>? finish, CancellationToken ct, int? expected = null)
     {
         await _rewriting.WaitAsync(ct).ConfigureAwait(false);
         var input = TemporaryPath();
@@ -127,6 +130,7 @@ public sealed partial class PdfDocument
             var stamp = await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () =>
             {
                 ThrowIfClosed();
+                if (expected is { } revision && _changes != revision) throw new InvalidOperationException("處理時文件又有其他修改，請再試一次。");
                 WriteTo(input);
                 return _changes;
             }, ct).ConfigureAwait(false);

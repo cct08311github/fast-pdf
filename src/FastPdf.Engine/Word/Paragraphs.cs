@@ -15,7 +15,15 @@ internal static partial class Paragraphs
     /// <summary>Whether a text starts with a number of a list or a chapter.</summary>
     public static bool HasMarker(string text) => Marker.IsMatch(text);
 
-    private static bool IsBullet(TextLine line) => Bullets.Contains(line.Text[0]) || line.Text.Length > 1 && line.Text[0] is '-' or '–' or '—' && line.Text[1] is ' ' or '\t';
+    private static bool IsBullet(TextLine line)
+    {
+        var text = line.Text;
+        if (text.Length < 2 || text.AsSpan(1).Trim().IsEmpty) return false;
+        if (text[0] is '□' or '■' or '✓' or '✔' or '\uF0FC') return false;
+        if (Bullets.Contains(text[0])) return true;
+        // A minus sign and a value in a neighbouring column are not list markers.
+        return text[0] is '-' or '–' or '—' && text[1] is ' ' or '\t' && !char.IsDigit(text.AsSpan(1).TrimStart()[0]);
+    }
 
     /// <param name="lines">Lines from top to bottom, all in the same column.</param>
     /// <param name="left">The left edge of the place that the text stands in.</param>
@@ -71,7 +79,7 @@ internal static partial class Paragraphs
             if (group.Count == 0) return;
             var first = group[0];
             var size = first.Size;
-            var bullet = IsBullet(first);
+            var bullet = !inCell && IsBullet(first);
             var height = group.Count > 1 ? (group[^1].Baseline - first.Baseline) / (group.Count - 1) : Math.Min(leading.GetValueOrDefault(Key(size), size * 1.35), size * 1.6);
             height = Math.Max(height, size * 1.05);
             var alignment = given ?? Align();

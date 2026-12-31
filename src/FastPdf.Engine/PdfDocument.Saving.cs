@@ -37,21 +37,23 @@ public sealed partial class PdfDocument
     private FileStamp? _stamp;
     private volatile int _failedReads;
     private volatile int _knownFailedReads;
-    private volatile bool _takesIncomplete;
 
     /// <summary>Something could not be read, so the document may lack parts of its file until it is opened again.</summary>
     public bool IsIncomplete => _failedReads > _knownFailedReads;
 
     internal void ThrowIfIncomplete()
     {
-        if (IsIncomplete && !_takesIncomplete) throw new IncompleteException(_source.LastError);
+        if (IsIncomplete) throw new IncompleteException(_source.LastError);
     }
 
     /// <summary>Whether the file is now another one than the one that was opened or saved. False when nobody can tell.</summary>
     public Task<bool> HasChangedOnDiskAsync() => Task.Run(() =>
     {
+        // The path and stamp belong to the same completed save.
+        if (!_saving.Wait(0)) return false;
         try { return _stamp is { } stamp && FileStamp.Of(FilePath) != stamp; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+        finally { _saving.Release(); }
     });
 
     /// <summary>A server that does not answer is another problem than a file that is not there any more.</summary>
@@ -90,17 +92,11 @@ public sealed partial class PdfDocument
         try
         {
             path = Path.GetFullPath(path);
-            if (IsSigned && string.Equals(path, Path.GetFullPath(FilePath), StringComparison.OrdinalIgnoreCase))
+            var same = FilePath.Length > 0 && PageTools.SamePath(path, FilePath);
+            if (same && IsSigned)
                 throw new InvalidOperationException("有數位簽章的 PDF 只能另存成其他檔案。");
-            // The server can still be gone, so more parts can turn out to be missing while the file is written.
-            _takesIncomplete = evenIncomplete;
-            try
-            {
-                await WriteAsync(path, overwrite, null).ConfigureAwait(false);
-                if (evenIncomplete) _knownFailedReads = _failedReads;
-            }
-            finally { _takesIncomplete = false; }
-            FilePath = path;
+            if (same && evenIncomplete) throw new IOException("可能不完整的內容只能另存成其他檔案。");
+            await WriteAsync(path, overwrite, same ? _stamp : null, evenIncomplete).ConfigureAwait(false);
         }
         finally
         {
@@ -108,13 +104,15 @@ public sealed partial class PdfDocument
         }
     }
 
-    private async Task WriteAsync(string path, bool overwrite, FileStamp? expected)
+    private async Task WriteAsync(string path, bool overwrite, FileStamp? expected, bool evenIncomplete = false)
     {
         var folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
         var temp = Path.Combine(folder, $".{Guid.NewGuid():N}.tmp");
         try
         {
-            var pages = await WriteCheckedAsync(temp, edits => _editsWritten = edits).ConfigureAwait(false);
+            var readsAtWrite = 0;
+            var pages = await WriteCheckedAsync(temp, edits => _editsWritten = edits, evenIncomplete,
+                () => readsAtWrite = _failedReads).ConfigureAwait(false);
             BackupKeptException? kept = null;
             await Task.Run(async () =>
             {
@@ -126,6 +124,8 @@ public sealed partial class PdfDocument
             await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () =>
             {
                 // Only now are the changes in the file. Until then, closing has to ask.
+                FilePath = path;
+                if (evenIncomplete) _knownFailedReads = readsAtWrite;
                 _editsSaved = _editsWritten;
                 _editsWritten = -1;
                 // Edits made while the file was being written still have to be checked next time.
@@ -157,7 +157,7 @@ public sealed partial class PdfDocument
 
     /// <summary>Writes a complete file and opens it again to check it. Returns the pages it checked.</summary>
     /// <param name="onWritten">Told, on the PDFium thread, how many edits the file holds.</param>
-    private async Task<int[]> WriteCheckedAsync(string temp, Action<int> onWritten)
+    private async Task<int[]> WriteCheckedAsync(string temp, Action<int> onWritten, bool evenIncomplete = false, Action? afterCopy = null)
     {
         var deleted = Array.Empty<(int Page, int Index)>();
         var expected = new Dictionary<int, List<string>>();
@@ -168,7 +168,7 @@ public sealed partial class PdfDocument
             onWritten(_editsDone);
             foreach (var page in _editedPages) expected[page] = Describe(page);
             fields = _filledPages.ToDictionary(p => p, DescribeFields);
-        }, onlyWhen: () => deleted.Length > 0, otherwise: () => WriteTo(temp)).ConfigureAwait(false);
+        }, onlyWhen: () => deleted.Length > 0, otherwise: () => WriteTo(temp, evenIncomplete), evenIncomplete, afterCopy).ConfigureAwait(false);
 
         if (copy is not null)
         {
@@ -213,6 +213,7 @@ public sealed partial class PdfDocument
                 if (!found.SequenceEqual(items))
                     throw new IOException($"檢查時發現第 {page + 1} 頁的表單內容沒有正確寫入，已放棄這次儲存。");
             }
+            check.ThrowIfIncomplete();
         }
         finally
         {
@@ -225,7 +226,8 @@ public sealed partial class PdfDocument
     public async Task<PdfDocument> CopyAsync() =>
         (await CopyAsync(PdfPriority.Print, () => { }, () => true, () => { }).ConfigureAwait(false))!;
 
-    private async Task<PdfDocument?> CopyAsync(PdfPriority priority, Action before, Func<bool> onlyWhen, Action otherwise)
+    private async Task<PdfDocument?> CopyAsync(PdfPriority priority, Action before, Func<bool> onlyWhen, Action otherwise,
+        bool evenIncomplete = false, Action? afterCopy = null)
     {
         MemorySource? memory = null;
         string? file = null;
@@ -236,8 +238,10 @@ public sealed partial class PdfDocument
                 ThrowIfClosed();
                 before();
                 if (!onlyWhen()) otherwise();
-                else if (_source.Length <= MemoryCopyLimit) WriteTo(memory = new MemorySource());
-                else WriteTo(file = TemporaryPath());
+                else if (_source.Length <= MemoryCopyLimit) WriteTo(memory = new MemorySource(), evenIncomplete);
+                else WriteTo(file = TemporaryPath(), evenIncomplete);
+                // The worker can start reading another page as soon as this callback returns.
+                afterCopy?.Invoke();
             }).ConfigureAwait(false);
             if (memory is null && file is null) return null;
             IByteSource source = memory is not null ? memory : new TemporaryFileSource(file!);
@@ -263,6 +267,14 @@ public sealed partial class PdfDocument
             await _file.DisposeAsync().ConfigureAwait(false);
             TryDelete(path);
         }
+    }
+
+    /// <summary>Waits for a file to get its name. What to tell the user when it did, but the old one is still there.</summary>
+    internal static async Task<string?> KeptNoteAsync(Task putting)
+    {
+        try { await putting.ConfigureAwait(false); }
+        catch (BackupKeptException e) when (e.IsSaved) { return e.Message; }
+        return null;
     }
 
     /// <param name="expected">What has to be there still. Someone else may have saved it at any moment.</param>
@@ -304,7 +316,12 @@ public sealed partial class PdfDocument
                 throw new FileChangedException();
             }
         }
-        for (var attempt = 1; attempt <= 3 && !TryDelete(backup); attempt++) await Task.Delay(100 * attempt).ConfigureAwait(false);
+        for (var attempt = 1; attempt <= 3; attempt++)
+        {
+            if (TryDelete(backup)) return;
+            if (attempt < 3) await Task.Delay(100 * attempt).ConfigureAwait(false);
+        }
+        throw new BackupKeptException($"新檔已儲存。舊內容仍保留在同一個資料夾的「{Path.GetFileName(backup)}」，請確認後再處理。", saved: true);
     }
 
     /// <summary>Puts the file of someone else back in the place of ours.</summary>
@@ -356,11 +373,11 @@ public sealed partial class PdfDocument
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
-    private void WriteTo(string path)
+    private void WriteTo(string path, bool evenIncomplete = false)
     {
-        ThrowIfIncomplete();
+        if (!evenIncomplete) ThrowIfIncomplete();
         WriteTo(_doc, path);
-        ThrowIfIncomplete();
+        if (!evenIncomplete) ThrowIfIncomplete();
     }
 
     /// <param name="smallerFonts">Not for pages copied from another file: PDFium takes their fonts for new ones and damages some.</param>
@@ -371,11 +388,11 @@ public sealed partial class PdfDocument
         stream.Flush(flushToDisk: true);
     }
 
-    private void WriteTo(Stream stream)
+    private void WriteTo(Stream stream, bool evenIncomplete = false)
     {
-        ThrowIfIncomplete();
+        if (!evenIncomplete) ThrowIfIncomplete();
         if (!WriteTo(_doc, stream, out var error)) throw new IOException("PDF 寫入失敗。", error ?? _source.LastError);
-        ThrowIfIncomplete();
+        if (!evenIncomplete) ThrowIfIncomplete();
     }
 
     /// <summary>

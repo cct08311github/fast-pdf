@@ -102,12 +102,5 @@ internal sealed class ReadScansWindow : ToolWindow
 
     private static string Left(TimeSpan time) => time.TotalSeconds < 60 ? $"{Math.Max(1, (int)time.TotalSeconds)} 秒" : $"{(int)Math.Ceiling(time.TotalMinutes)} 分鐘";
 
-    public static string Describe(ReadResult result)
-    {
-        var text = result.PagesRead == 0 ? "這些頁面沒有找到可以辨識的文字，檔案沒有改變。"
-            : $"辨識了 {result.PagesRead} 頁，共 {result.Characters:N0} 個字。現在可以搜尋、選取和複製，也可以轉成 Word。確認後請儲存，或另存新檔保留原檔。\n\n辨識可能有錯，尤其是相似的字，例如 0 和 O、1 和 l。重要的內容請對照原稿。";
-        if (result.PagesRead > 0 && result.NothingFound.Count > 0) text += $"\n\n沒有找到文字的頁面：第 {WordWindow.Names(result.NothingFound)} 頁。";
-        if (result.Unsure.Count > 0) text += $"\n\n字跡不清楚、錯誤可能較多的頁面：第 {WordWindow.Names(result.Unsure)} 頁。";
-        return text;
-    }
+    public static string Describe(ReadResult result) => ScanNotes.Describe(result, WordWindow.Names);
 }

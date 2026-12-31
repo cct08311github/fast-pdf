@@ -9,6 +9,8 @@ internal sealed class DocxWriter(double left, double right)
 {
     private const string Head = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""";
     private const string Spaces = """xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" """;
+    /// <summary>The longest side of a page and the farthest place that Word accepts: 22 inches.</summary>
+    internal const double MostPoints = 1584;
     private readonly List<byte[]> _pictures = [];
     private readonly StringBuilder _xml = new();
 
@@ -48,7 +50,7 @@ internal sealed class DocxWriter(double left, double right)
         }
         Add(zip, "word/styles.xml", Styles());
         Add(zip, "word/numbering.xml", $"""{Head}<w:numbering {Spaces}><w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="480" w:hanging="480"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>""");
-        Add(zip, "word/settings.xml", $"""{Head}<w:settings {Spaces}><w:zoom w:percent="100"/>{(twoSided ? "<w:evenAndOddHeaders/>" : "")}<w:defaultTabStop w:val="480"/><w:characterSpacingControl w:val="doNotCompress"/><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>""");
+        Add(zip, "word/settings.xml", $"""{Head}<w:settings {Spaces}><w:zoom w:percent="100"/><w:defaultTabStop w:val="480"/>{(twoSided ? "<w:evenAndOddHeaders/>" : "")}<w:characterSpacingControl w:val="doNotCompress"/><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>""");
         for (var i = 0; i < _pictures.Count; i++)
         {
             using var entry = zip.CreateEntry($"word/media/image{i + 1}.png", CompressionLevel.NoCompression).Open();
@@ -74,7 +76,7 @@ internal sealed class DocxWriter(double left, double right)
         pages.Where(p => p.Edges.Length > 0).GroupBy(p => Kind((p.Header, p.Footer))).OrderByDescending(g => g.Count()).Select(g => (g.First().Header, g.First().Footer)).FirstOrDefault(([], []));
 
     private static string Kind((List<Paragraph> Header, List<Paragraph> Footer) edges) =>
-        $"{string.Join('\n', edges.Header.Select(p => p.Text))}\f{string.Join('\n', edges.Footer.Select(p => p.Text))}";
+        $"{string.Join('\n', edges.Header.Select(p => p.Template))}\f{string.Join('\n', edges.Footer.Select(p => p.Template))}";
 
     private void Body(List<WordPage> pages, List<Paragraph> header, List<Paragraph> footer, bool firstDiffers)
     {
@@ -82,7 +84,7 @@ internal sealed class DocxWriter(double left, double right)
         var top = bodies.Count == 0 ? 72 : Math.Clamp(bodies.Min(b => b.Area.Y), 4, 200);
         var under = bodies.Count == 0 ? 72 : Math.Clamp(bodies.Min(b => b.Height - b.Area.Y - b.Area.Height) - 40, 4, 72);
         var headerTop = header.Count == 0 ? Math.Min(20, top) : Math.Max(5, header[0].Area.Y - 2);
-        var footerBottom = footer.Count == 0 ? 14 : Math.Max(5, pages[^1].Size.Height - footer[^1].Area.Y - footer[^1].Area.Height - 2);
+        var footerBottom = footer.Count == 0 ? 14 : Math.Max(5, (pages.FirstOrDefault(p => ReferenceEquals(p.Footer, footer)) ?? pages[^1]).Size.Height - footer[^1].Area.Y - footer[^1].Area.Height - 2);
 
         // Each band with other columns, and each page of another size, is a section of the document.
         var bands = pages.SelectMany((p, i) => p.Bands.Count == 0
@@ -184,21 +186,21 @@ internal sealed class DocxWriter(double left, double right)
     private void Write(Run run)
     {
         var format = Format(run);
-        var number = false;
-        foreach (var part in run.Text.Split(Run.PageNumber))
+        if (run.IsPageNumber)
         {
-            if (number) _xml.Append($"""<w:r>{format}<w:fldChar w:fldCharType="begin"/></w:r><w:r>{format}<w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r>{format}<w:fldChar w:fldCharType="separate"/></w:r><w:r>{format}<w:t>1</w:t></w:r><w:r>{format}<w:fldChar w:fldCharType="end"/></w:r>""");
-            number = true;
-            if (part.Length == 0) continue;
-            _xml.Append("<w:r>").Append(format);
-            var pieces = part.Split('\t');
-            for (var i = 0; i < pieces.Length; i++)
-            {
-                if (i > 0) _xml.Append("<w:tab/>");
-                if (pieces[i].Length > 0) _xml.Append("""<w:t xml:space="preserve">""").Append(Escape(pieces[i])).Append("</w:t>");
-            }
-            _xml.Append("</w:r>");
+            // A shared template must not cache the number of the particular page it came from.
+            _xml.Append($"""<w:r>{format}<w:fldChar w:fldCharType="begin"/></w:r><w:r>{format}<w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r>{format}<w:fldChar w:fldCharType="separate"/></w:r><w:r>{format}<w:t>1</w:t></w:r><w:r>{format}<w:fldChar w:fldCharType="end"/></w:r>""");
+            return;
         }
+        if (run.Text.Length == 0) return;
+        _xml.Append("<w:r>").Append(format);
+        var pieces = run.Text.Split('\t');
+        for (var i = 0; i < pieces.Length; i++)
+        {
+            if (i > 0) _xml.Append("<w:tab/>");
+            if (pieces[i].Length > 0) _xml.Append("""<w:t xml:space="preserve">""").Append(Escape(pieces[i])).Append("</w:t>");
+        }
+        _xml.Append("</w:r>");
     }
 
     private string Format(Run run)
@@ -212,7 +214,7 @@ internal sealed class DocxWriter(double left, double right)
         text.Append(run.Look.Bold ? "<w:b/>" : """<w:b w:val="0"/>""");
         if (run.Look.Italic) text.Append("<w:i/>");
         var c = run.Look.Color;
-        text.Append($"""<w:color w:val="{c.R:X2}{c.G:X2}{c.B:X2}"/><w:sz w:val="{Math.Max(2, Math.Round(run.Look.Size * 2)).ToString(CultureInfo.InvariantCulture)}"/>""");
+        text.Append($"""<w:color w:val="{c.R:X2}{c.G:X2}{c.B:X2}"/><w:sz w:val="{HalfPoints(run.Look.Size)}"/>""");
         if (run.Underline) text.Append("""<w:u w:val="single"/>""");
         if (run.Look.Back is { } back) text.Append($"""<w:shd w:val="clear" w:color="auto" w:fill="{back.R:X2}{back.G:X2}{back.B:X2}"/>""");
         if (run.Shift != 0) text.Append($"""<w:vertAlign w:val="{(run.Shift > 0 ? "superscript" : "subscript")}"/>""");
@@ -260,19 +262,22 @@ internal sealed class DocxWriter(double left, double right)
         else
             _xml.Append($"""<w:p><w:pPr><w:spacing w:before="{T(picture.Before)}" w:after="0" w:line="240" w:lineRule="auto"/><w:ind w:left="{T(picture.Left)}"/></w:pPr><w:r><w:rPr><w:sz w:val="2"/></w:rPr><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{w}" cy="{h}"/>{graphic}</wp:inline></w:drawing></w:r></w:p>""");
 
-        static long E(double points) => (long)(points * 12700);
+        static long E(double points) => (long)(Math.Clamp(points, -MostPoints, MostPoints) * 12700);
     }
 
     private string Styles()
     {
-        var text = new StringBuilder($"""{Head}<w:styles {Spaces}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="{Escape(BodyFont)}" w:hAnsi="{Escape(BodyFont)}" w:eastAsia="{Escape(BodyAsianFont)}"/><w:sz w:val="{Math.Round(BodySize * 2)}"/><w:lang w:val="en-US" w:eastAsia="zh-TW"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>""");
+        var text = new StringBuilder($"""{Head}<w:styles {Spaces}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="{Escape(BodyFont)}" w:hAnsi="{Escape(BodyFont)}" w:eastAsia="{Escape(BodyAsianFont)}"/><w:sz w:val="{HalfPoints(BodySize)}"/><w:lang w:val="en-US" w:eastAsia="zh-TW"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>""");
         for (var i = 1; i <= HeadingSizes.Length; i++)
-            text.Append($"""<w:style w:type="paragraph" w:styleId="Heading{i}"><w:name w:val="heading {i}"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:outlineLvl w:val="{i - 1}"/></w:pPr><w:rPr><w:b/><w:sz w:val="{Math.Round(HeadingSizes[i - 1] * 2)}"/></w:rPr></w:style>""");
+            text.Append($"""<w:style w:type="paragraph" w:styleId="Heading{i}"><w:name w:val="heading {i}"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:outlineLvl w:val="{i - 1}"/></w:pPr><w:rPr><w:b/><w:sz w:val="{HalfPoints(HeadingSizes[i - 1])}"/></w:rPr></w:style>""");
         return text.Append("</w:styles>").ToString();
     }
 
     /// <summary>Word counts in twentieths of a point.</summary>
-    private static string T(double points) => ((int)Math.Round(points * 20)).ToString(CultureInfo.InvariantCulture);
+    private static string T(double points) => ((int)Math.Round(Math.Clamp(points, -MostPoints, MostPoints) * 20)).ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>Letter sizes are in half points, and Word ends at 1638 points.</summary>
+    private static string HalfPoints(double size) => Math.Clamp(Math.Round(size * 2), 2, 3276).ToString(CultureInfo.InvariantCulture);
 
     internal static string Escape(string text)
     {

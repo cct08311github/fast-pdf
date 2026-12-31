@@ -10,8 +10,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-${{ github.ref }}
-  cancel-in-progress: true
+  # Every commit on main is checked to the end. A shared group would also drop the one that waits.
+  group: windows-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  # A release from main must not be cut off, also not by a run started by hand on main.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   AVALONIA_TELEMETRY_OPTOUT: 1
@@ -59,9 +61,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $file = 'FastPdf-1.8.0-win-x64.zip'
-          gh release download v1.8.0 --pattern $file --dir artifacts/reference
-          if ($LASTEXITCODE -ne 0 -or (Get-FileHash "artifacts/reference/$file").Hash -ne '7779957d27865f4e90e36e7c01f3279f0a9221460c45baf39a60706125016f2d') {
+          $file = 'FastPdf-1.8.1-win-x64.zip'
+          gh release download v1.8.1 --pattern $file --dir artifacts/reference
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash "artifacts/reference/$file").Hash -ne 'a1cd5ebc03ed82585e108cf10184bbcee148f5a0fd4ef957b2adadd030c12666') {
             throw 'The reference download does not match the release.'
           }
           Expand-Archive "artifacts/reference/$file" -DestinationPath artifacts/reference
@@ -72,9 +74,17 @@ jobs:
           if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
             $options.ReferenceProgram = 'artifacts/reference/FastPdf/FastPdf.exe'
           }
+          # A previous result with the same name as a test file must survive the simultaneous starts.
+          New-Item -ItemType Directory -Path artifacts/results/many | Out-Null
+          $prior = 'artifacts/results/many/many-1.pdf'
+          Copy-Item -LiteralPath tests/FastPdf.Tests/fixtures/B.pdf -Destination $prior
+          $before = (Get-FileHash -LiteralPath $prior).Hash
           ./tools/check-windows.ps1 -Program artifacts/FastPdf/FastPdf.exe -Results artifacts/results @options
+          if ((Get-FileHash -LiteralPath $prior).Hash -ne $before) { throw 'An earlier result changed.' }
       - name: Drop attachments and bring tabs back
         shell: pwsh
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: ./tools/check-drop.ps1 -Program (Resolve-Path artifacts/FastPdf/FastPdf.exe).Path -Results artifacts/results/drop
       - name: Show PDF files in the preview pane
         shell: pwsh
@@ -117,27 +127,61 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Get the files and see whether this version is new
+      - name: Get the files and see whether this version is due
         id: files
+        shell: bash
         run: |
-          gh run download "$GITHUB_RUN_ID" --name FastPdf-win-x64 --dir release
-          version=$(cat release/version.txt)
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          if gh release view "v$version" > /dev/null 2>&1; then
+          # A re-run can leave the files of an earlier attempt under the same name: take the newest of all pages.
+          found=$(gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" \
+            --jq '.artifacts[] | select(.name == "FastPdf-win-x64" and (.expired | not)) | "\(.created_at) \(.id)"')
+          id=$(sort <<< "$found" | tail -n 1 | awk '{ print $2 }')
+          if [ -z "$id" ]; then
+            echo "::error::This run has no files named FastPdf-win-x64."
+            exit 1
+          fi
+          gh api "repos/$GH_REPO/actions/artifacts/$id/zip" > artifact.zip
+          unzip -q artifact.zip -d release
+          cd release
+          version=$(cat version.txt)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          title=$(head -n 1 release-notes.md | tr -d '\r')
+          if [ "$title" = '## 尚未發佈' ]; then
+            echo "Version $version is not to be released yet."
+            exit 0
+          fi
+          if [[ "$title" != "## $version" && "$title" != "## $version　"* ]]; then
+            echo "::error::The release notes are headed '$title', not version $version."
+            exit 1
+          fi
+          releases=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | "\(.tag_name) \(.draft)"')
+          if grep -Fxq "v$version false" <<< "$releases"; then
             echo "Version $version is already released."
             exit 0
           fi
-          (cd release && sha256sum --check ./*.sha256)
+          if grep -Fxq "v$version true" <<< "$releases"; then
+            echo "::error::There is a draft of v$version. Look at it and remove it first."
+            exit 1
+          fi
+          tags=$(gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/v$version" --jq '.[].ref')
+          if grep -Fxq "refs/tags/v$version" <<< "$tags"; then
+            echo "::error::The tag v$version exists without a release."
+            exit 1
+          fi
+          zip="FastPdf-$version-win-x64.zip"
+          [ "$(awk '{ print $2 }' "$zip.sha256")" = "$zip" ]
+          sha256sum --check --strict "$zip.sha256"
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Certify where the download comes from
         if: steps.files.outputs.version
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: release/FastPdf-*.zip
+          subject-path: release/FastPdf-${{ steps.files.outputs.version }}-win-x64.zip
       - name: Publish the release
         if: steps.files.outputs.version
+        shell: bash
         env:
           VERSION: ${{ steps.files.outputs.version }}
         run: |
-          gh release create "v$VERSION" release/FastPdf-*.zip release/FastPdf-*.sha256 \
+          zip="release/FastPdf-$VERSION-win-x64.zip"
+          gh release create "v$VERSION" "$zip" "$zip.sha256" \
             --target "$GITHUB_SHA" --title "FastPdf $VERSION" --notes-file release/release-notes.md

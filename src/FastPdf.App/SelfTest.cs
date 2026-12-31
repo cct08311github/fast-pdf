@@ -19,7 +19,6 @@ internal static class SelfTest
 {
     public static async Task RunAsync(MainWindow window, string folder, string[] files)
     {
-        Directory.CreateDirectory(folder);
         Timing.LogPath = Path.Combine(folder, "timing.log");
         var lines = new List<string>();
         var ok = false;
@@ -45,7 +44,6 @@ internal static class SelfTest
             await document.AddMarkupAsync(range, AnnotationKind.Highlight, AppState.Palette[0].Color, "selftest");
             view.PageChanged(0);
             var saved = Path.Combine(folder, "saved.pdf");
-            File.Delete(saved);
             await document.SaveAsAsync(saved, overwrite: false);
             lines.Add($"saved {new FileInfo(saved).Length} bytes");
 
@@ -87,7 +85,20 @@ internal static class SelfTest
             if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("FASTPDF_TEST_PRINTER") is { Length: > 0 } printer)
             {
                 var target = Printing.OpenByName(printer);
-                await window.PrintAsync(document, new PrintJob([0, 1, 2], PrintScale.ShrinkIfNeeded, true, WatermarkSettings.Default), target, Path.Combine(folder, "printed.pdf"));
+                var printed = Path.Combine(folder, "printed.pdf");
+                await window.PrintAsync(document, new PrintJob([0, 1, 2], PrintScale.ShrinkIfNeeded, true, WatermarkSettings.Default), target, printed);
+                await Until(() =>
+                {
+                    try
+                    {
+                        using var file = new FileStream(printed, FileMode.Open, FileAccess.Read, FileShare.None);
+                        return file.Length > 0;
+                    }
+                    catch (IOException) { return false; }
+                }, "The printer did not finish writing the file.");
+                var output = await PdfDocument.OpenAsync(printed);
+                try { Expect(output.PageCount == 3 && !output.IsIncomplete, "The print file did not have three complete pages."); }
+                finally { await output.CloseAsync(); }
                 lines.Add("printed");
             }
             ok = true;
@@ -172,6 +183,18 @@ internal static class SelfTest
             tool.Close();
         }
 
+        // Nothing but stopping is possible while a tool works, and all is back afterwards.
+        var waiting = new WaitingWindow();
+        waiting.Show(window);
+        await Picture(waiting, folder, "waiting");
+        waiting.GetVisualDescendants().OfType<Button>().First(b => b.Classes.Contains("primary")).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        var stop = waiting.GetVisualDescendants().OfType<Button>().First(b => Equals(b.Content, "取消"));
+        Expect(!waiting.Body.IsEffectivelyEnabled && stop.IsEffectivelyEnabled, "A tool window can be changed while it works.");
+        stop.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await Until(() => !waiting.IsRunning, "The tool did not stop.");
+        Expect(waiting.Body.IsEffectivelyEnabled, "A tool window stays locked after its work.");
+        waiting.Close();
+
         // A file that disappears after it was chosen, for example, must not end the program.
         var broken = new BrokenWindow();
         broken.Show(window);
@@ -223,6 +246,14 @@ internal static class SelfTest
             var found = string.Concat(At(left, top), At(right, top), At(left, bottom), At(right, bottom));
             Expect(found == expected[note - 1] && image.Width > image.Height == note < 5, $"A photo with note {note} is turned wrongly: {found}.");
         }
+    }
+
+    /// <summary>Works until it is stopped.</summary>
+    private sealed class WaitingWindow : ToolWindow
+    {
+        public Panel Body { get; } = new();
+        public WaitingWindow() : base("", "go") => Build(Body);
+        protected override Task RunAsync(CancellationToken ct) => Task.Delay(Timeout.Infinite, ct);
     }
 
     /// <summary>Fails in a way that no tool window expects.</summary>
@@ -319,11 +350,30 @@ internal static class SelfTest
             await Picture(choose, folder, $"watermark-{name}");
             choose.Close();
         }
+        // What was shown is used, also when the file is gone by now.
+        var shown = Watermarks.ReadImage(logo);
+        var gone = settings with { UseImage = true, ImagePath = Path.Combine(folder, "gone.png") };
+        await window.WatermarkAsync(tab, new WatermarkChoice(gone, [0], shown));
+        Expect(await window.SaveAsync(tab), "Saving the file with a remembered picture failed.");
+        var statuses = new List<BatchStatus>();
+        var kept = Path.Combine(folder, "batch-kept");
+        Directory.CreateDirectory(kept);
+        await Batch.RunAsync([document.FilePath], BatchWork.Watermark, gone, kept, (_, status) => statuses.Add(status), CancellationToken.None, _ => Task.CompletedTask, shown);
+        Expect(statuses[^1].State == BatchState.Done, $"The batch did not use the picture it was given: {statuses[^1].Text}");
 
         tab = await Take("form.pdf");
         document = tab.Document!;
         async Task<FormField> Field(string name) => (await document.GetFieldsAsync(0)).First(f => f.Name == name);
         await window.FillAsync(tab, await Field("name"));
+        var originalField = await Field("name");
+        var draft = window.OpenCard;
+        var tooMuch = new string('甲', PdfDocument.MaxContents);
+        Box(draft).Text = tooMuch;
+        var refused = false;
+        try { await window.FinishEditorAsync(); }
+        catch (InvalidOperationException) { refused = true; }
+        Expect(refused && draft == window.OpenCard && Box(window.OpenCard).Text == tooMuch &&
+            (await Field("name")).Value == originalField.Value, "The rejected field was saved or its draft was lost.");
         Box(window.OpenCard).Text = "王小明 Ming";
         await Picture(window, folder, "form-typing");
         await window.FinishEditorAsync();
@@ -355,8 +405,16 @@ internal static class SelfTest
             picture.Save(photo, new PngBitmapEncoderOptions());
         }
         var kept = Path.Combine(folder, "stamps");
-        if (Directory.Exists(kept)) Directory.Delete(kept, recursive: true);
         var store = StampStore.Load(kept);
+        var stale = StampStore.Load(kept);
+        var malformed = Path.Combine(folder, "invalid-stamps");
+        Directory.CreateDirectory(malformed);
+        var invalid = Path.Combine(malformed, "stamps.txt");
+        await File.WriteAllTextAsync(invalid, "bad row");
+        var preserved = false;
+        try { StampStore.Load(malformed); }
+        catch (InvalidOperationException) { preserved = true; }
+        Expect(preserved && await File.ReadAllTextAsync(invalid) == "bad row", "An unreadable stamp list was replaced.");
         var path = Path.Combine(folder, "stamped.pdf");
         File.Copy(Path.Combine(fixtures, "features.pdf"), path, overwrite: true);
         window.Open(path);
@@ -368,11 +426,24 @@ internal static class SelfTest
         await choose.AddAsync(photo);
         var red = new PdfColor(200, 30, 30);
         store.Add("已核對", 3, new StampText(StampShape.Box, red, "已核對", "{date}", ""));
+        var conflict = false;
+        try { stale.Add("old", 3, new StampText(StampShape.Box, red, "old", "", "")); }
+        catch (InvalidOperationException) { conflict = true; }
+        Expect(conflict && stale.Stamps.Count == 0, "An older window replaced the saved stamps.");
         store.Add("日期章", 3, new StampText(StampShape.Round, red, "資訊科技部", "{roc}", "王小明"));
         choose.Close();
         store = StampStore.Load(kept);
         Expect(store.Stamps is [{ Text: null }, { Text: not null }, { Text.Shape: StampShape.Round }], "The stamps were not kept.");
         var signature = store.Picture(store.Stamps[0]);
+        var keptStamp = store.Stamps[0];
+        using (var held = new FileStream(Path.Combine(kept, keptStamp.Id + ".stamp"), FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var blocked = false;
+            try { store.Remove(keptStamp); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { blocked = true; }
+            Expect(blocked && store.Stamps.Contains(keptStamp) && StampStore.Load(kept).Stamps.Contains(keptStamp),
+                "A failed removal lost the signature.");
+        }
         Expect(signature.Width is > 380 and < 450 && signature.Pixels[3] == 0 && signature.Pixels[^1] == 0, $"The paper is still in the picture of {signature.Width} by {signature.Height} pixels.");
         choose = new StampWindow(document, store);
         choose.Show(window);
@@ -390,6 +461,12 @@ internal static class SelfTest
         await window.FinishEditorAsync();
         var placed = (await document.GetContentAsync(0)).Images.First(i => Math.Abs(i.Bounds.X - 240) < 1);
         await window.DragAsync(tab, 0, placed.Bounds, placed.Bounds with { X = 380, Y = 500 });
+        var onSecond = (await document.GetContentAsync(1)).Images.Count;
+        await window.UseStampAsync(tab, new StampJob(signature, 120, StampReach.SamePlace, [1]));
+        await window.EditAtAsync(tab, 0, new Point(120, 230));
+        Expect((await document.GetContentAsync(1)).Images.Count == onSecond + 1 && window.OpenCard is null, "The selected page did not receive the stamp.");
+        await window.UndoAsync();
+        Expect((await document.GetContentAsync(1)).Images.Count == onSecond, "The selected-page stamp was not undone.");
         Expect((await document.GetContentAsync(0)).Images.Any(i => Math.Abs(i.Bounds.X - 380) < 1), "The signature did not move.");
         await window.UseStampAsync(tab, new StampJob(store.Picture(store.Stamps[1]), 90, StampReach.SamePlace, [0, 1, 2]));
         await window.EditAtAsync(tab, 0, new Point(120, 700));
@@ -439,8 +516,6 @@ internal static class SelfTest
     {
         var from = Path.Combine(folder, "batch-in");
         var to = Path.Combine(folder, "batch-out");
-        foreach (var place in new[] { from, to })
-            if (Directory.Exists(place)) Directory.Delete(place, recursive: true);
         Directory.CreateDirectory(to);
         Directory.CreateDirectory(Path.Combine(from, "sub"));
         File.Copy(Path.Combine(fixtures, "A.pdf"), Path.Combine(from, "A.pdf"));
@@ -549,11 +624,9 @@ internal static class SelfTest
     private static async Task TryInbox(MainWindow window, string folder, string fixtures)
     {
         var watched = Path.Combine(folder, "收件匣");
-        if (Directory.Exists(watched)) Directory.Delete(watched, recursive: true);
         Directory.CreateDirectory(watched);
         File.Copy(Path.Combine(fixtures, "A.pdf"), Path.Combine(watched, "舊文件.pdf"));
         var store = Path.Combine(folder, "inbox.txt");
-        File.Delete(store);
         window.StartInbox(store);
         var watcher = window.Inbox!;
         watcher.Watch(watched);
@@ -644,6 +717,8 @@ internal static class SelfTest
 
         var data = new PersonalDataWindow(document, tab.Marks);
         data.Show(window);
+        var go = data.GetVisualDescendants().OfType<Button>().First(b => b.Classes.Contains("primary"));
+        await Until(() => go.IsEnabled, "The search for personal data did not end.");
         await Picture(data, folder, "redaction-personal-data");
         Expect(data.Entries.All(e => !e.IsTicked), "Something was ticked without the user.");
         data.Close();

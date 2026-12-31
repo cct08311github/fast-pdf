@@ -17,7 +17,7 @@ public sealed class PageTools(Qpdf qpdf)
     public PageTools(string path) : this(new Qpdf(path)) { }
 
     /// <summary>Gives a finished file its name. An old file with that name keeps its permissions.</summary>
-    public static Task PutInPlaceAsync(string draft, string path) => PdfDocument.PutInPlaceAsync(draft, path, overwrite: true);
+    public static Task<string?> PutInPlaceAsync(string draft, string path) => PdfDocument.KeptNoteAsync(PdfDocument.PutInPlaceAsync(draft, path, overwrite: true));
 
     public bool IsInstalled => qpdf.IsInstalled;
 
@@ -73,11 +73,12 @@ public sealed class PageTools(Qpdf qpdf)
         var done = 0;
         try
         {
-            for (; done < parts.Count; done++)
+            while (done < parts.Count)
             {
                 var part = parts[done];
                 await ExtractAsync(source, Enumerable.Range(part.First, part.Count), outputs[done], overwrite: false, ct).ConfigureAwait(false);
-                progress?.Report(done + 1);
+                done++;
+                progress?.Report(done);
             }
         }
         catch

@@ -22,10 +22,11 @@ internal sealed partial class ProblemLog(string folder)
     private const int MaxFrames = 12;
     private static ProblemLog? _current;
     private static readonly Lazy<Mutex> Writer = new(() => OperatingSystem.IsWindows()
-        ? new Mutex(false, "FastPdf.Errors.v1", new NamedWaitHandleOptions { CurrentUserOnly = true, CurrentSessionOnly = true })
+        ? new Mutex(false, "FastPdf.Errors.v1", new NamedWaitHandleOptions { CurrentUserOnly = true, CurrentSessionOnly = false })
         : new Mutex());
     private readonly int _mainThread = Environment.CurrentManagedThreadId;
     private FileStream? _session;
+    private bool _started;
     private int _fatal;
 
     [LibraryImport("advapi32")]
@@ -92,7 +93,7 @@ internal sealed partial class ProblemLog(string folder)
     {
         if (Interlocked.Exchange(ref _fatal, 1) != 0) return;
         var stage = Environment.CurrentManagedThreadId != _mainThread ? ProblemStage.Background :
-            _session is null ? ProblemStage.Startup : ProblemStage.Ui;
+            _started ? ProblemStage.Ui : ProblemStage.Startup;
         // Main may rethrow into the runtime handler. Retry only if the original write failed.
         if (!Write("Fatal", stage, error)) Interlocked.Exchange(ref _fatal, 0);
     }
@@ -125,6 +126,7 @@ internal sealed partial class ProblemLog(string folder)
     // After a native fault or loss of power there may be no exception handler at all.
     public void BeginSession()
     {
+        _started = true;
         try
         {
             if (!PrepareFolder()) return;
@@ -151,13 +153,13 @@ internal sealed partial class ProblemLog(string folder)
                 marker.ReadExactly(stamp);
                 var ticks = BitConverter.ToInt64(stamp[signature.Length..]);
                 if (!stamp.StartsWith(signature) || ticks < 0 || ticks > DateTime.MaxValue.Ticks) return false;
-                if (ticks > 0) Write("Interrupted", ProblemStage.Session, null, previousStart: new DateTime(ticks, DateTimeKind.Utc));
+                if (ticks > 0 && !Write("Interrupted", ProblemStage.Session, null, previousStart: new DateTime(ticks, DateTimeKind.Utc))) return false;
             }
             signature.CopyTo(stamp);
             BitConverter.TryWriteBytes(stamp[signature.Length..], DateTime.UtcNow.Ticks);
             marker.Position = 0;
             marker.Write(stamp);
-            marker.Flush();
+            marker.Flush(flushToDisk: true);
             _session = marker;
             marker = null;
             return true;
@@ -177,6 +179,7 @@ internal sealed partial class ProblemLog(string folder)
             {
                 marker.Position = marker.Length - sizeof(long);
                 marker.Write(BitConverter.GetBytes(0L));
+                marker.Flush(flushToDisk: true);
             }
             if (CanStore(folder) && !IsLink(folder) && !IsLink(path)) File.Delete(path);
         }
@@ -193,7 +196,7 @@ internal sealed partial class ProblemLog(string folder)
                 error = FirstFailure(error);
                 if (error is null) return true;
             }
-            var version = typeof(ProblemLog).Assembly.GetName().Version?.ToString(3) ?? "unknown";
+            var version = typeof(ProblemLog).Assembly.GetName().Version?.ToString(4) ?? "unknown";
             var line = new StringBuilder(string.Create(CultureInfo.InvariantCulture,
                 $"{DateTime.UtcNow:O} version={version} kind={kind} stage={stage}"));
             if (previousStart is { } previous) line.Append(" previousStart=").Append(previous.ToString("O", CultureInfo.InvariantCulture));

@@ -63,7 +63,9 @@ public sealed class FeatureTests : IDisposable
             foreach (var hit in found.Hits)
             {
                 Assert.All(hit.Rects, r => Assert.True(r.Width > 1 && r.Y is > 50 and < 220));
-                Assert.Equal(hit.MatchLength, hit.Snippet.Substring(hit.MatchStart, hit.MatchLength).Length);
+                Assert.NotEmpty(hit.Rects);
+                var shown = hit.Snippet.Substring(hit.MatchStart, hit.MatchLength);
+                Assert.Equal(FoldedText.FoldQuery(query), FoldedText.FoldQuery(shown));
             }
         }
         await doc.CloseAsync();
@@ -190,10 +192,20 @@ public sealed class FeatureTests : IDisposable
         await last.CloseAsync();
     }
 
+    private static bool HasPlainText(byte[] bytes, string text)
+    {
+        var wide = Encoding.BigEndianUnicode.GetBytes(text);
+        return bytes.AsSpan().IndexOf(wide) >= 0 || bytes.AsSpan().IndexOf(Encoding.UTF8.GetBytes(text)) >= 0
+            || Encoding.Latin1.GetString(bytes).Contains(Convert.ToHexString(wide), StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public async Task Deleted_annotations_are_really_gone_from_the_file()
     {
         var doc = await Open("features.pdf");
+        var original = File.ReadAllBytes(doc.FilePath);
+        Assert.True(HasPlainText(original, "外部註解"));
+        Assert.True(HasPlainText(original, "回覆"));
         var other = (await doc.GetItemsAsync(1)).Annotations.First(a => a.Kind == AnnotationKind.Highlight);
         Assert.Equal((false, "外部註解", "別人"), (other.Own, other.Contents, other.Author));
         await Assert.ThrowsAsync<InvalidOperationException>(() => doc.SetContentsAsync(other, "x"));
@@ -206,7 +218,11 @@ public sealed class FeatureTests : IDisposable
         var bytes = File.ReadAllBytes(doc.FilePath);
         Assert.Equal(-1, bytes.AsSpan().IndexOf("SECRETNOTE"u8));
         Assert.Equal(-1, bytes.AsSpan().IndexOf("/Popup"u8));
-        Assert.Equal(-1, bytes.AsSpan().IndexOf(Encoding.BigEndianUnicode.GetBytes("外部註解")));
+        Assert.False(HasPlainText(bytes, "外部註解"));
+        Assert.False(HasPlainText(bytes, "回覆"));
+        var again = await PdfDocument.OpenAsync(doc.FilePath);
+        try { Assert.Empty((await again.GetItemsAsync(1)).Annotations); }
+        finally { await again.CloseAsync(); }
     }
 
     [Fact]
@@ -215,7 +231,9 @@ public sealed class FeatureTests : IDisposable
         var doc = await Open("features.pdf");
         await doc.AddNoteAsync(0, (10, 10), "a", Yellow, "a");
         File.AppendAllText(doc.FilePath, "\n");
+        var theirs = File.ReadAllBytes(doc.FilePath);
         await Assert.ThrowsAsync<FileChangedException>(() => doc.SaveAsync());
+        Assert.Equal(theirs, File.ReadAllBytes(doc.FilePath));
         Assert.True(doc.IsModified);
         var other = Path.Combine(_dir, "other.pdf");
         await doc.SaveAsAsync(other, overwrite: false);
@@ -236,13 +254,24 @@ public sealed class FeatureTests : IDisposable
         await doc.AddNoteAsync(0, (10, 10), "a", Yellow, "a");
         await Assert.ThrowsAsync<InvalidOperationException>(() => doc.SaveAsync());
         await Assert.ThrowsAsync<InvalidOperationException>(() => doc.SaveAsAsync(doc.FilePath, overwrite: true));
-        Assert.Equal(original, File.ReadAllBytes(doc.FilePath));
+        var signed = doc.FilePath;
+        var copy = Path.Combine(_dir, "another.pdf");
+        await doc.SaveAsAsync(copy, overwrite: false);
+        Assert.Equal(original, File.ReadAllBytes(signed));
         await doc.CloseAsync();
+        var again = await PdfDocument.OpenAsync(copy);
+        try { Assert.Contains((await again.GetItemsAsync(0)).Annotations, a => a.Own && a.Contents == "a"); }
+        finally { await again.CloseAsync(); }
     }
 
     [Fact]
     public async Task Encrypted_file_stays_encrypted_and_keeps_its_annotations()
     {
+        var control = await Open("features.pdf");
+        await control.AddNoteAsync(0, (50, 50), "保留 KEEPNOTE", Yellow, "a");
+        await control.SaveAsync();
+        await control.CloseAsync();
+        Assert.True(HasPlainText(File.ReadAllBytes(control.FilePath), "KEEPNOTE"));
         var doc = await Open("E_enc_user.pdf", "usr");
         if (!doc.CanAnnotate)
         {
@@ -255,7 +284,7 @@ public sealed class FeatureTests : IDisposable
         await doc.DeleteAsync(gone);
         await doc.SaveAsync();
         await doc.CloseAsync();
-        Assert.Equal(-1, File.ReadAllBytes(doc.FilePath).AsSpan().IndexOf("KEEPNOTE"u8));
+        Assert.False(HasPlainText(File.ReadAllBytes(doc.FilePath), "KEEPNOTE"));
         await Assert.ThrowsAsync<PdfOpenException>(() => PdfDocument.OpenAsync(doc.FilePath));
         var again = await PdfDocument.OpenAsync(doc.FilePath, "usr");
         Assert.Equal("保留 KEEPNOTE", (await again.GetItemsAsync(0)).Annotations.Single(a => a.Own).Contents);

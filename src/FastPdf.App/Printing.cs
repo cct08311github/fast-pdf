@@ -6,8 +6,8 @@ namespace FastPdf.App;
 
 internal enum PrintScale { ShrinkIfNeeded, FitPaper, ActualSize }
 
-/// <summary>What to print. Pages count from 0. The watermark only goes on the paper.</summary>
-internal sealed record PrintJob(IReadOnlyList<int> Pages, PrintScale Scale, bool Annotations, WatermarkSettings? Watermark = null);
+/// <summary>What to print. Pages count from 0. The watermark only goes on the paper, with Picture when it was just chosen.</summary>
+internal sealed record PrintJob(IReadOnlyList<int> Pages, PrintScale Scale, bool Annotations, WatermarkSettings? Watermark = null, WatermarkImage? Picture = null);
 
 /// <summary>A printer chosen by the user.</summary>
 internal sealed record PrintTarget(nint Dc, nint DevMode);
@@ -51,6 +51,9 @@ internal static partial class Printing
         try
         {
             if (!document.CanPrint) throw new InvalidOperationException("這份 PDF 不允許列印。");
+            await document.LoadPageSizesAsync(ct).ConfigureAwait(false);
+            if (document.IsIncomplete) throw new IncompleteException(null);
+            ct.ThrowIfCancellationRequested();
             // The title shows in the printer's queue, which other people can see, so it carries no file name.
             if (StartDocument(target.Dc, "FastPdf", outputFile) <= 0) throw Failed("開始列印");
             try
@@ -63,6 +66,7 @@ internal static partial class Printing
                     SetOrientation(target, size.Width > size.Height);
                     if (StartPage(target.Dc) <= 0) throw Failed("送出頁面");
                     await PrintPage(document, target.Dc, page, size, job, ct).ConfigureAwait(false);
+                    if (document.IsIncomplete) throw new IncompleteException(null);
                     if (EndPage(target.Dc) <= 0) throw Failed("完成頁面");
                     progress.Report(i + 1);
                 }

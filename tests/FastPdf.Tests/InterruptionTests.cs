@@ -160,6 +160,9 @@ public sealed class InterruptionTests : IDisposable
         source.BreakForTest();
         Assert.True(source.Read(3 << 20, part));
         Assert.Equal(bytes.AsSpan(3 << 20, 1000).ToArray(), part);
+        source.BreakForTest();
+        Assert.True(source.Read(1 << 20, part));
+        Assert.Equal(bytes.AsSpan(1 << 20, 1000).ToArray(), part);
     }
 
     [Fact]
@@ -266,6 +269,29 @@ public sealed class InterruptionTests : IDisposable
         Assert.Contains(".y.bak", error.Message);
         Assert.False(error.IsSaved);
         Assert.Equal("theirs", File.ReadAllText(backup));
+    }
+
+    [Fact]
+    public async Task Overlays_do_not_move_the_page_or_ignore_the_trim_box()
+    {
+        var qpdf = Environment.GetEnvironmentVariable("FASTPDF_TEST_QPDF");
+        Assert.SkipWhen(qpdf is null, "FASTPDF_TEST_QPDF is not set.");
+        Qpdf.Shared = new Qpdf(qpdf!);
+        foreach (var angle in new[] { 0, 90 })
+        foreach (var boxes in new[] { "/TrimBox[40 60 220 420]", "/CropBox[10 20 270 460]", "/CropBox[10 20 270 460]/TrimBox[40 60 220 420]" })
+        {
+            var file = "%PDF-1.7\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj\n" +
+                $"3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 300 500]/Rotate {angle}{boxes}/Resources<<>>>> endobj\ntrailer <</Root 1 0 R/Size 4>>\n%%EOF\n";
+            var doc = await PdfDocument.OpenAsync(new Server(System.Text.Encoding.ASCII.GetBytes(file)));
+            try
+            {
+                await Assert.ThrowsAsync<ContentChangeException>(() => doc.AddWatermarkAsync(_ => [], [0], false));
+                await Assert.ThrowsAsync<ContentChangeException>(() => doc.AddReadTextAsync([(0, [])]));
+                await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => doc.AddWatermarkAsync(
+                    _ => [new WatermarkMark([], null, 0, 0, 0, 20, default, double.NaN)], [0], false));
+            }
+            finally { await doc.CloseAsync(); }
+        }
     }
 
     [Fact]

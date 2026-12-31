@@ -19,7 +19,7 @@ internal static class PhotoData
         {
             var next = filter switch
             {
-                "/ASCII85Decode" => Ascii85(data),
+                "/ASCII85Decode" => Ascii85(data, MostBytes),
                 "/ASCIIHexDecode" => Hex(data),
                 "/FlateDecode" => Inflate(data),
                 _ => null,
@@ -30,9 +30,9 @@ internal static class PhotoData
         return data;
     }
 
-    private static byte[]? Ascii85(byte[] data)
+    internal static byte[]? Ascii85(byte[] data, int limit)
     {
-        using var output = new MemoryStream(data.Length);
+        using var output = new MemoryStream(Math.Min(data.Length, limit));
         Span<byte> group = stackalloc byte[4];
         var (value, count) = (0UL, 0);
         foreach (var b in data)
@@ -41,13 +41,14 @@ internal static class PhotoData
             if (b is 0 or 9 or 10 or 12 or 13 or 32) continue;
             if (b == 'z' && count == 0)
             {
+                if (output.Length + 4 > limit) return null;
                 output.Write([0, 0, 0, 0]);
                 continue;
             }
             if (b is < (byte)'!' or > (byte)'u') return null;
             value = value * 85 + b - '!';
             if (++count < 5) continue;
-            if (value > uint.MaxValue) return null;
+            if (value > uint.MaxValue || output.Length + 4 > limit) return null;
             BinaryPrimitives.WriteUInt32BigEndian(group, (uint)value);
             output.Write(group);
             (value, count) = (0, 0);
@@ -56,7 +57,7 @@ internal static class PhotoData
         if (count > 0)
         {
             for (var i = count; i < 5; i++) value = value * 85 + 84;
-            if (value > uint.MaxValue) return null;
+            if (value > uint.MaxValue || output.Length + count - 1 > limit) return null;
             BinaryPrimitives.WriteUInt32BigEndian(group, (uint)value);
             output.Write(group[..(count - 1)]);
         }
@@ -65,10 +66,23 @@ internal static class PhotoData
 
     private static byte[]? Hex(byte[] data)
     {
-        var digits = data.TakeWhile(b => b != '>').Where(b => b is not (0 or 9 or 10 or 12 or 13 or 32)).Select(b => (char)b).ToList();
-        if (digits.Any(d => !char.IsAsciiHexDigit(d))) return null;
-        if (digits.Count % 2 == 1) digits.Add('0');
-        return Convert.FromHexString(digits.ToArray());
+        using var output = new MemoryStream(Math.Min(data.Length / 2, MostBytes));
+        var high = -1;
+        foreach (var b in data)
+        {
+            if (b == '>') break;
+            if (b is 0 or 9 or 10 or 12 or 13 or 32) continue;
+            if (!char.IsAsciiHexDigit((char)b) || output.Length == MostBytes) return null;
+            var digit = b <= '9' ? b - '0' : (b | 32) - 'a' + 10;
+            if (high < 0) high = digit;
+            else
+            {
+                output.WriteByte((byte)(high << 4 | digit));
+                high = -1;
+            }
+        }
+        if (high >= 0) output.WriteByte((byte)(high << 4));
+        return output.ToArray();
     }
 
     private static byte[]? Inflate(byte[] data)
@@ -147,6 +161,7 @@ internal static class PhotoData
         // Only the picture, without a file around it.
         if (data.AsSpan().StartsWith((ReadOnlySpan<byte>)[0xFF, 0x4F, 0xFF, 0x51])) return WithoutComments(data);
         Span<byte> box = stackalloc byte[8];
+        var hasPicture = false;
         using var output = new MemoryStream(data.Length);
         for (long at = 0; at < data.Length;)
         {
@@ -171,10 +186,11 @@ internal static class PhotoData
                 kind.CopyTo(box[4..]);
                 output.Write(box);
                 output.Write(picture);
+                hasPicture = true;
             }
             at += length;
         }
-        return output.ToArray();
+        return hasPicture ? output.ToArray() : null;
     }
 
     private static bool HasOnlyLooks(ReadOnlySpan<byte> boxes)

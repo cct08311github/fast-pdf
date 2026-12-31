@@ -22,11 +22,18 @@ function Get-Fingerprint([string]$Path) {
     [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($plain))
 }
 
+# Restored as locked, without -r: that would also retarget the portable projects and change their lock files. Both
+# projects name win-x64 themselves, so publishing needs no further restore.
+foreach ($project in 'FastPdf.Preview', 'FastPdf.App') {
+    dotnet restore "$root/src/$project" --locked-mode
+    if ($LASTEXITCODE -ne 0) { throw "The locked restore of $project failed." }
+}
+
 # The preview comes first, because the program only installs exactly these two libraries for the whole computer.
-dotnet publish "$root/src/FastPdf.Preview" -c Release -r win-x64 -o "$Output/preview"
+dotnet publish "$root/src/FastPdf.Preview" -c Release -r win-x64 --no-restore -o "$Output/preview"
 if ($LASTEXITCODE -ne 0) { throw 'The build of the preview failed.' }
 $prints = "-p:PreviewFingerprint=$(Get-Fingerprint "$Output/preview/FastPdfPreview.dll")", "-p:PdfiumFingerprint=$(Get-Fingerprint "$Output/preview/pdfium.dll")"
-dotnet publish "$root/src/FastPdf.App" -c Release -r win-x64 -o $folder @prints
+dotnet publish "$root/src/FastPdf.App" -c Release -r win-x64 --no-restore -o $folder @prints
 if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
 Copy-Item "$Output/preview/FastPdfPreview.dll" $folder
 Remove-Item "$folder/*.pdb"
@@ -62,6 +69,7 @@ Copy-Item "$root/fast-common/LICENSE" "$folder/licenses/Fast.Protocol-LICENSE.tx
 Copy-Item "$root/LICENSE" "$folder/LICENSE.txt"
 
 $version = ([xml](Get-Content "$root/Directory.Build.props")).Project.PropertyGroup.Version
+if ($version -cnotmatch '^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){3}\z') { throw "The version $version does not have four numbers." }
 $zip = "$Output/FastPdf-$version-win-x64.zip"
 Compress-Archive $folder $zip -Force
 "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  FastPdf-$version-win-x64.zip" | Set-Content "$zip.sha256"

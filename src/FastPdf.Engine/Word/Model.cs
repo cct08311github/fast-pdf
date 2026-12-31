@@ -11,8 +11,7 @@ internal enum Alignment { Left, Center, Right, Justified }
 /// <summary>Letters that look the same. Chinese and Latin letters may come from two fonts.</summary>
 internal sealed record Run(string Text, TextLook Look, TextLook? Latin, TextLook? Asian, bool Underline, int Shift = 0)
 {
-    /// <summary>A place holder for the number of the page.</summary>
-    public const string PageNumber = "\uE000";
+    public bool IsPageNumber { get; init; }
 }
 
 internal sealed class Paragraph : Block
@@ -36,9 +35,10 @@ internal sealed class Paragraph : Block
     public bool ColumnBreakBefore { get; set; }
     public int LineCount { get; init; }
     /// <summary>The last line reaches the right edge, so the text may continue in the next column or page.</summary>
-    public bool EndsFull { get; init; }
+    public bool EndsFull { get; set; }
     public double Size => Runs.Count == 0 ? 0 : Runs.MaxBy(r => r.Text.Length)!.Look.Size;
     public string Text => string.Concat(Runs.Select(r => r.Text));
+    public string Template => string.Concat(Runs.Select(r => r.IsPageNumber ? "#p" : r.Text.Replace("#", "##", StringComparison.Ordinal)));
 }
 
 internal sealed class Cell

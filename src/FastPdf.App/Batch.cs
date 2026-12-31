@@ -33,10 +33,10 @@ internal static class Batch
 
     /// <summary>Works on one file after another. A problem with one does not stop the rest.</summary>
     public static async Task RunAsync(IReadOnlyList<string> files, BatchWork work, WatermarkSettings watermark, string folder,
-        Action<int, BatchStatus> tell, CancellationToken ct, Func<string[], Task> checkInputs)
+        Action<int, BatchStatus> tell, CancellationToken ct, Func<string[], Task> checkInputs, WatermarkImage? picture = null)
     {
         // Read once, so that a missing picture is noticed before the first file.
-        var marks = work == BatchWork.Watermark ? await Task.Run(() => Watermarks.Prepare(watermark), ct) : null;
+        var marks = work == BatchWork.Watermark ? await Task.Run(() => Watermarks.Prepare(watermark, picture), ct) : null;
         for (var i = 0; i < files.Count; i++)
         {
             ct.ThrowIfCancellationRequested();
@@ -53,9 +53,12 @@ internal static class Batch
                 {
                     draft = Path.Combine(folder, $"FastPdf-{Guid.NewGuid():N}.tmp");
                     text = await WorkAsync(document, work, marks, watermark.Under, draft, Working, ct);
+                    ct.ThrowIfCancellationRequested();
+                    if (document.IsIncomplete) throw new IncompleteException(null);
                 }
                 // A document that was saved keeps the new file open, so it is closed before the file gets its name.
                 finally { await document.CloseAsync(); }
+                ct.ThrowIfCancellationRequested();
                 if (!File.Exists(draft)) tell(i, new BatchStatus(BatchState.Skipped, text));
                 else tell(i, new BatchStatus(BatchState.Done, text, Keep(draft, folder, Path.GetFileNameWithoutExtension(files[i]), EndingOf(work))));
             }
@@ -95,7 +98,7 @@ internal static class Batch
             working("讀取標註…");
             var list = await MarkupList.ReadAsync(document, ct: ct);
             if (list.Count == 0) return "沒有螢光筆或筆記";
-            await MarkupWindow.SaveAsync(list, Path.GetFileNameWithoutExtension(document.FilePath), draft, false, ct);
+            await MarkupWindow.SaveAsync(list, Path.GetFileNameWithoutExtension(document.FilePath), draft, false, ct, document);
             return $"完成，{list.Count} 筆";
         }
         var note = "";
@@ -108,17 +111,17 @@ internal static class Batch
             if (work == BatchWork.ReadScans)
             {
                 if (result is null) return "每一頁都已經有文字";
-                if (result.PagesRead == 0) return "沒有找到可以辨識的文字";
+                if (result.PagesRead == 0) return ScanNotes.Nothing(result, WordWindow.Names);
                 await document.SaveAsAsync(draft, overwrite: false);
             }
             if (result is { PagesRead: > 0 }) note = $"，辨識 {result.PagesRead} 頁";
-            if (result is { Unsure.Count: > 0 }) note += $"，第 {WordWindow.Names(result.Unsure)} 頁字跡不清楚";
+            if (result is not null) note += ScanNotes.Gaps(result, WordWindow.Names);
             if (work == BatchWork.ReadScans) return $"完成{note}{signed}";
         }
         working("轉成 Word…");
         var converted = await WordWindow.SaveAsync(document, all, draft, new Progress<int>(n => working($"轉成 Word {n} / {all.Length} 頁")), ct);
         if (converted.PicturePages.Count > 0) note += $"，{converted.PicturePages.Count} 頁只有圖片";
-        if (converted.DamagedPages.Count > 0) note += $"，{converted.DamagedPages.Count} 頁已損壞";
+        if (converted.DamagedPages.Count > 0) note += $"，第 {WordWindow.Names(converted.DamagedPages)} 頁無法轉換，將留白";
         return $"完成{note}";
     }
 

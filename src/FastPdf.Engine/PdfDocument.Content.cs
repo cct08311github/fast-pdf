@@ -64,18 +64,38 @@ public sealed partial class PdfDocument
     private static Affine MatrixOf(nint obj) =>
         Native.FPDFPageObj_GetMatrix(obj, out var m) != 0 ? new Affine(m.A, m.B, m.C, m.D, m.E, m.F) : new Affine(1, 0, 0, 1, 0, 0);
 
-    /// <summary>The characters that each text object shows, with where they start.</summary>
-    private static Dictionary<nint, List<(uint Unicode, double X, double Y)>> CharactersOf(nint text)
+    private sealed class ObjectCharacters : List<(uint Unicode, double X, double Y)>
     {
-        var characters = new Dictionary<nint, List<(uint, double, double)>>();
-        for (var i = 0; i < CountChars(text); i++)
+        public bool HasSplitPair { get; set; }
+    }
+
+    /// <summary>The characters that each text object shows, with where they start.</summary>
+    private static Dictionary<nint, ObjectCharacters> CharactersOf(nint text)
+    {
+        var characters = new Dictionary<nint, ObjectCharacters>();
+        var count = CountChars(text);
+        for (var i = 0; i < count; i++)
         {
             if (Native.FPDFText_IsGenerated(text, i) == 1) continue;
             var obj = Native.FPDFText_GetTextObject(text, i);
             if (obj == 0) continue;
-            Native.FPDFText_GetCharOrigin(text, i, out var x, out var y);
+            var origin = Native.FPDFText_GetCharOrigin(text, i, out var x, out var y);
+            var (unicode, paired) = UnicodeAt(text, i, count);
             ref var list = ref CollectionsMarshal.GetValueRefOrAddDefault(characters, obj, out _);
-            (list ??= []).Add((Native.FPDFText_GetUnicode(text, i), x, y));
+            (list ??= []).Add((unicode, x, y));
+            if (!paired) continue;
+            i++;
+            var next = Native.FPDFText_GetTextObject(text, i);
+            // Two origins (e.g. an OCR text layer) mean we cannot assume a single PDF code.
+            if (next != obj || origin == 0 || Native.FPDFText_GetCharOrigin(text, i, out var x2, out var y2) == 0 || x != x2 || y != y2)
+                list.HasSplitPair = true;
+            if (next != 0 && next != obj)
+            {
+                // Mark both objects even when the second has no other characters, or was seen earlier.
+                // Adding a key may invalidate list, so do this only after its last use.
+                ref var tail = ref CollectionsMarshal.GetValueRefOrAddDefault(characters, next, out _);
+                (tail ??= []).HasSplitPair = true;
+            }
         }
         return characters;
     }
@@ -91,7 +111,7 @@ public sealed partial class PdfDocument
         {
             if (Native.FPDFPageObj_GetType(obj) != Native.ObjectText) continue;
             index++;
-            if (MarkOf(obj, PlacedMark) != 0 || !characters.TryGetValue(obj, out var list)) continue;
+            if (MarkOf(obj, PlacedMark) != 0 || !characters.TryGetValue(obj, out var list) || list.Count == 0) continue;
             var matrix = MatrixOf(obj);
             Native.FPDFTextObj_GetFontSize(obj, out var size);
             if (size <= 0 || Native.FPDFPageObj_GetBounds(obj, out var left, out var bottom, out var right, out var top) == 0) continue;
@@ -250,13 +270,19 @@ public sealed partial class PdfDocument
     {
         if (to.Width < 1 || to.Height < 1) throw new ArgumentOutOfRangeException(nameof(to));
         var from = image.Bounds;
+        HashSet<string> plain = [];
         return ChangePageAsync(image.Page, image.Change, (page, content) =>
         {
             var display = DisplayMatrix(page, image.Page);
             var shape = new Affine(to.Width / from.Width, 0, 0, to.Height / from.Height,
                 to.X - from.X * to.Width / from.Width, to.Y - from.Y * to.Height / from.Height);
-            content.MoveToEnd(content.Drawings[image.Index], image.Matrix.Then(Invert(display)).Then(shape).Then(display));
-        }, () => from, ct, to);
+            content.MoveToEnd(content.Drawings[image.Index], image.Matrix.Then(Invert(display)).Then(shape).Then(display), plain);
+        }, () => from, ct, to, prepare: async (page, _) =>
+        {
+            if (new ContentStream(page.Data).Drawings.Any(d => d.State.Settings.Count > 0))
+                plain = await page.ReadPlainSettingsAsync(Qpdf.Shared!, _password, ct).ConfigureAwait(false);
+            return false;
+        });
     }
 
     /// <summary>From displayed points, with the top left as the start, to the page's own coordinates.</summary>

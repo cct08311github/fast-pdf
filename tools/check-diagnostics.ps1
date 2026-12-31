@@ -28,7 +28,7 @@ if (![IO.File]::Exists("$root\artifacts\results\preview\machine.ps1") -or ![IO.F
     [Diagnostics.Process]::GetProcessesByName('FastPdf').Length) { throw 'Run after the preview checks with no viewer or saved tabs.' }
 
 $version = ([xml](Get-Content -LiteralPath "$root\Directory.Build.props" -Raw)).Project.PropertyGroup.Version
-if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid build version.' }
+if ($version -notmatch '^\d+(\.\d+){3}$') { throw 'Invalid build version.' }
 $folder = "$root\artifacts\diagnostics-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Path $folder, "$folder\probe" | Out-Null
 $bad = "$folder\PrivateNameSecret.pdf"

@@ -304,6 +304,12 @@ internal sealed partial class MainWindow
                 await tab.Document!.SaveAsAsync(path, overwrite: true, evenIncomplete: incomplete);
                 break;
             }
+            catch (BackupKeptException e) when (e.IsSaved)
+            {
+                ProblemLog.Report(ProblemStage.Save, e);
+                await Dialogs.ShowAsync(this, "已另存新檔，請再確認", e.Message);
+                break;
+            }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 ProblemLog.Report(ProblemStage.Save, e);
@@ -319,6 +325,7 @@ internal sealed partial class MainWindow
         }
         tab.Path = path;
         Saved(tab, "已另存新檔");
+        MakeOrdinary(tab);
         SaveState();
         return true;
     }
@@ -334,9 +341,9 @@ internal sealed partial class MainWindow
     /// <summary>Suggest only a local folder. Even probing a disconnected share can sign in.</summary>
     public static async Task<IStorageFolder?> FolderOfAsync(Window owner, string path)
     {
-        if (!RequestConnections.IsLocal(path)) return null;
         var folder = Path.GetDirectoryName(path)!;
-        var there = Task.Run(() => Directory.Exists(folder));
+        // Following links reads the disk too, so it is inside the same limit.
+        var there = Task.Run(() => RequestConnections.IsLocalFile(path) && Directory.Exists(folder));
         return await Task.WhenAny(there, Task.Delay(2000)) == there && await there ? await owner.StorageProvider.TryGetFolderFromPathAsync(folder) : null;
     }
 
@@ -566,7 +573,7 @@ internal sealed partial class MainWindow
             {
                 if (job.Watermark is { } watermark)
                 {
-                    try { await AddWatermarkAsync(copy, watermark, job.Pages, stop.Token); }
+                    try { await AddWatermarkAsync(copy, watermark, job.Picture, job.Pages, stop.Token); }
                     catch
                     {
                         Printing.Close(target);
@@ -690,7 +697,7 @@ internal sealed partial class MainWindow
     {
         var version = typeof(MainWindow).Assembly.GetName().Version;
         return Dialogs.ShowAsync(this, "關於 FastPdf",
-            $"FastPdf {version?.ToString(3)}\n\nPDF 顯示：PDFium（BSD 授權）\n頁面處理：qpdf（Apache 2.0 授權）\n介面：Avalonia（MIT 授權）\n文字辨識：ONNX Runtime（MIT 授權）、PaddleOCR 模型（Apache 2.0 授權）\n\n程式不會連上網路，也不會把文件傳到任何地方。");
+            $"FastPdf {version?.ToString(4)}\n\nPDF 顯示：PDFium（BSD 授權）\n頁面處理：qpdf（Apache 2.0 授權）\n介面：Avalonia（MIT 授權）\n文字辨識：ONNX Runtime（MIT 授權）、PaddleOCR 模型（Apache 2.0 授權）\n\n程式不會連上網路，也不會把文件傳到任何地方。");
     }
 
     private async Task ScrollTestAsync()

@@ -14,6 +14,7 @@
     <Compile Include="../../src/FastPdf.App/ProblemLog.cs" Link="ProblemLog.cs" />
     <Compile Include="../../src/FastPdf.App/ToolRequests.cs" Link="ToolRequests.cs" />
     <Compile Include="../../src/FastPdf.App/RequestConnections.cs" Link="RequestConnections.cs" />
+    <Compile Include="../../src/FastPdf.App/ScanNotes.cs" Link="ScanNotes.cs" />
     <None Include="fixtures/**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

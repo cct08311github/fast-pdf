@@ -61,6 +61,9 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial void FPDF_CloseDocument(nint doc);
     [LibraryImport(Lib)] public static partial int FPDF_GetPageCount(nint doc);
     [LibraryImport(Lib)] public static partial int FPDF_GetPageSizeByIndexF(nint doc, int index, out FsSizeF size);
+    [LibraryImport(Lib)] public static partial int FPDF_GetPageBoundingBox(nint page, out FsRectF box);
+    [LibraryImport(Lib)] public static partial int FPDFPage_GetCropBox(nint page, out float left, out float bottom, out float right, out float top);
+    [LibraryImport(Lib)] public static partial int FPDFPage_GetTrimBox(nint page, out float left, out float bottom, out float right, out float top);
     [LibraryImport(Lib)] public static partial CULong FPDF_GetDocPermissions(nint doc);
     [LibraryImport(Lib)] public static partial int FPDF_GetSecurityHandlerRevision(nint doc);
     [LibraryImport(Lib)] public static partial int FPDF_GetSignatureCount(nint doc);

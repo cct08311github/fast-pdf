@@ -132,6 +132,18 @@ public sealed class SharedResourceTests : IDisposable
     private static byte[] With(byte[] jpeg, byte marker, string contents) =>
         [.. jpeg.AsSpan(0, 2), 0xFF, marker, (byte)((contents.Length + 2) >> 8), (byte)(contents.Length + 2), .. Encoding.Latin1.GetBytes(contents), .. jpeg.AsSpan(2)];
 
+    [Fact]
+    public void Unwrapping_a_photo_checks_the_final_size_and_requires_an_image()
+    {
+        Assert.Equal(new byte[4], PhotoData.Ascii85("z~>"u8.ToArray(), 4));
+        Assert.Null(PhotoData.Ascii85("zz~>"u8.ToArray(), 7));
+        Assert.Null(PhotoData.Ascii85("!!!!!"u8.ToArray(), 3));
+        Assert.Null(PhotoData.Ascii85("z!!"u8.ToArray(), 4));
+        Assert.Equal(new byte[] { 0xAF, 0xB0 }, PhotoData.Unwrap("a F\tb>"u8.ToArray(), ["/ASCIIHexDecode"], true));
+        Assert.Null(PhotoData.CleanJpeg2000([]));
+        Assert.Null(PhotoData.CleanJpeg2000([0, 0, 0, 12, 106, 80, 32, 32, 13, 10, 135, 10]));
+    }
+
     private static byte[] Ascii85(byte[] data)
     {
         var text = new StringBuilder();

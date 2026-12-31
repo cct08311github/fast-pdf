@@ -64,6 +64,13 @@ internal sealed class DocTab(string path)
     /// <summary>There are marks that no new file was made with yet.</summary>
     public bool HasUnusedMarks { get; set; }
 
+    /// <summary>What the searches for things to mark could not look at. The summary of a clean copy says so.</summary>
+    public IReadOnlyList<SearchGap> PersonalGaps { get; set; } = [];
+    public HashSet<SearchGap> TextGaps { get; } = [];
+
+    /// <summary>Searches that are still adding marks.</summary>
+    public int Searching { get; set; }
+
     /// <summary>What to do once the document is open.</summary>
     public Action? WhenOpen { get; set; }
 

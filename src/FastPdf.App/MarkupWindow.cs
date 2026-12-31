@@ -47,12 +47,12 @@ internal sealed class MarkupWindow : ToolWindow
         var word = _word.IsChecked == true;
         var name = Path.GetFileNameWithoutExtension(_document.FilePath);
         if (await MainWindow.AskNewFileAsync(this, "匯出的檔案要存在哪裡", $"{name} 重點整理", _document.FilePath, word ? WordFiles : ExcelFiles) is not { } path) return;
-        await SaveAsync(marks, name, path, word, ct);
-        Finish(new WordFile(path, $"{SafeText.FileName(path)}，共 {marks.Count} 筆標註。"));
+        var note = await SaveAsync(marks, name, path, word, ct, _document);
+        Finish(new WordFile(path, $"{SafeText.FileName(path)}，共 {marks.Count} 筆標註。{(note is null ? "" : $"\n\n{note}")}"));
     }
 
     /// <summary>Writes beside the target first, so that a failure leaves nothing behind and replaces nothing.</summary>
-    public static async Task SaveAsync(IReadOnlyList<Markup> marks, string name, string path, bool word, CancellationToken ct)
+    public static async Task<string?> SaveAsync(IReadOnlyList<Markup> marks, string name, string path, bool word, CancellationToken ct, PdfDocument? document = null)
     {
         var draft = $"{path}.{Guid.NewGuid():N}.tmp";
         try
@@ -64,7 +64,8 @@ internal sealed class MarkupWindow : ToolWindow
                 else MarkupList.WriteExcel(stream, marks);
             }, ct);
             ct.ThrowIfCancellationRequested();
-            await PageTools.PutInPlaceAsync(draft, path);
+            if (document is { IsIncomplete: true }) throw new IncompleteException(null);
+            return await PageTools.PutInPlaceAsync(draft, path);
         }
         catch
         {

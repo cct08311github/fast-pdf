@@ -42,8 +42,9 @@ internal sealed partial class MainWindow
                 else
                 {
                     var confirmed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    if (RequestConnections.IsLocal(pair.Old) && RequestConnections.IsLocal(pair.New)
-                        || await MayConnectAsync(this, [pair.Old, pair.New], confirmedServers: confirmed))
+                    var local = await Task.Run(() => RequestConnections.IsLocalFile(pair.Old) && RequestConnections.IsLocalFile(pair.New));
+                    if (!IsVisible) return;
+                    if (local || await MayConnectAsync(this, [pair.Old, pair.New], confirmedServers: confirmed))
                         await ShowComparison(null).LoadAsync(pair.Old, pair.New, confirmed);
                 }
                 return;

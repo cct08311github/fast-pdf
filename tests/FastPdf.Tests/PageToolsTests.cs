@@ -141,7 +141,7 @@ public sealed class MergeInputTests
 /// <summary>These need qpdf: set FASTPDF_TEST_QPDF to its full path.</summary>
 public sealed class PageToolsTests : IDisposable
 {
-    private readonly string _dir = Directory.CreateTempSubdirectory("fastpdf 工具").FullName;
+    private readonly string _dir;
     private readonly PageTools _tools;
 
     public PageToolsTests()
@@ -149,6 +149,7 @@ public sealed class PageToolsTests : IDisposable
         var path = Environment.GetEnvironmentVariable("FASTPDF_TEST_QPDF");
         Assert.SkipWhen(string.IsNullOrEmpty(path), "FASTPDF_TEST_QPDF is not set.");
         _tools = new PageTools(path!);
+        _dir = Directory.CreateTempSubdirectory("fastpdf 工具").FullName;
     }
 
     public void Dispose() => Directory.Delete(_dir, true);
@@ -239,7 +240,14 @@ public sealed class PageToolsTests : IDisposable
         var progress = new Stopper(stop);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _tools.SplitAsync(doc, [new(1, 2), new(3, 4), new(5, 6)], folder, progress, stop.Token));
         Assert.Single(Directory.GetFiles(folder));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _tools.SplitAsync(doc, [new(1, 2), new(3, 4)], folder, new FailedProgress()));
+        Assert.Equal(files[1], Assert.Single(Directory.GetFiles(folder)));
         await doc.CloseAsync();
+    }
+
+    private sealed class FailedProgress : IProgress<int>
+    {
+        public void Report(int value) => throw new InvalidOperationException();
     }
 
     private sealed class Stopper(CancellationTokenSource stop) : IProgress<int>

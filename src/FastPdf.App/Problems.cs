@@ -29,8 +29,8 @@ internal static class Problems
             39 or 112 => "磁碟空間不足。",
             19 => "磁碟有寫入保護。",
             53 or 59 or 64 or 67 or 121 or 1231 or 1232 => "連不上檔案所在的伺服器，請檢查網路。",
-            _ => io.InnerException is IOException inner && inner != io ? Explain(inner) : io.Message,
+            _ => io.InnerException is IOException inner && inner != io ? Explain(inner) : SafeText.Line(io.Message),
         },
-        _ => e.InnerException is null ? e.Message : $"{e.Message}\n{e.InnerException.Message}",
+        _ => e.InnerException is null ? SafeText.Line(e.Message) : $"{SafeText.Line(e.Message)}\n{SafeText.Line(e.InnerException.Message)}",
     };
 }

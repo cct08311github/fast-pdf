@@ -12,8 +12,8 @@ using FastPdf.Engine;
 
 namespace FastPdf.App;
 
-/// <summary>Pages count from 0.</summary>
-internal sealed record WatermarkChoice(WatermarkSettings Settings, IReadOnlyList<int> Pages);
+/// <summary>Pages count from 0. Picture is the one that was shown; the file at the path may be another one by now.</summary>
+internal sealed record WatermarkChoice(WatermarkSettings Settings, IReadOnlyList<int> Pages, WatermarkImage? Picture = null);
 
 /// <summary>Asks what a watermark should look like and shows it on a page.</summary>
 internal sealed class WatermarkWindow : ToolWindow
@@ -183,7 +183,7 @@ internal sealed class WatermarkWindow : ToolWindow
         var ranges = _some.IsChecked == true ? PageRanges.Parse(_pages.Text ?? "", _document.PageCount) : [new PageRange(1, _document.PageCount)];
         if (settings.Problem is { } problem) Tell(problem);
         else if (ranges is null) Tell($"頁碼看不懂，或超出 1 到 {_document.PageCount} 頁。");
-        else Finish(new WatermarkChoice(settings, [.. ranges.SelectMany(r => Enumerable.Range(r.First - 1, r.Count)).Distinct()]));
+        else Finish(new WatermarkChoice(settings, [.. ranges.SelectMany(r => Enumerable.Range(r.First - 1, r.Count)).Distinct()], settings.UseImage ? _image : null));
     }
 
     /// <summary>A page with the marks drawn over it, in the same places as in the file.</summary>

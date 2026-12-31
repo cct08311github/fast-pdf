@@ -9,7 +9,6 @@ internal sealed partial class MainWindow
 {
     private const string StampHint = "點一下要蓋的位置。蓋好後可以拖曳移動，或拉角落改變大小";
 
-    private StampStore? _stamps;
     private StampJob? _stamp;
     private readonly Button _again = new() { Classes = { "quiet" }, Content = "再蓋一次", Padding = new Thickness(12, 4), IsVisible = false };
 
@@ -18,8 +17,8 @@ internal sealed partial class MainWindow
         await FinishEditorAsync();
         await IdleAsync();
         if (await EditableAsync() is not { Document: { } document } tab) return;
-        _stamps ??= StampStore.Load(StampStore.DefaultFolder);
-        if (await new StampWindow(document, _stamps).ShowDialog<StampJob?>(this) is not { } job) return;
+        var store = StampStore.Load(StampStore.DefaultFolder);
+        if (await new StampWindow(document, store).ShowDialog<StampJob?>(this) is not { } job) return;
         await UseStampAsync(tab, job);
     }
 
@@ -50,13 +49,18 @@ internal sealed partial class MainWindow
         await ChangeAsync(tab, async d =>
         {
             // The sizes of the other pages may still be on their way.
-            if (pages.Count > 1) await d.LoadPageSizesAsync();
+            if (pages.Count != 1 || pages[0] != page) await d.LoadPageSizesAsync();
             await d.PlacePicturesAsync([.. pages.Select(p => new PlacedPicture(p, OnPage(area, d.PageSizes[page], d.PageSizes[p]), job.Image))]);
-            return new PageChange(page, pages.Count > 1);
+            return new PageChange(pages[0], pages.Count > 1);
         });
         if (_current != tab || view.EditTool != EditTool.Stamp) return;
         SetEditTool(EditTool.Content);
         if (pages.Count > 1) Notify($"已蓋在 {pages.Count} 頁。確認後請儲存，或另存新檔保留原檔。");
+        else if (pages[0] != page)
+        {
+            view.GoToPage(pages[0]);
+            Notify($"已蓋在第 {pages[0] + 1} 頁。確認後請儲存，或另存新檔保留原檔。");
+        }
         else if ((await document.GetContentAsync(page)).Images.LastOrDefault(i => Near(i.Bounds, area)) is { } placed && _current == tab && _editing is null) OpenImage(tab, placed);
     }
 

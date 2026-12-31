@@ -24,12 +24,18 @@ internal sealed class PersonalDataWindow : ToolWindow
     private readonly ObservableCollection<Entry> _entries = [];
     private readonly TextBlock _unchecked = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0), IsVisible = false };
     private readonly CancellationTokenSource _closed = new();
-    private bool _looking;
+    private bool _looking = true;
+    private readonly List<SearchGap> _gaps = [];
+    private int _checkedPages;
+    private SearchGapReason _left = SearchGapReason.NotReached;
 
     /// <summary>The user wants to see a place in the document.</summary>
     public event Action<SearchHit>? Shown;
 
     public IReadOnlyList<Entry> Entries => _entries;
+
+    /// <summary>What has not been looked at, or not yet.</summary>
+    public IReadOnlyList<SearchGap> Gaps => [.. _gaps, .. Enumerable.Range(_checkedPages, _document.PageCount - _checkedPages).Select(p => new SearchGap(p, _left))];
 
     public PersonalDataWindow(PdfDocument document, IReadOnlyList<RedactionArea> marks) : base("疑似個資", "標示勾選的項目")
     {
@@ -49,6 +55,8 @@ internal sealed class PersonalDataWindow : ToolWindow
         var body = new DockPanel();
         body.Children.AddRange([help, _unchecked, new Border { BorderBrush = Look.PageEdge, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4), Background = Brushes.White, Child = list }]);
         Build(body);
+        MayGo = false;
+        Tell("尋找中…");
         Opened += (_, _) => _ = LookAsync();
         Closed += (_, _) => _closed.Cancel();
     }
@@ -96,43 +104,40 @@ internal sealed class PersonalDataWindow : ToolWindow
 
     private void Count()
     {
-        if (!_looking) Tell(_entries.Count == 0 ? "沒有找到疑似個資，仍請自己再看一次。" : $"找到 {_entries.Count} 項，已勾選 {_entries.Count(e => e.IsTicked)} 項");
+        if (!_looking) Tell(SearchGaps.Status(_entries.Count, _entries.Count(e => e.IsTicked), Gaps.Count == 0));
     }
 
     public async Task LookAsync()
     {
-        var skipped = new List<int>();
-        var checkedPages = 0;
         var interrupted = false;
-        _looking = true;
         try
         {
-            for (var page = 0; page < _document.PageCount && _entries.Count < MostRows; page++)
+            while (_checkedPages < _document.PageCount && _entries.Count < MostRows)
             {
+                var page = _checkedPages;
                 var found = await _document.FindPersonalDataAsync(page, _closed.Token);
-                if (!found.IsChecked) skipped.Add(page + 1);
+                _gaps.AddRange(found.Gaps.Select(reason => new SearchGap(page, reason)));
                 foreach (var hit in found.Hits.Where(h => !h.Place.Rects.All(r => IsMarked(h.Place.Page, r)))) _entries.Add(new Entry(hit));
-                checkedPages = page + 1;
+                _checkedPages = page + 1;
                 if (page % 10 == 9) Tell($"尋找中 {page + 1} / {_document.PageCount} 頁");
             }
+            if (_entries.Count >= MostRows) _left = SearchGapReason.ListFull;
         }
         catch (OperationCanceledException) { return; }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
+        catch (Exception e)
         {
+            // Nobody waits for this, so anything that got past here would leave the list looking unfinished for no reason.
             if (_closed.IsCancellationRequested) return;
             interrupted = true;
+            _left = SearchGapReason.Interrupted;
             ProblemLog.Report(ProblemStage.Search, e);
-            Tell($"尋找中斷。{Problems.Explain(e)}");
+            Tell($"還沒查完，尋找中斷。{Problems.Explain(e)}");
         }
-        finally { _looking = false; }
+        _looking = false;
+        MayGo = true;
         if (!interrupted) Count();
-        const int most = 12;
-        var ranges = PageRanges.Join(skipped);
-        var notes = new List<string>();
         // Tick changes replace the status text. Keep an incomplete search visible alongside any partial results.
-        if (interrupted) notes.Add($"尋找中斷，從第 {checkedPages + 1} 頁起尚未完成檢查，請自行確認。");
-        else if (checkedPages < _document.PageCount) notes.Add($"找到的項目太多，只檢查到第 {checkedPages} 頁，後面的頁面沒有檢查。");
-        if (skipped.Count > 0) notes.Add($"第 {string.Join("、", ranges.Take(most))}{(ranges.Count > most ? "…" : "")} 頁沒有可以檢查的文字（例如掃描頁），請自己看過並框選。");
+        var notes = SearchGaps.Describe(Gaps);
         _unchecked.Text = string.Join('\n', notes);
         _unchecked.IsVisible = notes.Count > 0;
     }
@@ -142,6 +147,7 @@ internal sealed class PersonalDataWindow : ToolWindow
 
     protected override Task RunAsync(CancellationToken ct)
     {
+        if (_looking) return Task.CompletedTask;
         var chosen = _entries.Where(e => e.IsTicked).Select(e => e.Hit.Place).ToArray();
         if (chosen.Length == 0) Tell("還沒有勾選任何項目。");
         else Finish(chosen);
@@ -164,12 +170,17 @@ internal sealed class CleanFileWindow : ToolWindow
     };
     private readonly TextBlock _count = new() { FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap };
     private bool _askedAboutRest;
+    private readonly IReadOnlyList<SearchGap> _earlier;
+    private IReadOnlyList<SearchGap> _restGaps = [];
+    private int _skipped, _tooShort;
 
     /// <summary>The user marked further places from here.</summary>
     public event Action<IReadOnlyList<RedactionArea>>? MoreMarks;
 
-    public CleanFileWindow(PdfDocument document, List<RedactionArea> marks) : base("產生清除後的新檔", "選擇位置並產生…")
+    /// <param name="earlier">What the searches for things to mark could not look at.</param>
+    public CleanFileWindow(PdfDocument document, List<RedactionArea> marks, IReadOnlyList<SearchGap>? earlier = null) : base("產生清除後的新檔", "選擇位置並產生…")
     {
+        _earlier = earlier ?? [];
         _document = document;
         _marks = marks;
         Width = 540;
@@ -200,10 +211,13 @@ internal sealed class CleanFileWindow : ToolWindow
         if (!_askedAboutRest)
         {
             Tell("檢查其他地方有沒有相同的文字…");
-            var (rest, skipped) = await _document.FindUnmarkedAsync([.. _marks], null, ct);
-            if (skipped > 0)
+            var repeated = await _document.FindUnmarkedAsync([.. _marks], null, ct);
+            var (rest, skipped) = repeated;
+            (_restGaps, _skipped, _tooShort) = (repeated.Gaps, skipped, repeated.TooShort);
+            var missed = SearchGaps.Unfinished(repeated.Gaps, skipped, repeated.TooShort);
+            if (missed.Count > 0)
             {
-                await Dialogs.ShowAsync(this, "有些文字沒有檢查", $"標示的文字很多或很長，其中 {skipped} 行沒有檢查是否也出現在其他地方。\n\n請自己用搜尋確認其他頁面。");
+                await Dialogs.ShowAsync(this, "還沒查完", $"檢查其他地方有沒有相同的文字時，下列部分沒有查完：\n\n{string.Join('\n', missed)}\n\n請自己確認。");
                 Tell("");
             }
             if (rest.Count > 0)
@@ -223,21 +237,25 @@ internal sealed class CleanFileWindow : ToolWindow
             }
             _askedAboutRest = true;
         }
+        // One copy of the choices for the file, the count of pages and the summary.
+        var (all, areas) = (_all.IsChecked == true, _marks.ToArray());
         if (await AskOutputAsync("清除後的新檔", Path.GetFileNameWithoutExtension(_document.FilePath) + "-已清除", _document.FilePath) is not { } output) return;
-        var pictures = _all.IsChecked == true ? _document.PageCount : _marks.Select(m => m.Page).Distinct().Count();
+        var pictures = all ? _document.PageCount : areas.Select(m => m.Page).Distinct().Count();
         Tell("處理中…");
-        var result = await _document.SaveRedactedAsync(output, [.. _marks], _all.IsChecked == true, MainWindow.Jpeg,
+        var result = await _document.SaveRedactedAsync(output, areas, all, MainWindow.Jpeg,
             new Progress<int>(n => Tell(n < pictures ? $"處理中 {n} / {pictures} 頁" : "正在寫入並檢查新檔…")), ct);
-        Finish(new CleanFile(output, Describe(output, result, _all.IsChecked == true)));
+        Finish(new CleanFile(output, Describe(output, result, all, SearchGaps.Unfinished(_earlier.Concat(_restGaps).Distinct().OrderBy(g => g.Page), _skipped, _tooShort))));
     }
 
-    public static string Describe(string path, RedactionResult result, bool all)
+    public static string Describe(string path, RedactionResult result, bool all, IReadOnlyList<string>? unfinished = null)
     {
-        var text = $"{SafeText.FileName(path)}\n\n已清除 {result.Areas} 處。檢查過新檔：標示的範圍都是黑色，那些頁面沒有任何文字，附件、書籤和便利貼也沒有帶過去。";
+        var missed = unfinished is { Count: > 0 } ? $"還沒查完，不能當作已經清乾淨。請自己確認：\n{string.Join('\n', unfinished)}\n\n" : "";
+        var text = $"{SafeText.FileName(path)}\n\n{missed}已清除 {result.Areas} 處。檢查過新檔：標示的範圍都是黑色，那些頁面沒有任何文字，附件、書籤和便利貼也沒有帶過去。";
         if (all) text += "\n\n整份文件都已轉成圖片。";
         else text += "\n\n沒有標示的頁面仍是文字。看不見的文字會留著，字型資料裡也可能看得出清除的部分用過哪些字（沒有順序）。要交給外部時，建議改用整份轉成圖片。";
         if (!all && result.OtherPictures.Count > 0)
             text += $"\n\n第 {string.Join("、", PageRanges.Join(result.OtherPictures.Select(p => p + 1)).Take(12))} 頁沒有標示，但裡面有隱藏或特殊的內容，為了安全也轉成圖片。";
+        if (result.BackupNote is { } note) text += $"\n\n{note}";
         return text + "\n\n交出檔案前，請打開新檔從頭看一次。";
     }
 }

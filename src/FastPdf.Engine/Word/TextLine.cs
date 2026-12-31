@@ -9,7 +9,9 @@ internal sealed class Segment(List<Glyph> glyphs)
     public HashSet<int> Underlined { get; } = [];
     public double X { get; } = glyphs[0].X;
     public double Right { get; } = glyphs.Max(g => g.Right);
-    public double Baseline { get; } = glyphs.Where(g => g.Size == MainSize(glyphs)).GroupBy(g => Math.Round(g.Baseline, 1)).MaxBy(g => g.Count())!.First().Baseline;
+    public double Baseline { get; } = BaselineOf(glyphs, MainSize(glyphs));
+    private static double BaselineOf(List<Glyph> glyphs, double size) =>
+        glyphs.Where(g => g.Size == size).GroupBy(g => Math.Round(g.Baseline, 1)).MaxBy(g => g.Count())!.First().Baseline;
     public double Size { get; } = MainSize(glyphs);
     public double Top => Baseline - Size * 0.86;
     public double Bottom => Baseline + Size * 0.2;
@@ -72,6 +74,7 @@ internal static class Letters
         foreach (var row in rows)
         {
             var part = new List<Glyph>();
+            var rightmost = double.NegativeInfinity;
             var walls = upright.Where(r => r.Y1 < row.Baseline - row.Size * 0.3 && r.Y2 > row.Baseline - row.Size * 0.3).Select(r => r.X1).ToList();
             foreach (var glyph in row.Glyphs.OrderBy(g => g.X))
             {
@@ -82,9 +85,10 @@ internal static class Letters
                     if (last.Text == glyph.Text && glyph.X - last.X < glyph.Size * 0.12 && glyph.Text != " ")
                     {
                         part[^1] = last with { Right = Math.Max(last.Right, glyph.Right), Look = last.Look with { Bold = true } };
+                        rightmost = Math.Max(rightmost, glyph.Right);
                         continue;
                     }
-                    var gap = glyph.X - part.Max(g => g.Text == " " ? g.X : g.Right);
+                    var gap = glyph.X - rightmost;
                     var size = Math.Max(last.Size, glyph.Size);
                     if (gap > 0 && walls.Count > 0 && walls.Any(x => x > glyph.X - gap - 0.5 && x < glyph.X + 0.5)) Finish();
                     else if (pitch > 0)
@@ -97,6 +101,7 @@ internal static class Letters
                 }
                 if (part.Count == 0 && glyph.Text == " ") continue;
                 part.Add(glyph);
+                rightmost = Math.Max(rightmost, glyph.Text == " " ? glyph.X : glyph.Right);
             }
             Finish();
 
@@ -105,6 +110,7 @@ internal static class Letters
                 while (part.Count > 0 && part[^1].Text is " " or "\u3000") part.RemoveAt(part.Count - 1);
                 if (part.Count > 0) segments.Add(new Segment(part));
                 part = [];
+                rightmost = double.NegativeInfinity;
             }
         }
         // Lines that meet others are the edges of a cell, and do not underline its text.

@@ -112,6 +112,7 @@ internal static class RequestWindowTests
         var file = Path.Combine(folder, "E_enc_user.pdf");
         var request = new CompareAction([new(file), new(file)]);
         var opening = window.HandleRequestAsync(request);
+        await Until(() => window.OwnedWindows.OfType<CompareWindow>().Any(), "The request did not open a comparison.");
         var compare = window.OwnedWindows.OfType<CompareWindow>().Single();
         foreach (var role in new[] { "舊版", "新版" })
         {
@@ -128,6 +129,7 @@ internal static class RequestWindowTests
         compare.Close();
 
         opening = window.HandleRequestAsync(request);
+        await Until(() => window.OwnedWindows.OfType<CompareWindow>().Any(), "The request did not open a comparison again.");
         compare = window.OwnedWindows.OfType<CompareWindow>().Single();
         await Until(() => compare.OwnedWindows.Count > 0, "No password prompt before closing the comparison.");
         compare.Close();

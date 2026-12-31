@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -21,12 +22,12 @@ public static class RequestClient
         if (!GetTokenInformation(user.AccessToken, 18, out var elevation, 4, out _) || elevation is not (1 or 3))
             throw new InvalidOperationException("Requests require a token that is not elevated by UAC.");
 
-        void Run(string argument, Action<Process> check, int expectedExit = 0)
+        void Run(string argument, Action<Process> check, int expectedExit = 0, bool useShell = false)
         {
-            var redirect = argument.Length != 0;
+            var redirect = !useShell && argument.Length != 0;
             using var process = Process.Start(new ProcessStartInfo(program, argument)
             {
-                UseShellExecute = false, RedirectStandardInput = redirect, RedirectStandardOutput = redirect,
+                UseShellExecute = useShell, RedirectStandardInput = redirect, RedirectStandardOutput = redirect,
                 WorkingDirectory = Path.GetDirectoryName(kept) ?? throw new InvalidDataException("Missing fixture directory.")
             }) ?? throw new InvalidOperationException("The viewer did not start.");
             try
@@ -47,7 +48,7 @@ public static class RequestClient
 
         Run("--capabilities", p =>
         {
-            var info = Exchange(p, Array.Empty<byte>());
+            var info = Exchange(p, Array.Empty<byte>(), framed: false);
             if (info["actions"] is not JsonArray list) throw new InvalidDataException("Missing actions.");
             var actions = list.Select(a => a?.GetValue<string>() ?? throw new InvalidDataException("Missing action.")).OrderBy(a => a, StringComparer.Ordinal);
             if (info["program"]?.GetValue<string>() != "FastPdf" || info["program_version"]?.GetValue<string>() != version ||
@@ -59,6 +60,31 @@ public static class RequestClient
             Run("--request", p => Request(p, action, fields, code));
         foreach (var invalid in new[] { "--request extra", "--capabilities extra" })
             Run(invalid, p => p.StandardInput.Close(), 2);
+        // check-requests.ps1 also requires the fresh profile to have no error logs after these refusals.
+        Run("--request", _ => { }, 2, useShell: true);
+        Console.WriteLine("A launch without an input pipe was rejected.");
+        // Even a complete JSON object is not a request until the caller closes its end of the pipe.
+        // The five-second timer can start before we observe the protections. Bound it from both sides:
+        // no early exit measured from launch, and no long wait after writing the unfinished input.
+        var launched = Stopwatch.StartNew();
+        Run("--request", p =>
+        {
+            const int extensionPoints = 6, imageLoad = 10;
+            Wait(p, "startup protections", () =>
+                GetProcessMitigationPolicy(p.SafeHandle, extensionPoints, out var extensions, 4) && (extensions & 1) == 1 &&
+                GetProcessMitigationPolicy(p.SafeHandle, imageLoad, out var images, 4) && (images & 7) == 7);
+            Console.WriteLine("Startup protections active before input.");
+            var body = Encoding.UTF8.GetBytes("{\"version\":1,\"request_id\":\"unfinished\",\"action\":\"show\"}");
+            p.StandardInput.BaseStream.Write(body, 0, body.Length);
+            p.StandardInput.BaseStream.Flush();
+            var waiting = Stopwatch.StartNew();
+            if (launched.ElapsedMilliseconds >= 3000) throw new TimeoutException("Too late to measure the unfinished input timeout.");
+            var output = Task.Run(() => p.StandardOutput.BaseStream.ReadByte());
+            if (!p.WaitForExit(7000)) throw new TimeoutException("The viewer waited for unfinished input.");
+            if (launched.ElapsedMilliseconds < 4000 || waiting.ElapsedMilliseconds < 1000 || !output.Wait(2000) || output.Result != -1)
+                throw new InvalidDataException("Expected an input timeout with no reply.");
+        }, 2);
+        Console.WriteLine("Unfinished input timed out without a reply.");
         Run("--request", p => Reply(p, Array.Empty<byte>(), "", 1));
         Run("--request", p => Reply(p, new byte[] { 0xff }, "", 1));
         Run("--request", p => Reply(p, new byte[1048577], "", 2));
@@ -101,7 +127,7 @@ public static class RequestClient
 
         Run("--request", p =>
         {
-            Request(p, "open", new { files = new[] { new { path = kept, page = 2 } } });
+            Request(p, "open", new { files = new[] { new { path = kept, page = 2 } } }, becomesWindow: true);
             var main = Rendered(p, kept, 1);
             Post(p, main, 0x112, 0xf020); // WM_SYSCOMMAND, SC_MINIMIZE
             Wait(p, "minimize", () => IsIconic(main));
@@ -111,7 +137,7 @@ public static class RequestClient
             Post(p, Rendered(p, temporary, 2), 0x10); // WM_CLOSE
         });
         CheckState();
-        Console.WriteLine("First request, stdout EOF, show, open and temporary passed.");
+        Console.WriteLine("First request, answer length, show, open and temporary passed.");
 
         Run("", p =>
         {
@@ -154,7 +180,7 @@ public static class RequestClient
         // again by a second copy of that action in the queue. The following find marks its end.
         Run("--request", p =>
         {
-            Request(p, "open", new { files = new[] { new { path = locked } } });
+            Request(p, "open", new { files = new[] { new { path = locked } } }, becomesWindow: true);
             var title = Path.GetFileName(locked) + " - FastPdf";
             Wait(p, "startup password", () => Window(p, title) != IntPtr.Zero && Window(p, "需要密碼") != IntPtr.Zero);
             var main = Window(p, title);
@@ -168,7 +194,7 @@ public static class RequestClient
         });
     }
 
-    private static void Request(Process process, string action, object fields, int code = 0)
+    private static void Request(Process process, string action, object fields, int code = 0, bool becomesWindow = false)
     {
         var id = Guid.NewGuid().ToString("N");
         if (JsonSerializer.SerializeToNode(fields) is not JsonObject body) throw new InvalidDataException("Incorrect request fields.");
@@ -176,26 +202,45 @@ public static class RequestClient
         body["request_id"] = id;
         body["action"] = action;
         Console.WriteLine($"Checking {action} (code {code}).");
-        Reply(process, JsonSerializer.SerializeToUtf8Bytes(body), id, code);
+        Reply(process, JsonSerializer.SerializeToUtf8Bytes(body), id, code, becomesWindow);
     }
 
-    private static void Reply(Process process, byte[] body, string id, int code)
+    private static void Reply(Process process, byte[] body, string id, int code, bool becomesWindow = false)
     {
-        var reply = Exchange(process, body);
+        var reply = Exchange(process, body, becomesWindow: becomesWindow);
         if (reply["request_id"]?.GetValue<string>() != id) throw new InvalidDataException("Unexpected request_id.");
         var actual = reply["code"]?.GetValue<int>() ?? throw new InvalidDataException("Missing reply code.");
         if (actual != code) throw new InvalidDataException($"Expected code {code}, received {actual}.");
     }
 
-    // Both ends are bounded. In particular, wait for EOF, not for the GUI process to exit.
-    private static JsonObject Exchange(Process process, byte[] body)
+    // Sending and receiving share one limit. A --request answer has its length in front and is complete without EOF;
+    // --capabilities has no length and ends with the program. Neither waits for the GUI process to exit.
+    private static JsonObject Exchange(Process process, byte[] body, bool framed = true, bool becomesWindow = false)
     {
+        const int most = 1048576;
         var send = Task.Run(() => { using var input = process.StandardInput.BaseStream; input.Write(body); });
-        var buffer = new byte[1048577];
-        var read = Task.Run(() => process.StandardOutput.BaseStream.ReadAtLeast(buffer, buffer.Length, false));
-        if (!Task.WaitAll(new Task[] { send, read }, 15000)) throw new TimeoutException("No complete reply and EOF in 15 s.");
-        if (read.Result == 0 || read.Result == buffer.Length) throw new InvalidDataException("Empty or oversized reply.");
-        if (JsonNode.Parse(buffer.AsSpan(0, read.Result)) is not JsonObject reply) throw new InvalidDataException("Expected a reply object.");
+        var read = Task.Run(() =>
+        {
+            using var output = process.StandardOutput.BaseStream;
+            if (!framed)
+            {
+                var buffer = new byte[most + 1];
+                var count = output.ReadAtLeast(buffer, buffer.Length, false);
+                if (count == 0 || count > most) throw new InvalidDataException("Empty or oversized reply.");
+                return buffer.AsSpan(0, count).ToArray();
+            }
+            var prefix = new byte[4];
+            output.ReadExactly(prefix);
+            var length = BinaryPrimitives.ReadUInt32LittleEndian(prefix);
+            if (length == 0 || length > most) throw new InvalidDataException("Empty or oversized reply.");
+            var answer = new byte[length];
+            output.ReadExactly(answer);
+            // A program that only answers must end without writing more. One that becomes the window stays open.
+            if (!becomesWindow && output.ReadByte() != -1) throw new InvalidDataException("Bytes after the reply.");
+            return answer;
+        });
+        if (!Task.WaitAll(new Task[] { send, read }, 15000)) throw new TimeoutException("No complete exchange in 15 s.");
+        if (JsonNode.Parse(read.Result) is not JsonObject reply) throw new InvalidDataException("Expected a reply object.");
         if (reply["version"]?.GetValue<int>() != 1) throw new InvalidDataException("Incorrect protocol version.");
         return reply;
     }
@@ -235,6 +280,7 @@ public static class RequestClient
     }
 
     private delegate bool Visit(IntPtr window, IntPtr parameter);
+    [DllImport("kernel32")] private static extern bool GetProcessMitigationPolicy(SafeProcessHandle process, int policy, out uint flags, nuint size);
     [DllImport("user32")] private static extern bool EnumWindows(Visit visit, IntPtr parameter);
     [DllImport("user32")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
     [DllImport("user32", CharSet = CharSet.Unicode, ExactSpelling = true)] private static extern int GetWindowTextW(IntPtr window, StringBuilder title, int count);

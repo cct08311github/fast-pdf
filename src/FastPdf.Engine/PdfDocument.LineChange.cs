@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace FastPdf.Engine;
@@ -36,8 +37,12 @@ public sealed partial class PdfDocument
         /// <summary>The added text at the end of the page, once it is there.</summary>
         private DrawOperator[]? _ready;
         private int _used;
+
+        /// <summary>How many runs each choice of fonts gave. A choice can leave characters out, so lengths do not tell.</summary>
+        private readonly List<int> _groups = [];
+        private int _group;
         private nint[] _objects = [];
-        private Dictionary<nint, List<(uint Unicode, double X, double Y)>> _characters = [];
+        private Dictionary<nint, ObjectCharacters> _characters = [];
 
         /// <summary>The only place that may look different afterwards.</summary>
         public PageRect Area { get; private set; } = line.Bounds;
@@ -47,10 +52,11 @@ public sealed partial class PdfDocument
 
         public void Apply(nint page, ContentStream content)
         {
-            (_page, _content, _used) = (page, content, 0);
+            (_page, _content, _used, _group) = (page, content, 0, 0);
             _fonts.Clear();
             _codeSizes.Clear();
             if (Missing.Count > 0) _ready = [.. content.Texts.TakeLast(Missing.Count)];
+            else _groups.Clear();
             _objects = [.. ObjectsOf(_page).Where(o => Native.FPDFPageObj_GetType(o) == Native.ObjectText)];
             var textPage = Native.FPDFText_LoadPage(_page);
             if (textPage == 0) throw new ContentChangeException(NotSafe);
@@ -116,10 +122,15 @@ public sealed partial class PdfDocument
             {
                 result.AddRange(glyphs.Operator.Text);
                 Move(-lead);
-                _content.Replace(glyphs.Operator, result);
+                _content.Replace(glyphs.Operator, result, textChanged: false);
                 return shift;
             }
 
+            // Replacement text that the resources hold cannot be taken out of the page.
+            if (glyphs.Operator.NamedProperties && HasReplacementText(_objects[part.Index])) throw new ContentChangeException(NotSafe);
+
+            // Do not retype a supplementary character when the source codes are ambiguous.
+            if (glyphs.Codes is null && part.Text.Any(char.IsSurrogate)) throw new ContentChangeException(NotSafe);
             var codes = FontOf(part.Index);
             var font = FontHandleOf(part);
             double Advance(byte[] code, uint unicode) =>
@@ -135,11 +146,15 @@ public sealed partial class PdfDocument
                 var bold = weight >= 600 || name.Contains("bold", StringComparison.OrdinalIgnoreCase);
                 var serif = (Native.FPDFFont_GetFlags(font) & 2) != 0;
                 if (state.Font.Length == 0) throw new ContentChangeException(NotSafe);
-                if (_ready is null) Missing.AddRange(fonts(missing.ToString(), name, bold, serif));
-                for (var left = missing.Length; left > 0 && _used < Missing.Count; _used++)
+                if (_ready is null)
+                {
+                    var runs = fonts(missing.ToString(), name, bold, serif);
+                    _groups.Add(runs.Count);
+                    Missing.AddRange(runs);
+                }
+                for (var left = _groups[_group++]; left > 0; left--, _used++)
                 {
                     var run = Missing[_used];
-                    left -= run.Text.Length;
                     at += run.Width * part.Size + run.Text.EnumerateRunes().Count() * state.CharSpace;
                     if (_ready is null) continue;
                     var source = _ready[_used];
@@ -164,21 +179,37 @@ public sealed partial class PdfDocument
                 }
             }
 
+            // Room that follows inserted text has to stay behind it.
+            void Room(double move)
+            {
+                if (move == 0) return;
+                AddMissing();
+                result.Add(new TextElement(null, move));
+                at -= move / 1000 * part.Size;
+            }
+
             if (glyphs.Lead != 0) result.Add(new TextElement(null, glyphs.Lead));
             if (glyphs.Codes is { } list)
             {
+                // After a deletion, only one of the two rooms around it stays in front of the next character.
+                double? kept = null;
                 for (var i = 0; i < list.Count; i++)
                 {
-                    var before = -list[i].Before / 1000 * part.Size;
-                    old += before + Advance(list[i].Code, list[i].Unicode);
+                    old += -list[i].Before / 1000 * part.Size + Advance(list[i].Code, list[i].Unicode);
+                    if (gone.Contains(i))
+                    {
+                        if (gone.Contains(i - 1)) continue;
+                        var next = i + 1;
+                        while (gone.Contains(next)) next++;
+                        // Replaced text keeps the room on both sides. Otherwise the larger one stays.
+                        if (i == insertAt) Room(list[i].Before);
+                        else if (next < list.Count) kept = Math.Min(list[i].Before, list[next].Before);
+                    }
                     if (i == insertAt) Insert();
                     if (gone.Contains(i)) continue;
+                    Room(kept ?? list[i].Before);
+                    kept = null;
                     AddMissing();
-                    if (list[i].Before != 0 && !gone.Contains(i - 1) && i != insertAt)
-                    {
-                        result.Add(new TextElement(null, list[i].Before));
-                        at += before;
-                    }
                     result.Add(new TextElement(list[i].Code, 0));
                     at += Advance(list[i].Code, list[i].Unicode);
                 }
@@ -190,6 +221,9 @@ public sealed partial class PdfDocument
                 // The codes are unclear, so the whole part is typed again.
                 var runes = part.Text.EnumerateRunes().ToArray();
                 if (runes.Where((x, i) => x.Value == 0xFFFD && !gone.Contains(i)).Any()) throw new ContentChangeException(NotSafe);
+                // Typing again would lose the room between the characters that stay.
+                var inside = glyphs.Operator.Text.SkipWhile(IsRoom).Reverse().SkipWhile(IsRoom);
+                if (runes.Where((_, i) => !gone.Contains(i)).Any() && inside.Any(e => e.Text is null && e.Move != 0)) throw new ContentChangeException(NotSafe);
                 old = LengthOf(part, scale);
                 for (var i = 0; i < runes.Length; i++)
                 {
@@ -204,6 +238,14 @@ public sealed partial class PdfDocument
             result.AddRange(glyphs.Tail);
             _content.Replace(glyphs.Operator, result);
             return shift + (at - old) * scale;
+        }
+
+        private static unsafe bool HasReplacementText(nint obj)
+        {
+            var count = Native.FPDFPageObj_CountMarks(obj);
+            for (var i = 0; i < count; i++)
+                if (Native.FPDFPageObjMark_GetParamStringValue(Native.FPDFPageObj_GetMark(obj, new CULong((nuint)i)), "ActualText", null, new CULong(0), out _) != 0) return true;
+            return false;
         }
 
         /// <summary>From the page that is open now. PDFium can let go of a font together with the page it was read from.</summary>
@@ -223,18 +265,23 @@ public sealed partial class PdfDocument
         private static double WidthOf(FontCodes codes, nint font, uint unicode) =>
             codes.Widths.TryGetValue(unicode, out var width) ? width : GlyphWidth(font, unicode);
 
+        private static bool IsRoom(TextElement e) => e.Text is null or { Length: 0 };
+
         private Glyphs Read(int index)
         {
             var op = _content.Texts[index];
-            static bool IsRoom(TextElement e) => e.Text is null or { Length: 0 };
             var lead = op.Text.TakeWhile(IsRoom).Sum(e => e.Move);
             // Kept as it is, because PDFium leaves out the room before an empty text at the end.
             TextElement[] tail = op.Text.All(IsRoom) ? [] : [.. op.Text.Reverse().TakeWhile(IsRoom).Reverse()];
             var unclear = new Glyphs(op, null, lead, tail);
             if (!_characters.TryGetValue(_objects[index], out var characters)) return unclear;
+            if (characters.HasSplitPair) throw new ContentChangeException(NotSafe);
             CheckDirection(index, characters);
             var size = CodeSizeOf(op, characters);
-            if (size == 0 || CodeSizeOf(index) is var usual && usual != Mixed && usual != size) return unclear;
+            if (size == 0) return unclear;
+            var usual = CodeSizeOf(index);
+            if (usual != Mixed && usual != size) return unclear;
+            if (usual == Mixed && AmbiguousPairs(size, characters)) return unclear;
             var glyphs = new List<Glyph>();
             var before = 0.0;
             foreach (var element in op.Text)
@@ -255,9 +302,15 @@ public sealed partial class PdfDocument
 
         private const int Mixed = -1;
 
+        // A pair at the same origin can be a single wide code or two overlapping
+        // narrow ones. Such a run needs evidence from other text in the same font.
+        private static bool AmbiguousPairs(int size, ObjectCharacters characters) =>
+            size == 2 && characters.TrueForAll(c => c.Unicode > 0xFFFF);
+
         /// <summary>The size with which each character of an operator has its own code, or 0.</summary>
-        private static int CodeSizeOf(DrawOperator op, List<(uint Unicode, double X, double Y)> characters)
+        private static int CodeSizeOf(DrawOperator op, ObjectCharacters characters)
         {
+            if (characters.HasSplitPair) return 0;
             var total = op.Text.Sum(e => e.Text?.Length ?? 0);
             var size = characters.Count == total ? 1 : characters.Count * 2 == total ? 2 : 0;
             if (size == 0 || op.Text.Any(e => e.Text is { } t && t.Length % size != 0)) return 0;
@@ -277,7 +330,11 @@ public sealed partial class PdfDocument
             if (_codeSizes.TryGetValue(font, out var known)) return known;
             var counts = new int[3];
             for (var i = 0; i < _objects.Length; i++)
-                if (Native.FPDFTextObj_GetFont(_objects[i]) == font && _characters.TryGetValue(_objects[i], out var characters)) counts[CodeSizeOf(_content.Texts[i], characters)] += characters.Count;
+            {
+                if (Native.FPDFTextObj_GetFont(_objects[i]) != font || !_characters.TryGetValue(_objects[i], out var characters)) continue;
+                var size = CodeSizeOf(_content.Texts[i], characters);
+                if (!AmbiguousPairs(size, characters)) counts[size] += characters.Count;
+            }
             return _codeSizes[font] = (counts[1], counts[2]) switch { (0, 0) => 0, var (one, two) when one >= 3 * two => 1, var (one, two) when two >= 3 * one => 2, _ => Mixed };
         }
 

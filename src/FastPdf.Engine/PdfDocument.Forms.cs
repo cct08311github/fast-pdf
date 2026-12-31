@@ -8,6 +8,9 @@ public sealed record FormField(int Page, int Index, FieldKind Kind, PageRect Bou
 {
     /// <summary>What tells two states of a field apart.</summary>
     internal string State => $"{Name}|{Value}|{Checked}|{string.Join(',', Selected)}";
+
+    /// <summary>Like <see cref="State"/>, but blind to how the lines of a text with several of them end.</summary>
+    internal string RestoredState => Multiline ? (this with { Value = Value.Replace("\r\n", "\n").Replace('\r', '\n') }).State : State;
 }
 
 public sealed partial class PdfDocument
@@ -22,7 +25,20 @@ public sealed partial class PdfDocument
     private List<FormField> ReadFields(nint page, int pageIndex)
     {
         var fields = new List<FormField>();
-        if (_form == 0) return fields;
+        var characters = MaxCharsPerPage;
+        ForEachField(page, pageIndex, field =>
+        {
+            characters -= field.Name.Length + field.Value.Length + field.Options.Sum(o => o.Length);
+            if (characters < 0) throw new InvalidOperationException("這一頁的表單文字太多，無法完整讀取。");
+            fields.Add(field);
+        });
+        return fields;
+    }
+
+    /// <summary>Hands over one field at a time, so that a page with more text than may be kept can still be looked at.</summary>
+    private void ForEachField(nint page, int pageIndex, Action<FormField> use)
+    {
+        if (_form == 0) return;
         // Many fields can share one long list, so a small file could fill the memory.
         var room = MaxOptionsPerPage;
         var count = Math.Min(Native.FPDFPage_GetAnnotCount(page), MaxAnnotationsPerPage);
@@ -36,11 +52,39 @@ public sealed partial class PdfDocument
                 if (Native.FPDFAnnot_GetRect(annot, out var rect) == 0 || !IsUsable(rect)) return;
                 if (ReadField(annot, pageIndex, index, ToDisplay(page, pageIndex, rect), room) is not { } field) return;
                 room -= field.Options.Count;
-                fields.Add(field);
+                use(field);
             });
         }
-        return fields;
     }
+
+    /// <summary>
+    /// The length of the form text of each page that shows the field. With <paramref name="newLength"/>, as it would be
+    /// with a value of that length in the field.
+    /// </summary>
+    private Dictionary<int, long> FormTextLengths(nint page, FormField field, int? newLength = null)
+    {
+        long Length(nint p, int pageIndex)
+        {
+            long sum = 0;
+            ForEachField(p, pageIndex, f => sum += f.Name.Length + f.Options.Sum(o => o.Length)
+                + (f.Name == field.Name && newLength is { } length ? length : f.Value.Length));
+            return sum;
+        }
+        var lengths = new Dictionary<int, long> { [field.Page] = Length(page, field.Page) };
+        if (IsRepeated(page, field))
+        {
+            _repeated ??= FindRepeated(page, field.Page);
+            foreach (var other in _repeated.GetValueOrDefault(field.Name) ?? [])
+                if (other != field.Page) lengths[other] = WithPage(other, p => Length(p, other));
+        }
+        return lengths;
+    }
+
+    /// <summary>A page over the limit cannot be read again. One that already is may still get shorter.</summary>
+    private static bool GrowsTooLong(Dictionary<int, long> before, Dictionary<int, long> after) =>
+        after.Any(page => page.Value > MaxCharsPerPage && page.Value > before[page.Key]);
+
+    private const string TooMuchForChange = "相關頁面的表單文字太多，無法套用這項變更。";
 
     private unsafe FormField? ReadField(nint annot, int pageIndex, int index, PageRect bounds, int room)
     {
@@ -85,16 +129,107 @@ public sealed partial class PdfDocument
     {
         if (field.Kind != FieldKind.Text && !field.CanType) throw new ArgumentException("Not a text field.", nameof(field));
         text = field.Multiline ? text.ReplaceLineEndings("\r") : text.ReplaceLineEndings(" ");
-        return FillAsync(field, page => Type(page, field, text));
+        if (text.Length >= MaxContents || text.Contains('\0'))
+            throw new InvalidOperationException($"表單欄位須少於 {MaxContents} 個字元，且不能含有空字元。");
+        return TypeAsync(field, text);
+    }
+
+    private async Task TypeAsync(FormField field, string text)
+    {
+        CheckFill(field);
+        // Undo types the old value again. Where that cannot give it back, undo has to go back to the file as it was.
+        if (!await CanTypeBackAsync(field).ConfigureAwait(false))
+            await FillInNewVersionAsync(field, page => Type(page, field, text)).ConfigureAwait(false);
+        // Only a text field surely keeps what is typed; a drop-down list may store another value for it.
+        else await FillAsync(field, page => Type(page, field, text), field.Kind == FieldKind.Text ? text.Length : null).ConfigureAwait(false);
+    }
+
+    /// <summary>Values of text fields that are known to survive being typed again.</summary>
+    private readonly HashSet<(int Page, int Index, string Name, string Value)> _typeable = [];
+
+    /// <summary>
+    /// Whether the value that a field has now can be typed into it again. Length limits can come from a parent field and
+    /// other things can change what is typed, so it is tried out on a copy of the document.
+    /// </summary>
+    private async Task<bool> CanTypeBackAsync(FormField field)
+    {
+        var known = await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => WithPage(field.Page, page =>
+        {
+            FormField? now = null;
+            WithAnnot(page, field.Index, annot => now = ReadField(annot, field.Page, field.Index, field.Bounds, field.Options.Count));
+            return now is { Kind: FieldKind.Text } && (now.Value.Length == 0 || _typeable.Contains((now.Page, now.Index, now.Name, now.Value)));
+        })).ConfigureAwait(false);
+        if (known) return true;
+
+        var copy = (await CopyAsync(PdfPriority.Visible, () => { }, () => true, () => { }, evenIncomplete: true).ConfigureAwait(false))!;
+        try
+        {
+            var tried = await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => copy.WithPage(field.Page, page =>
+            {
+                var before = copy.ReadFields(page, field.Page);
+                if (before.FirstOrDefault(f => f.Index == field.Index) is not { } now) return (Field: (FormField?)null, Back: false);
+                // Something else first, so that typing the old value has to do all of the work.
+                copy.WithSamePages(page, field.Page, [now], () => copy.Type(page, now, now.Value.Length == 0 ? "x" : ""));
+                try { copy.Restore(page, field.Page, before); }
+                catch (InvalidOperationException) { return (Field: now, Back: false); }
+                return (Field: now, Back: true);
+            })).ConfigureAwait(false);
+            if (tried is { Back: true, Field: { Kind: FieldKind.Text } text })
+                await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => { _typeable.Add((text.Page, text.Index, text.Name, text.Value)); }).ConfigureAwait(false);
+            return tried.Back;
+        }
+        finally
+        {
+            await copy.CloseAsync().ConfigureAwait(false);
+        }
     }
 
     /// <summary>Chooses options of a list by their numbers.</summary>
     public Task SetFieldOptionsAsync(FormField field, IReadOnlyList<int> options)
     {
         if (field.Kind is not (FieldKind.Choice or FieldKind.List)) throw new ArgumentException("Not a list.", nameof(field));
-        // Once something is chosen in a drop-down list, nothing can clear it again.
-        if (field is { Kind: FieldKind.Choice, CanType: false, Selected.Count: 0 } && options.Count > 0) return FillInNewVersionAsync(field, page => Choose(page, field, options));
-        return FillAsync(field, page => Choose(page, field, options));
+        return ChooseAsync(field, options);
+    }
+
+    private async Task ChooseAsync(FormField field, IReadOnlyList<int> options)
+    {
+        CheckFill(field);
+        // Once something is chosen in a drop-down list, nothing can clear it again. A value that is none of the options
+        // may be lost by choosing, too.
+        if (field is { Kind: FieldKind.Choice, Selected.Count: 0 } && options.Count > 0 || !await CanChooseBackAsync(field, options).ConfigureAwait(false))
+            await FillInNewVersionAsync(field, page => Choose(page, field, options)).ConfigureAwait(false);
+        else await FillAsync(field, page => Choose(page, field, options)).ConfigureAwait(false);
+    }
+
+    /// <summary>Whether undo can give a list its present state back. Where in doubt, it is tried out on a copy.</summary>
+    private async Task<bool> CanChooseBackAsync(FormField field, IReadOnlyList<int> options)
+    {
+        var plain = await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => WithPage(field.Page, page =>
+        {
+            FormField? now = null;
+            WithAnnot(page, field.Index, annot => now = ReadField(annot, field.Page, field.Index, field.Bounds, field.Options.Count));
+            // Nothing chosen and no value, or the value is the chosen option.
+            return now is not null && (now.Selected.Count == 0 ? now.Value.Length == 0 : now.Options[now.Selected[0]] == now.Value);
+        })).ConfigureAwait(false);
+        if (plain) return true;
+
+        var copy = (await CopyAsync(PdfPriority.Visible, () => { }, () => true, () => { }, evenIncomplete: true).ConfigureAwait(false))!;
+        try
+        {
+            return await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => copy.WithPage(field.Page, page =>
+            {
+                var before = copy.ReadFields(page, field.Page);
+                if (before.FirstOrDefault(f => f.Index == field.Index) is not { } now) return false;
+                copy.WithSamePages(page, field.Page, [now], () => copy.Choose(page, now, options));
+                try { copy.Restore(page, field.Page, before); }
+                catch (InvalidOperationException) { return false; }
+                return true;
+            })).ConfigureAwait(false);
+        }
+        finally
+        {
+            await copy.CloseAsync().ConfigureAwait(false);
+        }
     }
 
     /// <summary>Clicks a check box or a round button.</summary>
@@ -124,7 +259,10 @@ public sealed partial class PdfDocument
         {
             WithPage(field.Page, page =>
             {
+                var lengths = FormTextLengths(page, field);
                 WithSamePages(page, field.Page, [field], () => work(page));
+                // Failing here brings the old version back.
+                if (GrowsTooLong(lengths, FormTextLengths(page, field))) throw new InvalidOperationException(TooMuchForChange);
                 return true;
             });
             _filledPages.Add(field.Page);
@@ -141,16 +279,39 @@ public sealed partial class PdfDocument
     /// Fields with the same name share their value, also on other pages, and a round button changes its neighbours. So a
     /// step back restores the state of every field on the page that differs.
     /// </summary>
-    private Task FillAsync(FormField field, Action<nint> work)
+    private Task FillAsync(FormField field, Action<nint> work, int? newLength = null)
     {
         CheckFill(field);
         return PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => WithPage(field.Page, page =>
         {
             var before = ReadFields(page, field.Page);
-            WithSamePages(page, field.Page, [field], () => work(page));
-            var after = ReadFields(page, field.Page);
+            var lengths = FormTextLengths(page, field);
+            // Refused before anything changes, when the new length is known.
+            if (newLength is not null && GrowsTooLong(lengths, FormTextLengths(page, field, newLength)))
+                throw new InvalidOperationException("這一頁的表單文字太多，請縮短輸入內容。");
+            List<FormField> after;
+            try
+            {
+                WithSamePages(page, field.Page, [field], () => work(page));
+                // What a choice or a button stores is only known after the change.
+                if (GrowsTooLong(lengths, FormTextLengths(page, field))) throw new InvalidOperationException(TooMuchForChange);
+                after = ReadFields(page, field.Page);
+                if (field.Kind is FieldKind.CheckBox or FieldKind.Radio && before.Any(f => f.Index == field.Index
+                    && after.Any(next => next.Index == f.Index && next.State == f.State))
+                    && !before.Select(f => f.State).SequenceEqual(after.Select(f => f.State)))
+                    throw new InvalidOperationException("未能變更選取的表單欄位。");
+            }
+            catch
+            {
+                try { Restore(page, field.Page, before); }
+                catch { RememberFailedChange(field.Page, form: true); }
+                throw;
+            }
             if (before.Select(f => f.State).SequenceEqual(after.Select(f => f.State))) return false;
-            Record(new Edit(field.Page, p => Restore(p, field.Page, after), p => Restore(p, field.Page, before), AllPages: true));
+            // What the editor itself has stored can be typed again.
+            if (field.Kind == FieldKind.Text && after.FirstOrDefault(f => f.Index == field.Index) is { } typed)
+                _typeable.Add((typed.Page, typed.Index, typed.Name, typed.Value));
+            Record(new Edit(field.Page, p => RestoreOrKeep(p, field.Page, after, before), p => RestoreOrKeep(p, field.Page, before, after), AllPages: true));
             _filledPages.Add(field.Page);
             return true;
         }));
@@ -212,8 +373,11 @@ public sealed partial class PdfDocument
             if (page == 0) continue;
             try
             {
-                foreach (var field in ReadFields(page, i))
-                    if (IsRepeated(page, field)) (found.TryGetValue(field.Name, out var pages) ? pages : found[field.Name] = []).Add(i);
+                var index = i;
+                ForEachField(page, i, field =>
+                {
+                    if (IsRepeated(page, field)) (found.TryGetValue(field.Name, out var pages) ? pages : found[field.Name] = []).Add(index);
+                });
             }
             finally
             {
@@ -223,15 +387,30 @@ public sealed partial class PdfDocument
         return found;
     }
 
+    /// <summary>A step that cannot be completed must not leave a third value behind.</summary>
+    private void RestoreOrKeep(nint page, int pageIndex, List<FormField> wanted, List<FormField> current)
+    {
+        try { Restore(page, pageIndex, wanted); }
+        catch
+        {
+            Restore(page, pageIndex, current);
+            throw;
+        }
+    }
+
     private void Restore(nint page, int pageIndex, List<FormField> wanted)
     {
-        var now = ReadFields(page, pageIndex).ToDictionary(f => f.Index);
-        foreach (var field in wanted)
+        // One field at a time: this must also work when the whole page is too long to be read.
+        string? Now(FormField field)
         {
-            if (!now.TryGetValue(field.Index, out var current) || current.State == field.State) continue;
-            WithSamePages(page, pageIndex, [field], () => Restore(page, field));
-            now = ReadFields(page, pageIndex).ToDictionary(f => f.Index);
+            string? state = null;
+            WithAnnot(page, field.Index, annot => state = ReadField(annot, pageIndex, field.Index, field.Bounds, field.Options.Count)?.RestoredState);
+            return state;
         }
+        foreach (var field in wanted)
+            if (Now(field) is { } state && state != field.RestoredState)
+                WithSamePages(page, pageIndex, [field], () => Restore(page, field));
+        if (wanted.Any(f => Now(f) != f.RestoredState)) throw new InvalidOperationException("未能完整還原表單，請核對欄位內容。");
     }
 
     private void Restore(nint page, FormField field)

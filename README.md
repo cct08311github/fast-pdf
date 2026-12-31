@@ -17,7 +17,7 @@ Windows 用的快速 PDF 閱讀與編輯工具：多頁籤、搜尋（含整個�
 
 支援互開的 Fast 工具可以把 PDF 帶到指定頁面、並排顯示兩個版本，或預填合併、轉 Word、批次處理與資料夾搜尋。比對差異、合併、轉檔、搜尋和儲存都由使用者啟動。已開啟的工具視窗若有不同的內容，會保留原來的工作。
 
-提供的操作為 `open`、`compare`、`merge`、`word`、`batch`、`find` 和 `show`。`find` 只預填搜尋視窗，FastPdf 不提供回傳搜尋結果的 `search`。開發時可用 `--capabilities` 檢查功能，`--request` 與具名管道的格式及相容性規則見 [Fast 共用協定](https://github.com/cct08311github/fast-common/blob/721c7cd3b522998f06b1bd09e222fada591d35af/protocol/SPEC.md)。
+提供的操作為 `open`、`compare`、`merge`、`word`、`batch`、`find` 和 `show`。`find` 只預填搜尋視窗，FastPdf 不提供回傳搜尋結果的 `search`。開發時可用 `--capabilities` 檢查功能，`--request` 與具名管道的格式及相容性規則見 [Fast 共用協定](https://github.com/cct08311github/fast-common/blob/f60e38acaaefc259b5db16d2c0125065ba5cc706/protocol/SPEC.md)。
 
 ## 專案內容
 
@@ -56,11 +56,13 @@ Native AOT 必須在 Windows 上建置，需要 Visual Studio 的 C++ 工具。�
 
 `dotnet test --project tests/FastPdf.Tests` 執行測試。頁面工具與編輯的測試需要環境變數 `FASTPDF_TEST_QPDF` 指向 qpdf 執行檔，文字辨識的測試另外需要 `FASTPDF_TEST_OCR` 指向模型資料夾（`tools/pack.ps1` 產生的 `artifacts/FastPdf/ocr`）。沒有設定時會略過。
 
-每個 pull request 由 GitHub Actions 建置並檢查。檢查會在同一台 Windows 主機交替啟動 1.8.0 與候選版，分別量測一般與顯示卡繪製模式開啟 300 頁文件的時間。每個版本、每種模式各量 21 次。原始時間、中位數與候選版首頁預讀使用次數在 `check-results` 的 `startup.txt`，測試用成品在 `FastPdf-win-x64`。
+每個 pull request 由 GitHub Actions 建置並檢查。檢查會在同一台 Windows 主機交替啟動 1.8.1 與候選版，分別量測一般與顯示卡繪製模式開啟 300 頁文件的時間。每個版本、每種模式各量 21 次。原始時間、中位數與候選版首頁預讀使用次數在 `check-results` 的 `startup.txt`，測試用成品在 `FastPdf-win-x64`。
 
 ## 發佈新版
 
 修改 `Directory.Build.props` 的 `Version` 與 `tools/release-notes.md`，合併到 `main`。檢查通過後會自動建立該版本的 release；版本號沒變就不會重複發佈。
+
+版本號是「主版本.大功能.小功能或改進.修正」四碼。一次發佈只看最大的那一項，只進一次，後面的碼歸零。第一碼要先取得使用者同意。
 
 ## 資料安全
 

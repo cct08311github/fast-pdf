@@ -178,10 +178,11 @@ internal sealed class StampWindow : ToolWindow
     {
         if (Chosen is not { } row || !await Dialogs.ConfirmAsync(this, "移除印章", $"要從清單移除「{SafeText.Line(row.Stamp.Name)}」嗎？已經蓋在 PDF 上的不受影響。", "移除", "取消")) return;
         try { _store.Remove(row.Stamp); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             ProblemLog.Report(ProblemStage.Tool, e);
             Tell(Problems.Explain(e));
+            return;
         }
         _rows.Remove(row);
     }

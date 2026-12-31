@@ -21,11 +21,14 @@ public sealed partial class PdfDocument
         if (pages.Count == 0) throw new ArgumentException("No pages.", nameof(pages));
         var qpdf = Qpdf.Shared ?? throw new InvalidOperationException(NoTool);
         await LoadPageSizesAsync(ct).ConfigureAwait(false);
-        var groups = pages.GroupBy(p => new PageSize(MathF.Round(PageSizes[p].Width), MathF.Round(PageSizes[p].Height)))
+        var selected = pages.Distinct().ToArray();
+        var groups = selected.GroupBy(p => PageSizes[p])
             .Select(g => (Size: g.Key, Pages: g.Select(p => p + 1).Order().ToArray(), Marks: layout(g.Key))).ToArray();
+        if (groups.Any(g => g.Marks.Any(m => !double.IsFinite(m.Opacity) || m.Opacity is < 0 or > 1)))
+            throw new ArgumentOutOfRangeException(nameof(layout), "Invalid watermark opacity.");
         await RewriteAsync(pages[0], true, async (input, output) =>
         {
-            await CheckUnitsAsync(input, ct).ConfigureAwait(false);
+            await CheckOverlayAsync(input, selected, ct).ConfigureAwait(false);
             var marks = $"{output}.marks";
             try
             {
@@ -43,6 +46,33 @@ public sealed partial class PdfDocument
         }, null, ct).ConfigureAwait(false);
     }
 
+    // qpdf positions the overlay inside the trim box. It can also move the existing artwork
+    // when converting a page with a displaced origin to a form. Check only the selected pages.
+    private async Task CheckOverlayAsync(string input, IEnumerable<int> selected, CancellationToken ct)
+    {
+        await CheckUnitsAsync(input, ct).ConfigureAwait(false);
+        foreach (var batch in selected.Chunk(16))
+            await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () =>
+            {
+                foreach (var index in batch)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (!WithPage(index, CanOverlay))
+                        throw new ContentChangeException($"第 {index + 1} 頁的裁切範圍可能造成內容移位，未加上這項內容。");
+                }
+                ThrowIfIncomplete();
+            }, ct).ConfigureAwait(false);
+    }
+
+    private static bool CanOverlay(nint page)
+    {
+        if (Native.FPDF_GetPageBoundingBox(page, out var box) == 0 || box.Left != 0 || box.Bottom != 0) return false;
+        if (Native.FPDFPage_GetCropBox(page, out var x, out var y, out var r, out var t) != 0 &&
+            (x != 0 || y != 0 || r != box.Right || t != box.Top)) return false;
+        return Native.FPDFPage_GetTrimBox(page, out x, out y, out r, out t) == 0 ||
+            x == 0 && y == 0 && r == box.Right && t == box.Top;
+    }
+
     /// <summary>
     /// A page of a very large drawing can count in units of several points. PDFium does not know them and qpdf does, so
     /// things would end up in the wrong place.
@@ -57,7 +87,7 @@ public sealed partial class PdfDocument
         {
             var data = System.Text.Encoding.Latin1.GetString(buffer, 0, kept + count);
             foreach (System.Text.RegularExpressions.Match match in OwnUnit().Matches(data))
-                if (!double.TryParse(match.Groups[1].ValueSpan, System.Globalization.CultureInfo.InvariantCulture, out var unit) || unit != 1)
+                if (match.Groups[2].Success || !double.TryParse(match.Groups[1].ValueSpan, System.Globalization.CultureInfo.InvariantCulture, out var unit) || unit != 1)
                     throw new ContentChangeException("這份文件有頁面使用特殊的長度單位（常見於大型圖面），還不能加上這項內容。");
             count += kept;
             kept = Math.Min(overlap, count);
@@ -65,7 +95,7 @@ public sealed partial class PdfDocument
         }
     }
 
-    [System.Text.RegularExpressions.GeneratedRegex(@"/UserUnit\s*([0-9.+-]+)(?=[^0-9.])")]
+    [System.Text.RegularExpressions.GeneratedRegex(@"/UserUnit\s*([0-9.+-]+)(?=[^0-9.])(\s+[0-9]+\s+R)?")]
     private static partial System.Text.RegularExpressions.Regex OwnUnit();
 
     /// <summary>A small file with one page for every page size.</summary>
@@ -80,13 +110,14 @@ public sealed partial class PdfDocument
             {
                 var (size, marks) = pages[i];
                 var page = Native.FPDFPage_New(version.Doc, i, size.Width, size.Height);
+                if (page == 0) throw new InvalidOperationException("無法建立浮水印頁面。");
                 try
                 {
                     foreach (var mark in marks)
                     {
                         var (sin, cos) = Math.SinCos(mark.Angle * Math.PI / 180);
                         var place = new Affine(cos, sin, -sin, cos, mark.X, size.Height - mark.Y);
-                        var alpha = (uint)Math.Clamp(Math.Round(mark.Opacity * 255), 1, 255);
+                        var alpha = (uint)Math.Round(mark.Opacity * 255);
                         var at = 0.0;
                         foreach (var run in mark.Text)
                         {
@@ -98,7 +129,7 @@ public sealed partial class PdfDocument
                         if (!pictures.TryGetValue((image, mark.Opacity), out var picture)) pictures[(image, mark.Opacity)] = picture = NewPicture(version.Doc, image, mark.Opacity);
                         var shown = Native.FPDF_NewFormObjectFromXObject(picture);
                         var scale = mark.Size / image.Width;
-                        Native.FPDFPageObj_SetMatrix(shown, ToNative(new Affine(scale, 0, 0, scale, 0, 0).Then(place)));
+                        SetPictureMatrix(shown, new Affine(scale, 0, 0, scale, 0, 0).Then(place));
                         Native.FPDFPage_InsertObject(page, shown);
                     }
                     Generate(version, page);
@@ -125,6 +156,7 @@ public sealed partial class PdfDocument
         try
         {
             var page = Native.FPDFPage_New(small.Doc, 0, image.Width, image.Height);
+            if (page == 0) throw new InvalidOperationException("無法建立圖片頁面。");
             try
             {
                 Native.FPDFPage_InsertObject(page, NewImage(small.Doc, image, opacity));
@@ -143,14 +175,26 @@ public sealed partial class PdfDocument
         var pixels = image.Pixels.ToArray();
         for (var i = 3; i < pixels.Length; i += 4) pixels[i] = (byte)Math.Round(pixels[i] * opacity);
         var obj = Native.FPDFPageObj_NewImageObj(doc);
+        if (obj == 0) throw new InvalidOperationException("無法使用這張圖片。");
         fixed (byte* p = pixels)
         {
             var bitmap = Native.FPDFBitmap_CreateEx(image.Width, image.Height, Native.BitmapBgra, p, image.Width * 4);
             var ok = bitmap != 0 && Native.FPDFImageObj_SetBitmap(null, 0, obj, bitmap) != 0;
             if (bitmap != 0) Native.FPDFBitmap_Destroy(bitmap);
-            if (!ok) throw new InvalidOperationException("無法使用這張圖片。");
+            if (!ok)
+            {
+                Native.FPDFPageObj_Destroy(obj);
+                throw new InvalidOperationException("無法使用這張圖片。");
+            }
         }
-        Native.FPDFPageObj_SetMatrix(obj, ToNative(new Affine(image.Width, 0, 0, image.Height, 0, 0)));
+        SetPictureMatrix(obj, new Affine(image.Width, 0, 0, image.Height, 0, 0));
         return obj;
+    }
+
+    private static void SetPictureMatrix(nint obj, Affine matrix)
+    {
+        if (obj != 0 && Native.FPDFPageObj_SetMatrix(obj, ToNative(matrix)) != 0) return;
+        if (obj != 0) Native.FPDFPageObj_Destroy(obj);
+        throw new InvalidOperationException("無法放置這張圖片。");
     }
 }

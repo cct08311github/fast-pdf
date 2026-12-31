@@ -25,23 +25,31 @@ internal sealed class LineReader
     private readonly string[] _characters;
 
     /// <summary>For each class that is a simplified character: the classes of its traditional forms.</summary>
-    private readonly Dictionary<int, int[]> _traditional = [];
-    private readonly HashSet<string> _onlyTraditional = [];
+    private readonly Dictionary<int, int[]> _traditional;
+    private readonly HashSet<string> _onlyTraditional;
 
     public LineReader(InferenceSession session)
     {
         _session = session;
         _characters = ["", .. session.ModelMetadata.CustomMetadataMap["character"].Split('\n').Select(c => c.TrimEnd('\r')), " "];
+        (_traditional, _onlyTraditional) = Forms(_characters);
+    }
+
+    /// <summary>Reads the list of simplified characters into the classes of the network. The first class is no character.</summary>
+    internal static (Dictionary<int, int[]> Traditional, HashSet<string> OnlyTraditional) Forms(string[] characters)
+    {
+        var (traditional, onlyTraditional) = (new Dictionary<int, int[]>(), new HashSet<string>());
         var classes = new Dictionary<string, int>();
-        for (var i = 1; i < _characters.Length; i++) classes.TryAdd(_characters[i], i);
+        for (var i = 1; i < characters.Length; i++) classes.TryAdd(characters[i], i);
         using var list = new StreamReader(typeof(LineReader).Assembly.GetManifestResourceStream("simplified.txt")!, Encoding.UTF8);
         while (list.ReadLine() is { } line)
         {
             var forms = line[1..].Select(c => classes.GetValueOrDefault(c.ToString())).Where(c => c > 0).ToArray();
-            if (forms.Length > 0 && classes.TryGetValue(line[..1], out var simplified)) _traditional[simplified] = forms;
-            _onlyTraditional.UnionWith(forms.Select(c => _characters[c]));
+            if (forms.Length > 0 && classes.TryGetValue(line[..1], out var simplified)) traditional[simplified] = forms;
+            onlyTraditional.UnionWith(forms.Select(c => characters[c]));
         }
-        _onlyTraditional.ExceptWith(_traditional.Keys.Select(c => _characters[c]));
+        onlyTraditional.ExceptWith(traditional.Keys.Select(c => characters[c]));
+        return (traditional, onlyTraditional);
     }
 
     public ReadBox[] Read(ColorPicture picture, IReadOnlyList<Box> boxes, CancellationToken ct)

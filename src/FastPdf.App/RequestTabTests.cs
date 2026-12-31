@@ -37,6 +37,75 @@ internal sealed partial class MainWindow
             dialog.Close();
             Expect(!await asking && window.CurrentTab == original, "Cancelling a connection did not stop the request.");
 
+            // A local drive can hide a link to a server. Check the session before and after refusing the open.
+            if (OperatingSystem.IsWindows())
+            {
+                var link = Path.Combine(folder, $"{Guid.NewGuid():N}.pdf");
+                try { File.CreateSymbolicLink(link, @"\\unused.invalid\docs\a.pdf"); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    throw new IOException("The connection test requires permission to create a symbolic link.", e);
+                }
+                try
+                {
+                    await RefuseAsync(background: false);
+                    await RefuseAsync(background: true);
+                }
+                finally { File.Delete(link); }
+
+                // Select a local tab while its background path check is pending, then leave it at once.
+                window.OpenFiles([original.Path, last]);
+                var switching = window.Find(last)!;
+                Expect(switching.Loading is null, "The second file was opened before selection.");
+                switching.NeedsConnectionCheck = true; // Also exercise the race if the disk check has already finished.
+                window.SelectTab(switching);
+                window.SelectTab(original);
+                await switching.Loading!.WaitAsync(TimeSpan.FromSeconds(10));
+                Expect(switching.Document is not null && switching.Problem is null && !switching.NeedsConnectionCheck
+                    && window.CurrentTab == original && window.OwnedWindows.Count == 0
+                    && new AppState().Snapshot([original, switching], original).Contains($"tab\t{last}"),
+                    "A quick tab switch blocked a local file or lost it from the session.");
+                await window.CloseTabAsync(switching);
+
+                async Task RefuseAsync(bool background)
+                {
+                    window.OpenRequested(background ? new OpenAction([new(original.Path), new(link), new(last)]) : new OpenAction([new(link)]));
+                    var blocked = window.Find(link)!;
+                    void CheckSelection()
+                    {
+                        var lines = state.Snapshot([original, blocked], blocked);
+                        Expect(state.StartTab == original.Path && !lines.Any(l => l.EndsWith(link, StringComparison.OrdinalIgnoreCase)),
+                            "A pending or refused connection entered the saved session.");
+                    }
+                    CheckSelection();
+                    if (background)
+                    {
+                        var local = window.Find(last)!;
+                        Expect(window.CurrentTab == original && blocked.Loading is null && local.Loading is null,
+                            "A background document started loading.");
+                        await Until(() => !local.NeedsConnectionCheck, "The local tab was not checked.");
+                        var lines = state.Snapshot([original, blocked, local], original);
+                        Expect(lines.Contains($"tab\t{last}") && !state.Tabs.Contains(link) && local.Loading is null && blocked.Loading is null,
+                            "Only the local background tab should be remembered, without opening either document.");
+                        window.SelectTab(blocked);
+                    }
+                    await Until(() => blocked.Problem is not null || window.OwnedWindows.Count != 0, "No question about the link.");
+                    var question = window.OwnedWindows.Single();
+                    Expect(question.Title == "要連線到網路位置嗎？", "The link did not ask about its server.");
+                    CheckSelection();
+                    question.Close();
+                    await blocked.Loading!.WaitAsync(TimeSpan.FromSeconds(10));
+                    Expect(blocked.Document is null && blocked.NeedsConnectionCheck, "The link was not refused.");
+                    CheckSelection();
+                    state.Snapshot([blocked], blocked);
+                    Expect(state.StartTab is null && !state.Tabs.Contains(link), "The refused link would reopen on its own.");
+                    state.Snapshot([original], original);
+                    window.Open(original.Path);
+                    await window.CloseTabAsync(blocked);
+                    if (background) await window.CloseTabAsync(window.Find(last)!);
+                }
+            }
+
             // The drive changed after preloading, and another tab is active. Discard the old document
             // without waiting for a user answer. A cached document may have released its file already.
             var waiting = window.AddTab(first);
@@ -76,7 +145,8 @@ internal sealed partial class MainWindow
             Expect(!jumped, "An earlier search overrode the page in a later request.");
             Expect(!tab.NeedsConnectionCheck, "An approved tab still needs permission.");
             CheckPrivate();
-            window.Open(last);
+            // Selecting a tab is a visit. Opening the file would make it an ordinary tab.
+            window.SelectTab(lazy);
             await CheckPageAsync(lazy, 2);
             CheckPrivate();
             // Ctrl+Tab is a selection too, even if this restored tab shows a previous open error.
@@ -190,6 +260,45 @@ internal sealed partial class MainWindow
             Expect(!tab.IsModified, "The test edit could not be undone.");
             window.Open(original.Path);
             await window.CloseTabAsync(tab);
+
+            // Opened by the user, a temporary visit becomes an ordinary tab. So does it by an ordinary request.
+            foreach (var open in new Action[] { () => window.Open(last), () => window.OpenRequested(new OpenAction([new(last)])) })
+            {
+                var visit = window.OpenRequested(new OpenAction([new(last)], Temporary: true));
+                Expect(visit.Temporary, "A temporary request did not make a temporary tab.");
+                open();
+                Expect(!visit.Temporary, "A file the user opened stayed temporary.");
+                await CheckPageAsync(visit, 0);
+                Expect(session.Snapshot(window._tabs, visit).Contains($"tab\t{last}") && session.CurrentTab == last,
+                    "An ordinary file was not remembered after the path check.");
+                window.Open(original.Path);
+                await window.CloseTabAsync(visit);
+            }
+
+            // A window beside the one that keeps the state reads it, brings back no tabs and writes nothing.
+            var saved = Path.Combine(folder, "second-window-state.txt");
+            string[] written = [$"tab\t{first}", $"current\t{first}", "author\tselftest"];
+            File.WriteAllLines(saved, written);
+            var alone = AppState.Load(alone: true, saved);
+            Expect(alone.Tabs.Count == 0 && alone.StartTab is null && alone.Author == "selftest", "A second window brought back tabs.");
+            alone.Save([original], original);
+            Expect(File.ReadAllLines(saved).SequenceEqual(written), "A second window wrote the state.");
+            using (File.Open(saved, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                var unreadable = AppState.Load(file: saved);
+                Expect(!unreadable.CanSave && unreadable.Tabs.Count == 0, "An unreadable session was writable.");
+                alone = unreadable;
+            }
+            alone.Save([original], original);
+            Expect(File.ReadAllLines(saved).SequenceEqual(written), "An unreadable session was overwritten after the lock cleared.");
+            var many = Enumerable.Range(0, AppState.MaxTabs + 2).Select(i => new DocTab(Path.Combine(folder, $"tab-{i}.pdf"))).ToList();
+            File.WriteAllLines(saved, many.Select(t => $"tab\t{t.Path}").Append($"current\t{many[^1].Path}"));
+            var previous = AppState.Load(file: saved);
+            Expect(previous.Tabs.Count == AppState.MaxTabs && previous.StartTab == many[^1].Path, "The selected tab in an old session was lost.");
+            previous.Save(many, many[^2]);
+            var limit = AppState.Load(file: saved);
+            Expect(limit.Tabs.Count == AppState.MaxTabs && limit.StartTab == many[^2].Path, "The selected tab was past the session limit.");
+            Expect(SafeText.Line("甲\U000E0001\U00020000乙") == "甲 \U00020000乙", "The name filter lost a letter or kept a format character.");
             Expect(window._tabs.Count == count && window.CurrentTab == original, "The original tabs were not preserved.");
         }
 

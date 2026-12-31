@@ -40,12 +40,13 @@ public static class MarkupList
                     .OrderBy(a => a.Annotation.Bounds.Y).ThenBy(a => a.Annotation.Bounds.X)
                     .Select(a => new Markup(page, a.Annotation.Kind, a.Annotation.Color, a.Excerpt, a.Annotation.Contents.Replace("\r\n", "\n").Replace('\r', '\n').Trim(), a.Annotation.Author.Trim())));
             }
-            catch (InvalidOperationException)
+            catch (InvalidOperationException e)
             {
-                // A damaged page has nothing to tell.
+                throw new InvalidOperationException($"第 {page + 1} 頁的標註無法完整讀取，未匯出。", e);
             }
             progress?.Report(page + 1);
         }
+        document.ThrowIfIncomplete();
         return result;
     }
 

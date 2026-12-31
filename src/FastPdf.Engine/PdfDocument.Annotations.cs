@@ -49,6 +49,8 @@ public sealed partial class PdfDocument
     {
         var annotations = new List<PdfAnnotation>();
         var links = new List<PageLink>();
+        var characters = MaxCharsPerPage;
+        var rectangles = MaxObjects;
         var count = Math.Min(Native.FPDFPage_GetAnnotCount(page), MaxAnnotationsPerPage);
         for (var i = 0; i < count; i++)
         {
@@ -67,8 +69,13 @@ public sealed partial class PdfDocument
                     continue;
                 }
                 var kind = KindOf(subtype);
-                annotations.Add(new PdfAnnotation(pageIndex, i, kind, bounds, ReadQuads(page, pageIndex, annot, kind, bounds),
-                    ReadColor(annot), ReadString(annot, "Contents"), ReadString(annot, "T"),
+                var rects = ReadQuads(page, pageIndex, annot, kind, bounds);
+                var contents = ReadString(annot, "Contents");
+                var author = ReadString(annot, "T");
+                characters -= contents.Length + author.Length;
+                rectangles -= rects.Count;
+                if (characters < 0 || rectangles < 0) throw new InvalidOperationException("這一頁的標註內容太多，無法完整讀取。");
+                annotations.Add(new PdfAnnotation(pageIndex, i, kind, bounds, rects, ReadColor(annot), contents, author,
                     ReadString(annot, "NM").StartsWith(OwnPrefix, StringComparison.Ordinal)));
             }
             finally
@@ -184,11 +191,11 @@ public sealed partial class PdfDocument
     /// <summary>Puts a sticky note on the page. The point is where its top left corner goes, in displayed points.</summary>
     public Task<PdfAnnotation> AddNoteAsync(int pageIndex, (double X, double Y) at, string contents, PdfColor color, string author)
     {
-        var size = PageSizes[pageIndex];
-        var x = Math.Clamp(at.X, 0, Math.Max(0, size.Width - NoteSize));
-        var y = Math.Clamp(at.Y, 0, Math.Max(0, size.Height - NoteSize));
         return EditAsync(pageIndex, page =>
         {
+            var size = PageSizes[pageIndex];
+            var x = Math.Clamp(at.X, 0, Math.Max(0, size.Width - NoteSize));
+            var y = Math.Clamp(at.Y, 0, Math.Max(0, size.Height - NoteSize));
             var a = ToPage(page, pageIndex, (x, y));
             var b = ToPage(page, pageIndex, (x + NoteSize, y + NoteSize));
             var bounds = new FsRectF
@@ -214,6 +221,7 @@ public sealed partial class PdfDocument
 
     private PdfAnnotation Create(nint page, int pageIndex, int subtype, List<FsQuad> quads, FsRectF bounds, PdfColor color, string contents, string author, Func<nint, bool>? finish = null)
     {
+        CheckContents(contents);
         var annot = Native.FPDFPage_CreateAnnot(page, subtype);
         if (annot == 0) throw new InvalidOperationException("無法加上標註。");
         int index;
@@ -240,12 +248,17 @@ public sealed partial class PdfDocument
         {
             Native.FPDFPage_CloseAnnot(annot);
         }
-        DrawOnce(page);
-        // On a page with impossible measures, or far too many annotations, the new one could not be shown or removed.
-        if (ReadItems(page, pageIndex).Annotations.FirstOrDefault(a => a.Index == index) is not { } made)
+        PdfAnnotation made;
+        try
         {
-            Native.FPDFPage_RemoveAnnot(page, index);
-            throw new InvalidOperationException("這一頁的內容不正常，無法加上標註。");
+            DrawOnce(page);
+            made = ReadItems(page, pageIndex).Annotations.FirstOrDefault(a => a.Index == index)
+                ?? throw new InvalidOperationException("這一頁的內容不正常，無法加上標註。");
+        }
+        catch
+        {
+            if (Native.FPDFPage_RemoveAnnot(page, index) == 0) RememberFailedChange(pageIndex, form: false);
+            throw;
         }
         Record(new Edit(pageIndex, p => SetDeleted(p, pageIndex, [index], false), p => SetDeleted(p, pageIndex, [index], true)));
         return made;
@@ -296,6 +309,7 @@ public sealed partial class PdfDocument
     public Task SetContentsAsync(PdfAnnotation target, string contents)
     {
         if (!target.Own) throw new InvalidOperationException("這則標註是其他軟體加上的，不能修改。");
+        CheckContents(contents);
         return ChangeAsync(target, (_, annot) => WriteContents(annot, contents), (_, annot) => WriteContents(annot, target.Contents));
     }
 
@@ -309,14 +323,30 @@ public sealed partial class PdfDocument
             });
             DrawOnce(p);
         }
-        Apply(page, change);
+        try
+        {
+            Apply(page, change);
+            // Verify that the whole page remains readable before recording the change.
+            _ = ReadItems(page, target.Page);
+        }
+        catch
+        {
+            try { Apply(page, restore); }
+            catch { RememberFailedChange(target.Page, form: false); }
+            throw;
+        }
         Record(new Edit(target.Page, p => Apply(p, change), p => Apply(p, restore)));
         return true;
     });
 
+    private static void CheckContents(string contents)
+    {
+        if (contents.Length > MaxContents || contents.Contains('\0'))
+            throw new InvalidOperationException($"標註最多 {MaxContents} 個字元，且不能含有空字元。");
+    }
+
     private static bool WriteContents(nint annot, string contents)
     {
-        if (contents.Length > MaxContents) contents = contents[..MaxContents];
         return Native.FPDFAnnot_SetStringValue(annot, "Contents", contents) != 0 &&
                Native.FPDFAnnot_SetStringValue(annot, "M", DateTime.UtcNow.ToString("'D:'yyyyMMddHHmmss'Z'", CultureInfo.InvariantCulture)) != 0;
     }
@@ -406,6 +436,15 @@ public sealed partial class PdfDocument
         return PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => WithPage(pageIndex, work));
     }
 
+    private void RememberFailedChange(int page, bool form)
+    {
+        _editsSaved = _editsWritten = -1;
+        _changes++;
+        if (form) _filledPages.Add(page);
+        else _editedPages.Add(page);
+        ForgetText(page, form);
+    }
+
     private void Record(Edit edit)
     {
         // The saved state can no longer be reached once the edits that led to it are dropped.
@@ -431,8 +470,17 @@ public sealed partial class PdfDocument
             ThrowIfClosed();
             if (next() is not { } edit) return null;
             if (version(edit) is { } other) _version = other;
-            else WithPage(edit.Page, page => { work(edit)!(page); return true; });
+            else
+            {
+                try { WithPage(edit.Page, page => { work(edit)!(page); return true; }); }
+                catch
+                {
+                    RememberFailedChange(edit.Page, edit.AllPages);
+                    throw;
+                }
+            }
             _editsDone += step;
+            if (!edit.AllPages) _editedPages.Add(edit.Page);
             _changes++;
             ForgetText(edit.Page, edit.AllPages);
             return new PageChange(edit.Page, edit.AllPages);

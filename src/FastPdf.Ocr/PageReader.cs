@@ -4,6 +4,9 @@ using Microsoft.ML.OnnxRuntime;
 
 namespace FastPdf.Ocr;
 
+/// <summary>What was read on one page. LeftOut counts lines that were too unsure to keep; Unfinished means there were more lines than are looked for.</summary>
+internal sealed record PageText(IReadOnlyList<ReadLine> Lines, int LeftOut = 0, bool Unfinished = false);
+
 /// <summary>Reads the text in pictures with two small networks from PaddleOCR. Everything happens on this computer.</summary>
 public sealed class PageReader : IDisposable
 {
@@ -55,16 +58,26 @@ public sealed class PageReader : IDisposable
     }
 
     /// <summary>The lines in reading order. Places are in pixels of the picture.</summary>
-    public IReadOnlyList<ReadLine> Read(ColorPicture picture, CancellationToken ct = default)
+    public IReadOnlyList<ReadLine> Read(ColorPicture picture, CancellationToken ct = default) => ReadPage(picture, ct).Lines;
+
+    internal PageText ReadPage(ColorPicture picture, CancellationToken ct = default)
     {
-        var boxes = _finder.Find(picture);
+        var boxes = _finder.Find(picture, out var unfinished);
         ct.ThrowIfCancellationRequested();
-        if (boxes.Count == 0) return [];
+        if (boxes.Count == 0) return new PageText([]);
         var turns = FindDirection(picture, boxes, ct);
-        var read = _reader.Read(picture, boxes.Select(b => b.Turn(turns)).ToArray(), ct)
-            .Where(r => r.Sure >= SureEnough && r.Chars.Any(c => !string.IsNullOrWhiteSpace(c.Text))).ToArray();
+        var (read, leftOut) = Sift(_reader.Read(picture, boxes.Select(b => b.Turn(turns)).ToArray(), ct));
         var traditional = PrefersTraditional(read);
-        return ReadingOrder.Sort(Straighten(read).Select(r => ToLine(r, traditional)).ToArray(), turns);
+        return new PageText(ReadingOrder.Sort(Straighten(read).Select(r => ToLine(r, traditional)).ToArray(), turns), leftOut, unfinished);
+    }
+
+    /// <summary>Keeps the lines that are sure enough, and counts the others that have something to read.</summary>
+    internal static (ReadBox[] Kept, int LeftOut) Sift(ReadBox[] read)
+    {
+        // A box where nothing was recognized is not a line that was lost.
+        var text = read.Where(r => r.Chars.Any(c => !string.IsNullOrWhiteSpace(c.Text))).ToArray();
+        var kept = text.Where(r => r.Sure >= SureEnough).ToArray();
+        return (kept, text.Length - kept.Length);
     }
 
     /// <summary>How many quarter turns the page lies on its side, judged from how well a few lines can be read.</summary>
