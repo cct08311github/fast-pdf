@@ -1,6 +1,6 @@
 # FastPdf 交接
 
-**接力棒：** 可接手｜1.8.2.0 由 `claude/project-thread-fcq655` 併入 `main`（[PR #40](https://github.com/cct08311github/fast-pdf/pull/40)）。下一件工作從最新的 `main` 開新分支。
+**接力棒：** 進行中｜Codex，2027-01-01 12:05（臺北），[登記 8272684445](https://github.com/cct08311github/fast-pdf/issues/59#issuecomment-8272684445)。工作分支 `codex/59-release-fixes`，從 `main` 的 3618345 接手，核對 1.8.2.0 已知問題與回歸測試，暫緩新增功能。
 
 **審查規則（使用者 2026-12-29）：** 最多三輪，只剩低風險時列清單一次決定，合併和發佈前先問。見 [工作方式](workflow.md#審查與交付)。
 
