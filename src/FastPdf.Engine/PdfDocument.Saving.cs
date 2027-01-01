@@ -316,6 +316,11 @@ public sealed partial class PdfDocument
                 throw new FileChangedException();
             }
         }
+        await RemoveBackupAsync(backup).ConfigureAwait(false);
+    }
+
+    internal static async Task RemoveBackupAsync(string backup)
+    {
         for (var attempt = 1; attempt <= 3; attempt++)
         {
             if (TryDelete(backup)) return;

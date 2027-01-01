@@ -454,14 +454,22 @@ internal sealed class PrintWindow : ToolWindow
         ShowWatermark();
     }
 
-    protected override Task RunAsync(CancellationToken ct)
+    protected override async Task RunAsync(CancellationToken ct)
     {
         var ranges = _some.IsChecked == true ? PageRanges.Parse(_text.Text ?? "", _document.PageCount)
             : _one.IsChecked == true ? [new PageRange(_currentPage + 1, _currentPage + 1)] : [new PageRange(1, _document.PageCount)];
+        var watermark = _watermark.IsChecked == true ? _state.Watermark : null;
         if (ranges is null) Tell($"頁碼看不懂，或超出 1 到 {_document.PageCount} 頁。");
-        else if (_watermark.IsChecked == true && _state.Watermark.Problem is { } problem) Tell($"浮水印還沒設定好：{problem}");
-        else Finish(new PrintJob([.. ranges.SelectMany(r => Enumerable.Range(r.First - 1, r.Count))], (PrintScale)_scale.SelectedIndex, _annotations.IsChecked == true,
-            _watermark.IsChecked == true ? _state.Watermark : null, _picture));
-        return Task.CompletedTask;
+        else if (watermark?.Problem is { } problem) Tell($"浮水印還沒設定好：{problem}");
+        else
+        {
+            // Check before asking for a printer. The job keeps the verified picture even if the file changes later.
+            var picture = _picture;
+            if (watermark is { UseImage: true } && picture is null)
+                picture = await Task.Run(() => Watermarks.ReadConfirmed(watermark), ct);
+            ct.ThrowIfCancellationRequested();
+            Finish(new PrintJob([.. ranges.SelectMany(r => Enumerable.Range(r.First - 1, r.Count))], (PrintScale)_scale.SelectedIndex,
+                _annotations.IsChecked == true, watermark, picture));
+        }
     }
 }

@@ -300,17 +300,27 @@ public sealed partial class PdfDocument
         return [.. group.Distinct()];
     }
 
-    public Task SetColorAsync(PdfAnnotation target, PdfColor color)
-    {
-        if (!target.Own || target.Color is not { } old) throw new InvalidOperationException("這則標註是其他軟體加上的，不能修改。");
-        return ChangeAsync(target, (page, annot) => WriteColor(page, annot, color), (page, annot) => WriteColor(page, annot, old));
-    }
+    public Task SetColorAsync(PdfAnnotation target, PdfColor color) => UpdateAnnotationAsync(target, null, color);
 
-    public Task SetContentsAsync(PdfAnnotation target, string contents)
+    public Task SetContentsAsync(PdfAnnotation target, string contents) => UpdateAnnotationAsync(target, contents, null);
+
+    /// <summary>One editor submission is one undo step. A null value leaves that field alone.</summary>
+    public Task UpdateAnnotationAsync(PdfAnnotation target, string? contents, PdfColor? color)
     {
-        if (!target.Own) throw new InvalidOperationException("這則標註是其他軟體加上的，不能修改。");
-        CheckContents(contents);
-        return ChangeAsync(target, (_, annot) => WriteContents(annot, contents), (_, annot) => WriteContents(annot, target.Contents));
+        if (!target.Own || color is not null && target.Color is null)
+            throw new InvalidOperationException("這則標註是其他軟體加上的，不能修改。");
+        if (contents is not null) CheckContents(contents);
+        if (contents is null && color is null) return Task.CompletedTask;
+
+        bool Write(nint page, nint annot, bool restore)
+        {
+            var ok = true;
+            if (color is { } chosen) ok = WriteColor(page, annot, restore ? target.Color!.Value : chosen);
+            // Attempt both fields on rollback, even if the first could not be restored.
+            if (contents is not null) ok &= WriteContents(annot, restore ? target.Contents : contents);
+            return ok;
+        }
+        return ChangeAsync(target, (p, a) => Write(p, a, false), (p, a) => Write(p, a, true));
     }
 
     private Task ChangeAsync(PdfAnnotation target, Func<nint, nint, bool> change, Func<nint, nint, bool> restore) => EditAsync(target.Page, page =>

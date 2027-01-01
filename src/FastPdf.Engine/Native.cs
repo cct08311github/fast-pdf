@@ -218,6 +218,7 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial int FORM_OnLButtonDown(nint form, nint page, int modifier, double x, double y);
     [LibraryImport(Lib)] public static partial int FORM_OnLButtonUp(nint form, nint page, int modifier, double x, double y);
     [LibraryImport(Lib)] public static partial int FORM_SetFocusedAnnot(nint form, nint annot);
+    [LibraryImport(Lib)] public static partial int FORM_OnKeyDown(nint form, nint page, int key, int modifier);
     [LibraryImport(Lib)] public static partial int FORM_SelectAllText(nint form, nint page);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf16)] public static partial void FORM_ReplaceSelection(nint form, nint page, string text);
     [LibraryImport(Lib)] public static partial int FORM_SetIndexSelected(nint form, nint page, int index, int selected);

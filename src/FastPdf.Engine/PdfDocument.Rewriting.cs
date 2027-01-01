@@ -1,8 +1,11 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace FastPdf.Engine;
 
-/// <summary>The instructions of a page. Replacing them, with the help of qpdf, changes nothing else in the file.</summary>
+internal sealed record PageEdit(IReadOnlyList<byte[]> Streams, IReadOnlyList<MarkedPart> Marks);
+
+/// <summary>The instructions of a page, updated together with any affected structure text.</summary>
 /// <param name="Data">All streams of the page, one after the other.</param>
 /// <param name="Ends">Where each stream ends.</param>
 internal sealed record PageInstructions(string File, string Key, string Details, byte[] Data, IReadOnlyList<int> Ends)
@@ -22,12 +25,18 @@ internal sealed record PageInstructions(string File, string Key, string Details,
         return new PageInstructions(file, key, details, data, ends);
     }
 
-    public async Task WriteAsync(Qpdf qpdf, string output, string? password, IReadOnlyList<byte[]> streams, CancellationToken ct)
+    public async Task WriteAsync(Qpdf qpdf, string output, string? password, PageEdit edit, CancellationToken ct)
     {
+        Dictionary<string, JsonObject> structure = [];
+        if (edit.Marks.Any(m => m.Changed || m.RepeatedLayer))
+        {
+            var json = await qpdf.RunAsync(["--json=2", "--json-key=qpdf", "--json-stream-data=none", File], password, ct).ConfigureAwait(false);
+            structure = StructureText.RemoveChanged(json, Key, edit.Marks, ct);
+        }
         var update = $"{output}.json";
         try
         {
-            await System.IO.File.WriteAllBytesAsync(update, MakeUpdate(streams), ct).ConfigureAwait(false);
+            await System.IO.File.WriteAllBytesAsync(update, MakeUpdate(edit.Streams, structure), ct).ConfigureAwait(false);
             await qpdf.RunAsync([File, $"--update-from-json={update}", output], password, ct).ConfigureAwait(false);
         }
         finally
@@ -92,7 +101,7 @@ internal sealed record PageInstructions(string File, string Key, string Details,
         return (data.ToArray(), ends);
     }
 
-    private byte[] MakeUpdate(IReadOnlyList<byte[]> streams)
+    private byte[] MakeUpdate(IReadOnlyList<byte[]> streams, Dictionary<string, JsonObject> structure)
     {
         using var document = JsonDocument.Parse(Details);
         var parts = document.RootElement.GetProperty("qpdf");
@@ -112,6 +121,13 @@ internal sealed record PageInstructions(string File, string Key, string Details,
             writer.WriteNumber("maxobjectid", number + streams.Count);
             writer.WriteEndObject();
             writer.WriteStartObject();
+            foreach (var (key, element) in structure)
+            {
+                writer.WriteStartObject(key);
+                writer.WritePropertyName("value");
+                element.WriteTo(writer);
+                writer.WriteEndObject();
+            }
             writer.WriteStartObject($"obj:{Key}");
             writer.WriteStartObject("value");
             foreach (var item in objects.GetProperty($"obj:{Key}").GetProperty("value").EnumerateObject())

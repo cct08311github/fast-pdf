@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 
@@ -49,7 +50,16 @@ internal static class Dialogs
             buttons.Children.Add(button);
         }
         var panel = new StackPanel { Margin = new Thickness(20), Spacing = 16 };
-        panel.Children.Add(new SelectableTextBlock { Text = text, TextWrapping = TextWrapping.Wrap, MaxWidth = 460 });
+        // Keep the input and choices in view even when there are many reasons to list.
+        var screen = owner.Screens.ScreenFromWindow(owner);
+        panel.Children.Add(new ScrollViewer
+        {
+            MaxHeight = screen is null ? 360 : screen.WorkingArea.Height / screen.Scaling * 0.55,
+            MaxWidth = 460, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, AllowAutoHide = false,
+            IsTabStop = false, Focusable = false,
+            Content = new SelectableTextBlock { Text = text, TextWrapping = TextWrapping.Wrap },
+        });
         if (extra is not null)
         {
             panel.Children.Add(extra);

@@ -50,6 +50,15 @@ public sealed partial class PdfDocument
     /// </summary>
     public async Task CheckReadTextPagesAsync(IReadOnlyList<int> pages, CancellationToken ct = default)
     {
+        var refused = await FindUnsupportedReadTextPagesAsync(pages, ct).ConfigureAwait(false);
+        if (refused.Count == 0) return;
+        var numbers = string.Join("、", PageRanges.Join(refused.Select(p => p + 1)));
+        throw new ContentChangeException($"第 {numbers} 頁的裁切範圍可能造成文字移位，未開始辨識。");
+    }
+
+    /// <summary>Pages whose crop or trim box would move the text. Document-wide errors still stop the whole job.</summary>
+    public async Task<IReadOnlyList<int>> FindUnsupportedReadTextPagesAsync(IReadOnlyList<int> pages, CancellationToken ct = default)
+    {
         var file = TemporaryPath();
         try
         {
@@ -58,7 +67,9 @@ public sealed partial class PdfDocument
                 ThrowIfClosed();
                 WriteTo(file);
             }, ct).ConfigureAwait(false);
-            await CheckOverlayAsync(file, pages.Distinct().Order(), ct).ConfigureAwait(false);
+            var refused = new List<int>();
+            await CheckOverlayAsync(file, pages.Distinct().Order(), ct, refused).ConfigureAwait(false);
+            return refused;
         }
         finally
         {

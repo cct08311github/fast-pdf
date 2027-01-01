@@ -53,6 +53,12 @@ public sealed class WordFixTests
 
     private static string TextOf(byte[] file) => string.Concat(Part(file, "word/document.xml").Descendants(W + "t").Select(t => t.Value));
 
+    private static XElement PropertiesOf(byte[] file, string text)
+    {
+        var runs = Part(file, "word/document.xml").Descendants(W + "r");
+        return Assert.Single(runs, r => r.Element(W + "t")?.Value == text).Element(W + "rPr")!;
+    }
+
     [Fact]
     public Task Text_on_a_picture_in_the_colour_of_the_fill_below_it_is_kept() => WithPdf(OnePage("""
         0.2 0.4 0.6 rg 50 400 500 300 re f
@@ -75,7 +81,45 @@ public sealed class WordFixTests
         0 g 80 560 m 80 640 500 640 500 560 c 500 540 80 540 80 560 c f
         1 g BT /F 14 Tf 140 575 Td (White words on a dark rounded shape) Tj ET
         0 g BT /F 14 Tf 100 250 Td (Ordinary body text) Tj ET
-        """), async doc => Assert.Contains("White words on a dark rounded shape", TextOf((await Convert(doc)).File)));
+        """), async doc =>
+    {
+        var properties = PropertiesOf((await Convert(doc)).File, "White words on a dark rounded shape");
+        Assert.Equal("FFFFFF", (string?)properties.Element(W + "color")?.Attribute(W + "val"));
+        Assert.Equal("000000", (string?)properties.Element(W + "shd")?.Attribute(W + "fill"));
+    });
+
+    [Theory]
+    [InlineData("", "1")]
+    [InlineData("1 g 0 0 612 792 re f", "1")]
+    [InlineData("1 g 0 0 612 792 re f", "0.95")]
+    public Task Light_text_keeps_a_dark_background_when_separated_from_a_picture(string fill, string grey) => WithPdf(OnePage($"""
+        {fill}
+        q 220 0 0 100 80 550 cm /Im Do Q
+        {grey} g BT /F 14 Tf 100 600 Td (Caption on image) Tj ET
+        0 g BT /F 14 Tf 100 250 Td (Ordinary body text) Tj ET
+        """), async doc =>
+    {
+        var file = (await Convert(doc)).File;
+        var properties = PropertiesOf(file, "Caption on image");
+        Assert.Equal("000000", (string?)properties.Element(W + "shd")?.Attribute(W + "fill"));
+        if (grey == "1") Assert.Equal("FFFFFF", (string?)properties.Element(W + "color")?.Attribute(W + "val"));
+        Assert.Null(PropertiesOf(file, "Ordinary body text").Element(W + "shd"));
+    });
+
+    [Fact]
+    public Task Adjacent_white_letters_keep_their_own_backing_colours() => WithPdf(OnePage("""
+        0 0 0.4 rg 90 570 30 60 re f
+        q 100 0 0 60 120 570 cm /Im Do Q
+        1 g BT /F 14 Tf 100 600 Td (ABCD) Tj ET
+        1 g 90 420 300 60 re f
+        1 g BT /F 14 Tf 100 450 Td (White on white) Tj ET
+        """), async doc =>
+    {
+        var file = (await Convert(doc)).File;
+        Assert.Equal("ABCD", TextOf(file));
+        Assert.Equal("000066", (string?)PropertiesOf(file, "AB").Element(W + "shd")?.Attribute(W + "fill"));
+        Assert.Equal("000000", (string?)PropertiesOf(file, "CD").Element(W + "shd")?.Attribute(W + "fill"));
+    });
 
     [Fact]
     public async Task A_page_that_is_too_complex_stops_the_export_instead_of_being_left_empty()

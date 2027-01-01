@@ -53,7 +53,7 @@ internal sealed partial class MainWindow
             return Task.CompletedTask;
         }
         EnsureInbox();
-        if (Inbox is null) return Dialogs.ShowAsync(this, "無法開啟收件匣", "這個視窗無法儲存共用設定，請在原來的視窗開啟收件匣。");
+        if (Inbox is null) return Dialogs.ShowAsync(this, "無法開啟收件匣", _state.LoadWarning ?? "這個視窗無法儲存共用設定，請在原來的視窗開啟收件匣。");
         var window = _inboxWindow = new InboxWindow(Inbox);
         window.Chosen += path => _ = RunSafely(() => OpenNewestAsync(path));
         window.Closed += (_, _) => _inboxWindow = null;

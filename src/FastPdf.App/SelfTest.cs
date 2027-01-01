@@ -150,6 +150,7 @@ internal static class SelfTest
         Expect(search.HitCount == 1, $"The search found {search.HitCount} places: {search.Status}");
         await Picture(window, folder, "search");
         search.Start("");
+        await SearchWindowTests.RunAsync(window);
 
         var range = (await document.SelectTextAsync(0, (72, 136), (400, 136)))!;
         foreach (var kind in new[] { AnnotationKind.Highlight, AnnotationKind.Underline }) await window.MarkAsync(tab, range, kind);
@@ -160,6 +161,7 @@ internal static class SelfTest
         Expect(await window.SaveAsync(tab), "Saving in place failed.");
         var items = await document.GetItemsAsync(0);
         Expect(items.Annotations.Count == 3 && !document.IsModified, "The annotations are not as expected.");
+        await window.CheckAnnotationEditingAsync(items.Annotations);
         window.SetPanel(true, PanelSection.Annotations);
         window.EditAnnotation(tab, items.Annotations[^1]);
         await RequestWindowTests.CancelWhileEditingAsync(window, file);
@@ -203,6 +205,7 @@ internal static class SelfTest
         await Task.Delay(50);
         Expect(broken.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.Contains("沒有完成") == true), "A problem in a tool window is not shown.");
         broken.Close();
+        await MainWindow.BackupNoticeWindowTests.RunAsync(window);
 
         Expect(MainWindow.Tools.IsInstalled, "qpdf is missing.");
         var merged = Path.Combine(folder, "合併.pdf");
@@ -294,7 +297,10 @@ internal static class SelfTest
 
         var total = await Line(document, "total");
         await window.StartEditingAsync(EditTool.Cover);
+        await window.EditAtAsync(tab, 0, Middle(total.Bounds), endedCard: true);
+        Expect(window.OpenCard is null, "A press that finished a card also started a cover.");
         await window.EditAtAsync(tab, 0, Middle(total.Bounds));
+        Expect(window.OpenCard is not null, "A previous press prevented a new cover from opening.");
         Expect(Box(window.OpenCard).Text == total.Text.Trim(), $"Covering \"{total.Text}\" started with \"{Box(window.OpenCard).Text}\".");
         Box(window.OpenCard).Text = "總金額為 98,700 元 Total";
         await Picture(window, folder, "edit-cover");
@@ -339,7 +345,8 @@ internal static class SelfTest
             picture.Save(logo, new PngBitmapEncoderOptions());
         }
         var settings = WatermarkSettings.Default;
-        await window.WatermarkAsync(tab, new WatermarkChoice(settings with { UseImage = true, ImagePath = logo, Size = 0.2, Angle = 20, Opacity = 0.4, Place = MarkPlace.Tiled }, [0]));
+        var shown = Watermarks.ReadImage(logo);
+        await window.WatermarkAsync(tab, new WatermarkChoice(settings with { UseImage = true, ImagePath = logo, Size = 0.2, Angle = 20, Opacity = 0.4, Place = MarkPlace.Tiled }, [0], shown));
         await window.WatermarkAsync(tab, new WatermarkChoice(settings with { Text = "機密 CONFIDENTIAL", Color = new PdfColor(200, 0, 0), Under = true }, [0]));
         Expect(await window.SaveAsync(tab), "Saving the file with watermarks failed.");
         await Picture(window, folder, "watermarks");
@@ -351,7 +358,6 @@ internal static class SelfTest
             choose.Close();
         }
         // What was shown is used, also when the file is gone by now.
-        var shown = Watermarks.ReadImage(logo);
         var gone = settings with { UseImage = true, ImagePath = Path.Combine(folder, "gone.png") };
         await window.WatermarkAsync(tab, new WatermarkChoice(gone, [0], shown));
         Expect(await window.SaveAsync(tab), "Saving the file with a remembered picture failed.");
@@ -360,6 +366,7 @@ internal static class SelfTest
         Directory.CreateDirectory(kept);
         await Batch.RunAsync([document.FilePath], BatchWork.Watermark, gone, kept, (_, status) => statuses.Add(status), CancellationToken.None, _ => Task.CompletedTask, shown);
         Expect(statuses[^1].State == BatchState.Done, $"The batch did not use the picture it was given: {statuses[^1].Text}");
+        await WatermarkTests.RunAsync(window, document, folder, logo);
 
         tab = await Take("form.pdf");
         document = tab.Document!;
@@ -434,6 +441,7 @@ internal static class SelfTest
         choose.Close();
         store = StampStore.Load(kept);
         Expect(store.Stamps is [{ Text: null }, { Text: not null }, { Text.Shape: StampShape.Round }], "The stamps were not kept.");
+        await TryPartialStampList(window, document, kept, malformed, store);
         var signature = store.Picture(store.Stamps[0]);
         var keptStamp = store.Stamps[0];
         using (var held = new FileStream(Path.Combine(kept, keptStamp.Id + ".stamp"), FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -477,10 +485,64 @@ internal static class SelfTest
         await Picture(window, folder, "stamped");
     }
 
+    private static async Task TryPartialStampList(MainWindow window, PdfDocument document, string kept, string folder, StampStore original)
+    {
+        var rows = File.ReadAllLines(Path.Combine(kept, "stamps.txt"));
+        var name = original.Stamps[0].Id + ".stamp";
+        var picture = File.ReadAllBytes(Path.Combine(kept, name));
+        var copy = Path.Combine(folder, name);
+        File.WriteAllBytes(copy, picture);
+        var list = Path.Combine(folder, "stamps.txt");
+        var utf8 = System.Text.Encoding.UTF8;
+        byte[][] damaged = [utf8.GetBytes(rows[0]), [.. utf8.GetBytes($"{Guid.NewGuid():N}\t3\t"), 0xff], "bad row"u8.ToArray()];
+        foreach (var bad in damaged)
+        {
+            byte[] contents = [.. utf8.Preamble, .. utf8.GetBytes(rows[0] + "\r\n"), .. bad, .. utf8.GetBytes($"\r\n{rows[1]}\r\n{rows[2]}")];
+            File.WriteAllBytes(list, contents);
+            var partial = StampStore.Load(folder);
+            Expect(partial.Stamps.SequenceEqual(original.Stamps), "A damaged row hid a good stamp or appeared in the list.");
+            Refuses(() => partial.Remove(partial.Stamps[0]));
+            Refuses(() => partial.Resize(partial.Stamps[1], 5));
+            Refuses(() => partial.Add("copy", 3, partial.Stamps[1].Text!));
+            Expect(partial.Stamps.SequenceEqual(original.Stamps) && File.ReadAllBytes(list).SequenceEqual(contents)
+                && File.ReadAllBytes(copy).SequenceEqual(picture), "Changing a partial stamp list lost data.");
+        }
+
+        var before = File.ReadAllBytes(list);
+        var store = StampStore.Load(folder);
+        var image = store.Picture(store.Stamps[0]);
+        Refuses(() => store.Add("copy", 3, image));
+        var choose = new StampWindow(document, store);
+        var result = choose.ShowDialog<StampJob?>(window);
+        try
+        {
+            await Until(() => choose.GetVisualDescendants().OfType<Slider>().Any(), "The stamp selector did not open.");
+            var controls = choose.GetVisualDescendants().ToList();
+            Expect(controls.OfType<TextBlock>().Any(t => t.IsVisible && t.Text?.Contains("唯讀") == true)
+                && !controls.OfType<Button>().Single(b => Equals(b.Content, "移除")).IsEffectivelyEnabled,
+                "The partial stamp list did not indicate that it was read-only.");
+            controls.OfType<Slider>().Single().Value = 4;
+            controls.OfType<Button>().Single(b => b.Classes.Contains("primary")).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            var job = await result.WaitAsync(TimeSpan.FromSeconds(5));
+            Expect(job is not null && Math.Abs(job.Width - 4 * 72 / 2.54) < 0.01, "A readable stamp could not be used at the chosen width.");
+        }
+        finally { if (choose.IsVisible) choose.Close(); }
+        Expect(File.ReadAllBytes(list).SequenceEqual(before) && File.ReadAllBytes(copy).SequenceEqual(picture)
+            && Directory.GetFiles(folder, "*.stamp").Length == 1, "Using a stamp changed the damaged list or its pictures.");
+
+        static void Refuses(Action change)
+        {
+            try { change(); }
+            catch (InvalidOperationException) { return; }
+            throw new InvalidOperationException("A damaged stamp list allowed changes.");
+        }
+    }
+
     /// <summary>Reads a scan, finds its text, and makes a Word document out of it.</summary>
     private static async Task<string> TryReading(MainWindow window, string folder, string fixtures)
     {
         Expect(FastPdf.Ocr.PageReader.IsInstalled, "The files for reading scans are missing.");
+        await ReadScansWindowTests.RunAsync(window);
         var path = Path.Combine(folder, "scan.pdf");
         File.Copy(Path.Combine(fixtures, "scan-new.pdf"), path, overwrite: true);
         window.Open(path);
@@ -543,6 +605,7 @@ internal static class SelfTest
     /// <summary>Marks parts, makes the new file without them, and looks for the rest of the text in the whole folder.</summary>
     private static async Task TryCompare(MainWindow window, string folder, string fixtures)
     {
+        CompareWindowTests.CheckPageLocations();
         var compare = new CompareWindow(null, [Path.Combine(fixtures, "features.pdf"), Path.Combine(fixtures, "A.pdf")], _ => false);
         compare.Show(window);
         await Picture(compare, folder, "compare-empty");
@@ -713,6 +776,7 @@ internal static class SelfTest
         var spot = hit.Rects[0];
         await window.MarkAtAsync(tab, 0, new Point(spot.X + spot.Width / 2, spot.Y + spot.Height / 2));
         Expect(tab.Marks.Count == 1, "The line was not marked.");
+        await MainWindow.CleanNoticeWindowTests.RunAsync(window);
         await Picture(window, folder, "redaction-marks");
 
         var data = new PersonalDataWindow(document, tab.Marks);

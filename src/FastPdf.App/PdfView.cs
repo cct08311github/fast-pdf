@@ -68,6 +68,7 @@ internal sealed partial class PdfView : Control
     private bool _placingNote;
 
     private Point _pressedAt;
+    private (PdfAnnotation Item, int Version)? _pressedAnnotation;
     private bool _dragging;
     private (int Page, Point Point)? _dragFrom;
     private (int Page, Point Point)? _dragTo;
@@ -83,8 +84,8 @@ internal sealed partial class PdfView : Control
     /// <summary>The user finished selecting text with the mouse.</summary>
     public event Action<TextRange>? TextSelected;
 
-    /// <summary>The user clicked an annotation, a link, or the place for a note.</summary>
-    public event Action<PdfAnnotation>? AnnotationClicked;
+    /// <summary>An annotation click. Reload it if the page changed between press and release.</summary>
+    public event Action<PdfAnnotation, bool>? AnnotationClicked;
     public event Action<PageLink>? LinkClicked;
     public event Action<int, Point>? NotePlaced;
 
@@ -647,13 +648,19 @@ internal sealed partial class PdfView : Control
     {
         base.OnPointerPressed(e);
         // Pressed closes an open card, and with it the frame that this drag may take hold of.
-        var grip = GripAt(e.GetPosition(this));
+        var at = e.GetPosition(this);
+        var grip = GripAt(at);
+        var left = e.GetCurrentPoint(this).Properties.IsLeftButtonPressed;
+        var from = ToPage(at);
+        // Submitting the previous card can clear the clickable items before the mouse is released.
+        _pressedAnnotation = left && _editTool == EditTool.None && !_placingNote && AnnotationAt(from.Page, from.Point) is { } hit
+            ? (hit, _itemsVersion) : null;
         Pressed?.Invoke();
         Focus();
-        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
-        _pressedAt = e.GetPosition(this);
+        if (!left) return;
+        _pressedAt = at;
         _dragging = false;
-        _dragFrom = ToPage(_pressedAt);
+        _dragFrom = from;
         _dragTo = null;
         _selection = null;
         _grip = grip;
@@ -696,7 +703,8 @@ internal sealed partial class PdfView : Control
     {
         base.OnPointerReleased(e);
         if (_dragFrom is not { } from || e.InitialPressMouseButton != MouseButton.Left) return;
-        var to = _dragTo;
+        var (to, hit) = (_dragTo, _pressedAnnotation);
+        _pressedAnnotation = null;
         _dragFrom = _dragTo = null;
         // Letting the mouse go also tells OnPointerCaptureLost, which takes an unfinished drag back.
         var (grip, band) = (_grip, _band);
@@ -715,7 +723,8 @@ internal sealed partial class PdfView : Control
         }
         if (to is null)
         {
-            if (AnnotationAt(from.Page, from.Point) is { } annotation) AnnotationClicked?.Invoke(annotation);
+            if (hit is { } pressed && pressed.Version != _itemsVersion) AnnotationClicked?.Invoke(pressed.Item, true);
+            else if (AnnotationAt(from.Page, from.Point) is { } annotation) AnnotationClicked?.Invoke(annotation, false);
             else if (FieldAt(from.Page, from.Point) is { } field) FieldClicked?.Invoke(field);
             else if (LinkAt(from.Page, from.Point) is { } link) LinkClicked?.Invoke(link);
             return;
@@ -729,6 +738,7 @@ internal sealed partial class PdfView : Control
     protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
     {
         base.OnPointerCaptureLost(e);
+        _pressedAnnotation = null;
         _dragFrom = _dragTo = null;
         _band = null;
         if (_grip is not { } grip) return;

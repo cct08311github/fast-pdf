@@ -48,8 +48,11 @@ internal sealed class MarkupWindow : ToolWindow
         var name = Path.GetFileNameWithoutExtension(_document.FilePath);
         if (await MainWindow.AskNewFileAsync(this, "匯出的檔案要存在哪裡", $"{name} 重點整理", _document.FilePath, word ? WordFiles : ExcelFiles) is not { } path) return;
         var note = await SaveAsync(marks, name, path, word, ct, _document);
-        Finish(new WordFile(path, $"{SafeText.FileName(path)}，共 {marks.Count} 筆標註。{(note is null ? "" : $"\n\n{note}")}"));
+        Finish(new WordFile(path, Describe(path, marks.Count, note)));
     }
+
+    internal static string Describe(string path, int count, string? note) =>
+        $"{SafeText.FileName(path)}，共 {count} 筆標註。{(note is null ? "" : $"\n\n{note}")}";
 
     /// <summary>Writes beside the target first, so that a failure leaves nothing behind and replaces nothing.</summary>
     public static async Task<string?> SaveAsync(IReadOnlyList<Markup> marks, string name, string path, bool word, CancellationToken ct, PdfDocument? document = null)

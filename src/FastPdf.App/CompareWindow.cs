@@ -525,7 +525,7 @@ internal sealed class CompareWindow : Window
         }
     }
 
-    private Control RowOf(Difference d)
+    internal static Control RowOf(Difference d)
     {
         var color = new ImmutableSolidColorBrush(Look.ColorOf(d.Kind));
         var where = (d.Old.Count > 0 && d.Kind != DifferenceKind.Added, d.New.Count > 0 && d.Kind != DifferenceKind.Removed) switch
@@ -533,7 +533,8 @@ internal sealed class CompareWindow : Window
             (true, true) when d.Old[0].Page == d.New[0].Page => $"第 {d.Old[0].Page + 1} 頁",
             (true, true) => $"舊版第 {d.Old[0].Page + 1} 頁，新版第 {d.New[0].Page + 1} 頁",
             (true, false) => $"舊版第 {d.Old[0].Page + 1} 頁",
-            _ => $"新版第 {d.New[0].Page + 1} 頁",
+            (false, true) => $"新版第 {d.New[0].Page + 1} 頁",
+            _ => d.Kind == DifferenceKind.Added ? "新版多 1 頁" : "新版少 1 頁",
         };
         if (d.IsEdge) where += "，頁首頁尾";
         var head = new StackPanel
@@ -546,7 +547,11 @@ internal sealed class CompareWindow : Window
             },
         };
         var text = new TextBlock { TextWrapping = TextWrapping.Wrap, MaxLines = 5, TextTrimming = TextTrimming.CharacterEllipsis };
-        if (d.IsPicture) text.Text = d.Kind switch { DifferenceKind.Added => "整頁是新增的", DifferenceKind.Removed => "整頁被刪除", _ => "畫面有不同" };
+        if (d.IsTextPage && d.Old.Count == 0 && d.New.Count == 0)
+            text.Text = d.Kind == DifferenceKind.Added
+                ? "多頁的比對文字相同，無法確定新增的是哪一頁。"
+                : "多頁的比對文字相同，無法確定刪除的是哪一頁。";
+        else if (d.IsPicture || d.IsTextPage) text.Text = d.Kind switch { DifferenceKind.Added => "整頁是新增的", DifferenceKind.Removed => "整頁被刪除", _ => "畫面有不同" };
         else
         {
             text.Inlines = [];
