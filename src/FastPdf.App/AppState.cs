@@ -21,6 +21,7 @@ internal sealed class AppState
     /// <summary>Where this state is saved. Null when it must not be.</summary>
     private string? _file = FilePath;
     public bool CanSave => _file is not null;
+    public string? LoadWarning { get; private init; }
 
     public List<string> Tabs { get; private set; } = [];
     public string? CurrentTab { get; private set; }
@@ -83,7 +84,11 @@ internal sealed class AppState
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             // Do not replace an unreadable session with an empty or partly read one.
-            state = new AppState { _file = null };
+            state = new AppState
+            {
+                _file = null,
+                LoadWarning = alone ? null : "無法讀取 state.txt。本次不會儲存設定與頁籤，文件收件匣也已停用。請確認檔案可讀後重新啟動 FastPdf。",
+            };
         }
         if (alone) (state.Tabs, state.CurrentTab, state._file) = ([], null, null);
         return state;
@@ -115,6 +120,9 @@ internal sealed class AppState
                 Number(size, 0.02, 1) is { } part && Number(opacity, 0.02, 1) is { } strength && Number(angle, -180, 180) is { } degrees &&
                 ColorOf(value) is { } color && Enum.TryParse<MarkPlace>(place, out var where) && Enum.IsDefined(where):
                 Watermark = new WatermarkSettings(useImage == "1", text, image, part, strength, degrees, color, where, under == "1");
+                break;
+            case ["watermark-sha256", { Length: 64 } hash] when Watermark.UseImage && hash.All(char.IsAsciiHexDigit):
+                Watermark = Watermark with { ImageHash = hash };
                 break;
             case ["seen", var position, var zoom, var turns, { Length: > 0 } path] when
                 double.TryParse(position, NumberStyles.Float, CultureInfo.InvariantCulture, out var p) && p is >= 0 and < int.MaxValue &&
@@ -156,6 +164,7 @@ internal sealed class AppState
         lines.Add(string.Create(CultureInfo.InvariantCulture, $"text\t{Text.Size:0.#}\t{Write(Text.Color)}\t{(Text.Bold ? 1 : 0)}"));
         var w = Watermark;
         lines.Add(string.Create(CultureInfo.InvariantCulture, $"watermark\t{(w.UseImage ? 1 : 0)}\t{w.Size:0.###}\t{w.Opacity:0.###}\t{w.Angle:0.#}\t{Write(w.Color)}\t{w.Place}\t{(w.Under ? 1 : 0)}\t{SafeText.Line(w.Text)}\t{w.ImagePath}"));
+        if (w.UseImage && w.ImageHash is { } hash) lines.Add($"watermark-sha256\t{hash}");
         var saved = Tabs.Take(MaxTabs).ToList();
         if (Tabs.Count > MaxTabs && CurrentTab is not null && !saved.Contains(CurrentTab, StringComparer.OrdinalIgnoreCase))
             saved[^1] = CurrentTab;

@@ -88,16 +88,32 @@ internal sealed class ReadScansWindow : ToolWindow
             if (done.Count > 0 && !await Dialogs.ConfirmAsync(this, "這些頁面已經有文字", $"第 {WordWindow.Names(done)} 頁已經有文字。再辨識一次，搜尋時同一個地方可能會找到兩次。", "仍要辨識", "取消")) return;
             pages = chosen;
         }
-        Tell($"準備中，共 {pages.Count} 頁…");
+        var total = pages.Count;
+        Tell($"準備中，共 {total} 頁…");
         var clock = new Stopwatch();
         // The first page takes longer, so the time left is counted from the second one.
         var progress = new Progress<int>(n =>
         {
-            if (n == pages.Count) Tell("正在把文字放進檔案…");
-            else Tell($"已辨識 {n} / {pages.Count} 頁{(n > 1 ? $"，大約還要 {Left(clock.Elapsed / (n - 1) * (pages.Count - n))}" : "")}");
+            if (n == total) Tell("正在把文字放進檔案…");
+            else Tell($"已辨識 {n} / {total} 頁{(n > 1 ? $"，大約還要 {Left(clock.Elapsed / (n - 1) * (total - n))}" : "")}");
             clock.Start();
         });
-        Finish(await DocumentReader.ReadAsync(_document, pages, progress, ct));
+        Finish(await DocumentReader.ReadAsync(_document, pages, progress, ConfirmSkip, ct));
+
+        async Task<bool> ConfirmSkip(IReadOnlyList<int> refused, int remaining)
+        {
+            var numbers = string.Join("、", PageRanges.Join(refused.Select(p => p + 1)));
+            var why = $"第 {numbers} 頁的裁切範圍可能造成文字移位。";
+            if (remaining == 0)
+            {
+                await Dialogs.ShowAsync(this, "沒有可辨識的頁面", why + "所選頁面都無法辨識，檔案沒有改變。");
+                return false;
+            }
+            if (!await Dialogs.ConfirmAsync(this, "部分頁面無法辨識", why + $"要略過這些頁面，繼續辨識其餘 {remaining} 頁嗎？", "略過並繼續", "取消")) return false;
+            total = remaining;
+            Tell($"準備中，共 {total} 頁…");
+            return true;
+        }
     }
 
     private static string Left(TimeSpan time) => time.TotalSeconds < 60 ? $"{Math.Max(1, (int)time.TotalSeconds)} 秒" : $"{(int)Math.Ceiling(time.TotalMinutes)} 分鐘";

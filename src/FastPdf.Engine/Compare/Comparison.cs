@@ -16,6 +16,9 @@ public sealed record Difference(DifferenceKind Kind, string OldText, string NewT
 
     /// <summary>Text that repeats at the top or bottom of the pages. Shown at its first place.</summary>
     public bool IsEdge { get; init; }
+
+    /// <summary>A whole text page. Neither side has a place when identical pages cannot be told apart.</summary>
+    public bool IsTextPage { get; init; }
 }
 
 /// <summary>What differs, in the order of the new document, and which pages had no text to compare.</summary>
@@ -59,6 +62,8 @@ public static class Comparison
         public List<(int Page, int Index)> Words { get; } = [];
         public int[] Ids { get; set; } = [];
         public int[] Boundary { get; set; } = [];
+        public int[] Starts { get; } = new int[document.PageCount + 1];
+        public ReadOnlySpan<int> Body(int page) => Ids.AsSpan(Starts[page]..Starts[page + 1]);
         public PageWord this[int at] => Pages[Words[at].Page].Words[Words[at].Index];
         public int[] WithoutText => [.. Enumerable.Range(0, Pages.Count).Where(p => Pages[p].Words.Count == 0)];
     }
@@ -83,12 +88,13 @@ public static class Comparison
         if (asPictures) foreach (var page in a.Pages.Concat(b.Pages)) page.Clear();
         var hasText = a.Pages.Concat(b.Pages).Any(page => page.Words.Count > 0);
 
-        var (hunks, edges) = await Task.Run(() =>
+        var (hunks, wholePage, edges) = await Task.Run(() =>
         {
             var ids = new Dictionary<string, int>();
             var (first, second) = PageEdges.Find((a.Pages, old.PageSizes), (b.Pages, @new.PageSizes), ct);
             foreach (var (side, skip) in new[] { (a, first.Skip), (b, second.Skip) }) Prepare(side, skip, ids);
-            return (Differ.Compare(a.Ids, b.Ids, (isNew, at) => (isNew ? b : a).Boundary[at], ct), PairEdges(first.Edges, second.Edges));
+            var (changes, page) = CompareText(a, b, ct);
+            return (changes, page, PairEdges(first.Edges, second.Edges));
         }, ct).ConfigureAwait(false);
 
         var shown = edges.Take(MostDifferences).ToList();
@@ -99,6 +105,7 @@ public static class Comparison
             oldEdges[i].Text, newEdges[i].Text, oldEdges[i].Places, newEdges[i].Places) { IsEdge = true })];
         var (text, moreText) = await LocateAsync(a, b, hunks, MostDifferences - found.Count, ct).ConfigureAwait(false);
         found.AddRange(text);
+        if (wholePage is not null) found.Add(wholePage);
         progress?.Report(0.6);
 
         found.AddRange(await ComparePicturesAsync(old, a.WithoutText, @new, b.WithoutText, progress, ct).ConfigureAwait(false));
@@ -158,9 +165,54 @@ public static class Comparison
                 side.Words.Add((p, i));
                 numbers.Add(Id(ids, words[i].Text));
             }
+            side.Starts[p + 1] = numbers.Count;
         }
         boundary.Add(3);
         (side.Ids, side.Boundary) = ([.. numbers], [.. boundary]);
+    }
+
+    /// <summary>Keep a single extra page together when its neighbours match. Reflow still uses the continuous text.</summary>
+    private static (List<Hunk> Hunks, Difference? Page) CompareText(Side a, Side b, CancellationToken ct)
+    {
+        var added = b.Pages.Count > a.Pages.Count;
+        var (shorter, longer) = added ? (a, b) : (b, a);
+        var count = shorter.Pages.Count;
+        if (longer.Pages.Count == count + 1 && a.Pages.All(p => p.Words.Count > 0) && b.Pages.All(p => p.Words.Count > 0))
+        {
+            var (first, last) = Candidates((i, j) => shorter.Body(i).SequenceEqual(longer.Body(j)));
+            if (first < last)
+            {
+                // Retained labels can identify a gap (1, 3 vs 1, 2, 3). An unbroken prefix
+                // (1, 2 vs 1, 2, 3) also fits renumbering after an insertion anywhere.
+                var (from, to) = Candidates((i, j) => shorter.Pages[i].Words.Select(w => w.Text)
+                    .SequenceEqual(longer.Pages[j].Words.Select(w => w.Text)));
+                if (from == to && from >= first && to <= last && from < count) first = last = from;
+            }
+            if (first == last && !longer.Body(first).IsEmpty)
+            {
+                var (at, from, to) = (shorter.Starts[first], longer.Starts[first], longer.Starts[first + 1]);
+                return ([added ? new Hunk(at, at, from, to) : new Hunk(from, to, at, at)], null);
+            }
+            if (first <= last)
+            {
+                // Even a page containing only a repeated heading counts. Do not
+                // mark either document when several positions are possible.
+                DifferencePlace[] places = first == last ? [new(first, [])] : [];
+                return ([], new Difference(added ? DifferenceKind.Added : DifferenceKind.Removed,
+                    "", "", added ? [] : places, added ? places : []) { IsTextPage = true });
+            }
+        }
+        return (Differ.Compare(a.Ids, b.Ids, (isNew, at) => (isNew ? b : a).Boundary[at], ct), null);
+
+        // A candidate must leave a matching prefix and a matching suffix. The
+        // scans may overlap, in which case more than one page fits.
+        (int First, int Last) Candidates(Func<int, int, bool> same)
+        {
+            int first = count, last = 0;
+            while (last < count && same(last, last)) { ct.ThrowIfCancellationRequested(); last++; }
+            while (first > 0 && same(first - 1, first)) { ct.ThrowIfCancellationRequested(); first--; }
+            return (first, last);
+        }
     }
 
     /// <summary>The text and place of each repeating line. Nothing for a missing one.</summary>

@@ -45,8 +45,7 @@ internal static class Fonts
             }
             foreach (var rune in text.EnumerateRunes())
             {
-                // Marks that only choose a variant of the character before them.
-                if (rune.Value is >= 0xFE00 and <= 0xFE0F or 0x200B or 0x200D) continue;
+                FontRun.CheckCharacter(rune);
                 var character = Rune.IsControl(rune) ? ' ' : rune.Value;
                 // A space goes with whatever comes before it.
                 if (face is null || character != ' ' && !ReferenceEquals(face, FaceFor(character, wanted, bold)))

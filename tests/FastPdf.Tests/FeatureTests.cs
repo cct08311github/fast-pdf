@@ -192,6 +192,44 @@ public sealed class FeatureTests : IDisposable
         await last.CloseAsync();
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task A_note_edited_in_one_card_is_undone_and_redone_in_one_step(int page)
+    {
+        var doc = await Open("features.pdf");
+        async Task CheckNote(PdfDocument document, string text, PdfColor color)
+        {
+            var note = (await document.GetItemsAsync(page)).Annotations.Single(a => a.Kind == AnnotationKind.Note && a.Own);
+            Assert.Equal((text, (PdfColor?)color), (note.Contents, note.Color));
+        }
+
+        try
+        {
+            var note = await doc.AddNoteAsync(page, (300, 300), "原文", Yellow, "測試");
+            await doc.SaveAsync();
+            await Assert.ThrowsAsync<InvalidOperationException>(() => doc.UpdateAnnotationAsync(note, "bad\0text", Green));
+            await CheckNote(doc, "原文", Yellow);
+            Assert.False(doc.IsModified);
+
+            await doc.UpdateAnnotationAsync(note, "修改", Green);
+            await CheckNote(doc, "修改", Green);
+            Assert.True(doc.IsModified);
+            Assert.Equal(new PageChange(page, false), await doc.UndoAsync());
+            await CheckNote(doc, "原文", Yellow);
+            Assert.False(doc.IsModified);
+            Assert.Equal(new PageChange(page, false), await doc.RedoAsync());
+            await CheckNote(doc, "修改", Green);
+            Assert.False(doc.CanRedo);
+            await doc.SaveAsync();
+        }
+        finally { await doc.CloseAsync(); }
+
+        var again = await PdfDocument.OpenAsync(doc.FilePath);
+        try { await CheckNote(again, "修改", Green); }
+        finally { await again.CloseAsync(); }
+    }
+
     private static bool HasPlainText(byte[] bytes, string text)
     {
         var wide = Encoding.BigEndianUnicode.GetBytes(text);
@@ -209,6 +247,7 @@ public sealed class FeatureTests : IDisposable
         var other = (await doc.GetItemsAsync(1)).Annotations.First(a => a.Kind == AnnotationKind.Highlight);
         Assert.Equal((false, "外部註解", "別人"), (other.Own, other.Contents, other.Author));
         await Assert.ThrowsAsync<InvalidOperationException>(() => doc.SetContentsAsync(other, "x"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => doc.UpdateAnnotationAsync(other, "x", Green));
         await doc.DeleteAsync(other);
         var note = await doc.AddNoteAsync(0, (10, 10), "SECRETNOTE", Yellow, "a");
         await doc.DeleteAsync(note);

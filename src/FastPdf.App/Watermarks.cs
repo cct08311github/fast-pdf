@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using FastPdf.Engine;
 using SkiaSharp;
 
@@ -9,6 +10,9 @@ internal enum MarkPlace { Center, Tiled, TopLeft, TopRight, BottomLeft, BottomRi
 internal sealed record WatermarkSettings(bool UseImage, string Text, string ImagePath, double Size, double Opacity, double Angle, PdfColor Color, MarkPlace Place, bool Under)
 {
     public static WatermarkSettings Default { get; } = new(false, "機密", "", 0.55, 0.2, 45, new PdfColor(128, 128, 128), MarkPlace.Center, false);
+
+    /// <summary>SHA-256 of the file shown in the preview. Older settings only have the path.</summary>
+    public string? ImageHash { get; init; }
 
     /// <summary>What is missing before it can be used, or null.</summary>
     public string? Problem => UseImage ? (ImagePath.Length == 0 ? "請先選擇圖片。" : null) : string.IsNullOrWhiteSpace(Text) ? "請輸入浮水印文字。" : null;
@@ -24,7 +28,7 @@ internal static class Watermarks
     public static Func<PageSize, IReadOnlyList<WatermarkMark>> Prepare(WatermarkSettings settings, WatermarkImage? image = null)
     {
         if (settings.Problem is { } problem) throw new InvalidOperationException(problem);
-        if (settings.UseImage) image ??= ReadImage(settings.ImagePath);
+        if (settings.UseImage) image ??= ReadConfirmed(settings);
         else image = null;
         var runs = settings.UseImage ? [] : Fonts.Choose(settings.Text.Trim(), "", true, false);
         return page => Place(settings, runs, image, page);
@@ -84,17 +88,35 @@ internal static class Watermarks
         }
     }
 
-    /// <summary>Reads a picture file and makes it smaller when it has far more detail than a page needs.</summary>
-    public static WatermarkImage ReadImage(string path)
+    public static WatermarkImage ReadConfirmed(WatermarkSettings settings)
+    {
+        if (settings.ImageHash is null) throw new InvalidOperationException("請先在浮水印設定中重新預覽並確認圖片。");
+        return ReadWatermark(settings.ImagePath, settings.ImageHash).Image;
+    }
+
+    /// <summary>Compare and decode the same bytes. The file may change even while the preview is open.</summary>
+    public static (WatermarkImage Image, string Hash) ReadWatermark(string path, string? expectedHash = null)
+    {
+        var bytes = ReadFile(path);
+        var hash = Convert.ToHexString(SHA256.HashData(bytes));
+        if (expectedHash is not null && !string.Equals(hash, expectedHash, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("浮水印圖片已變更，請在浮水印設定中重新預覽並確認。");
+        return (ReadImage(bytes), hash);
+    }
+
+    public static WatermarkImage ReadImage(string path) => ReadImage(ReadFile(path));
+
+    private static byte[] ReadFile(string path)
     {
         // One look at the file, because someone else could change it between two.
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (file.Length > MaxImageFile) throw new InvalidOperationException("圖片檔案太大，請改用較小的圖片。");
         var bytes = new byte[file.Length];
         file.ReadExactly(bytes);
-        return ReadImage(bytes);
+        return bytes;
     }
 
+    /// <summary>Reads a picture file and makes it smaller when it has far more detail than a page needs.</summary>
     public static WatermarkImage ReadImage(byte[] file)
     {
         const string problem = "這個檔案不是可用的圖片，請改用 PNG 或 JPG。";

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Text;
 using FastPdf.Engine;
 using SkiaSharp;
 
@@ -19,6 +20,8 @@ internal sealed record Stamp(string Id, string Name, double Width, StampText? Te
 internal sealed partial class StampStore(string folder)
 {
     private const int Most = 100;
+    // SafeText.Line never writes this control character. Keep decoding after a bad byte, but reject its whole row.
+    private const char BadByte = '\u0001';
 
     public static string DefaultFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FastPdf", "stamps");
 
@@ -26,6 +29,7 @@ internal sealed partial class StampStore(string folder)
     private string PicturePath(string id) => Path.Combine(folder, $"{id}.stamp");
 
     public List<Stamp> Stamps { get; } = [];
+    public bool IsReadOnly { get; private set; }
 
     private string[] _snapshot = [];
 
@@ -36,10 +40,15 @@ internal sealed partial class StampStore(string folder)
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var line in store._snapshot)
         {
-            if (Read(line.Split('\t')) is not { } stamp || !ids.Add(stamp.Id))
-                throw new InvalidOperationException("印章清單不完整，已保留原檔。請先確認清單內容。");
+            if (line.Contains(BadByte) || Read(line.Split('\t')) is not { } stamp || !ids.Add(stamp.Id))
+            {
+                store.IsReadOnly = true;
+                continue;
+            }
             store.Stamps.Add(stamp);
         }
+        if (store.IsReadOnly && store.Stamps.Count == 0)
+            throw new InvalidOperationException("印章清單不完整，已保留原檔。請先確認清單內容。");
         return store;
     }
 
@@ -49,7 +58,9 @@ internal sealed partial class StampStore(string folder)
         {
             using var source = new FileStream(ListPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             if (source.Length > 1_048_576) throw new InvalidOperationException("印章清單過大，已保留原檔。");
-            using var reader = new StreamReader(source, new System.Text.UTF8Encoding(false, true));
+            var utf8 = (Encoding)Encoding.UTF8.Clone();
+            utf8.DecoderFallback = new DecoderReplacementFallback(BadByte.ToString());
+            using var reader = new StreamReader(source, utf8);
             var rows = new List<string>();
             while (reader.ReadLine() is { } line)
             {
@@ -60,7 +71,6 @@ internal sealed partial class StampStore(string folder)
         }
         catch (FileNotFoundException) { return []; }
         catch (DirectoryNotFoundException) { return []; }
-        catch (System.Text.DecoderFallbackException e) { throw new InvalidOperationException("印章清單無法讀取，已保留原檔。", e); }
     }
 
     private static Stamp? Read(string[] line)
@@ -72,8 +82,14 @@ internal sealed partial class StampStore(string folder)
         return new Stamp(line[0], line[2], width, new StampText(shape, new PdfColor((byte)(c >> 16), (byte)(c >> 8), (byte)c), line[5], line[6], line[7]));
     }
 
+    private void ThrowIfReadOnly()
+    {
+        if (IsReadOnly) throw new InvalidOperationException("部分印章無法讀取，清單為唯讀，已保留原檔。");
+    }
+
     private void Save(List<Stamp> next, string? removing = null)
     {
+        ThrowIfReadOnly();
         Directory.CreateDirectory(folder);
         using var guard = new FileStream(ListPath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         if (!_snapshot.SequenceEqual(ReadList())) throw new InvalidOperationException("印章清單已變更，請重新開啟蓋章視窗。");
@@ -120,6 +136,7 @@ internal sealed partial class StampStore(string folder)
 
     public Stamp Add(string name, double width, WatermarkImage image)
     {
+        ThrowIfReadOnly();
         ThrowIfFull();
         var id = NewId();
         var png = ToPng(image);

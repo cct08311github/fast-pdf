@@ -239,6 +239,32 @@ public sealed class InterruptionTests : IDisposable
         await saved.CloseAsync();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_backup_held_after_replacing_the_file_is_reported_without_losing_either_version(bool hold)
+    {
+        Assert.SkipWhen(hold && !OperatingSystem.IsWindows(), "Windows file sharing is required to block deletion.");
+        var path = Path.Combine(_dir, "saved.pdf");
+        var temp = Path.Combine(_dir, "new.tmp");
+        var backup = Path.Combine(_dir, ".saved.bak");
+        File.WriteAllText(path, "original");
+        File.WriteAllText(temp, "replacement");
+        File.Replace(temp, path, backup, ignoreMetadataErrors: true);
+        if (hold)
+        {
+            using var reader = File.Open(backup, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var note = await PdfDocument.KeptNoteAsync(PdfDocument.RemoveBackupAsync(backup));
+            Assert.Contains("新檔已儲存", note);
+            Assert.Contains(".saved.bak", note);
+            Assert.Equal("original", File.ReadAllText(backup));
+            Assert.Equal("replacement", File.ReadAllText(path));
+        }
+        Assert.Null(await PdfDocument.KeptNoteAsync(PdfDocument.RemoveBackupAsync(backup)));
+        Assert.False(File.Exists(backup));
+        Assert.Equal("replacement", File.ReadAllText(path));
+    }
+
     [Fact]
     public async Task An_original_that_lost_its_name_gets_it_back()
     {
@@ -294,6 +320,106 @@ public sealed class InterruptionTests : IDisposable
         }
     }
 
+    private static Task<PdfDocument> AlternatingCrops(int count = 4)
+    {
+        var file = new System.Text.StringBuilder("%PDF-1.7\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n");
+        file.Append($"2 0 obj <</Type/Pages/Kids[{string.Join(" ", Enumerable.Range(3, count).Select(n => $"{n} 0 R"))}]/Count {count}>> endobj\n");
+        for (var i = 0; i < count; i++)
+        {
+            var crop = (i % 4) switch { 0 => "/TrimBox[10 10 190 240]", 2 => "/CropBox[10 20 180 215]", _ => "" };
+            file.Append($"{i + 3} 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 200 250]{crop}/Resources<<>>>> endobj\n");
+        }
+        file.Append($"trailer <</Root 1 0 R/Size {count + 3}>>\n%%EOF\n");
+        return PdfDocument.OpenAsync(new Server(System.Text.Encoding.ASCII.GetBytes(file.ToString())));
+    }
+
+    [Fact]
+    public async Task Reading_lists_every_unsupported_page_before_it_starts()
+    {
+        var doc = await AlternatingCrops(34);
+        try
+        {
+            var pages = Enumerable.Range(0, 34).Reverse().Append(0).ToArray();
+            var before = await doc.GetRevisionAsync();
+            var error = await Assert.ThrowsAsync<ContentChangeException>(() => doc.CheckReadTextPagesAsync(pages));
+            Assert.Contains("第 1、3、5、7、9、11、13、15、17、19、21、23、25、27、29、31、33 頁", error.Message);
+            var refused = await Assert.ThrowsAsync<ContentChangeException>(() => FastPdf.Ocr.DocumentReader.ReadAsync(doc, pages));
+            Assert.Equal(error.Message, refused.Message);
+            await doc.CheckReadTextPagesAsync([33, 1, 17]);
+            Assert.Equal(before, await doc.GetRevisionAsync());
+            Assert.False(doc.IsModified);
+        }
+        finally { await doc.CloseAsync(); }
+    }
+
+    [Fact]
+    public async Task Skipping_cropped_pages_needs_confirmation_and_keeps_the_remaining_order()
+    {
+        var doc = await AlternatingCrops();
+        try
+        {
+            var before = await doc.GetRevisionAsync();
+            var calls = 0;
+            Task<bool> Allow(IReadOnlyList<int> refused, int remaining)
+            {
+                calls++;
+                Assert.Equal([0, 2], refused);
+                Assert.Equal(2, remaining);
+                return Task.FromResult(true);
+            }
+            var selected = await FastPdf.Ocr.DocumentReader.SelectPagesAsync(doc, [3, 2, 0, 1], before, Allow, default);
+            Assert.Equal([3, 1], selected);
+            Assert.Equal([1, 3], await FastPdf.Ocr.DocumentReader.SelectPagesAsync(doc, [1, 3], before, Allow, default));
+            Assert.Equal(1, calls);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => FastPdf.Ocr.DocumentReader.ReadAsync(doc, [0, 1], null,
+                (refused, remaining) => { Assert.Equal([0], refused); Assert.Equal(1, remaining); return Task.FromResult(false); }, default));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => FastPdf.Ocr.DocumentReader.ReadAsync(doc, [0, 2], null,
+                (refused, remaining) => { Assert.Equal([0, 2], refused); Assert.Equal(0, remaining); return Task.FromResult(true); }, default));
+            using var stop = new CancellationTokenSource();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => FastPdf.Ocr.DocumentReader.ReadAsync(doc, [0, 3], null,
+                (_, _) => { stop.Cancel(); return Task.FromResult(true); }, stop.Token));
+            Assert.Equal(before, await doc.GetRevisionAsync());
+            Assert.False(doc.IsModified);
+        }
+        finally { await doc.CloseAsync(); }
+    }
+
+    [Fact]
+    public async Task Only_confirmed_readable_pages_reach_the_recognizer()
+    {
+        FastPdf.Ocr.PageReader.Folder = Environment.GetEnvironmentVariable("FASTPDF_TEST_OCR");
+        Assert.SkipWhen(string.IsNullOrEmpty(FastPdf.Ocr.PageReader.Folder), "FASTPDF_TEST_OCR is not set.");
+        var doc = await AlternatingCrops();
+        try
+        {
+            var result = await FastPdf.Ocr.DocumentReader.ReadAsync(doc, [2, 3, 0, 1], null, (refused, remaining) =>
+            {
+                Assert.Equal([0, 2], refused);
+                Assert.Equal(2, remaining);
+                return Task.FromResult(true);
+            }, default);
+            Assert.Equal([3, 1], result.NothingFound);
+            Assert.Equal(0, result.PagesRead);
+            Assert.False(doc.IsModified);
+        }
+        finally { await doc.CloseAsync(); }
+    }
+
+    [Fact]
+    public async Task A_change_during_the_crop_question_aborts_the_original_read()
+    {
+        var doc = await AlternatingCrops();
+        try
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => FastPdf.Ocr.DocumentReader.ReadAsync(doc, [2, 3], null,
+                async (_, _) => { await Note(doc); return true; }, default));
+            Assert.Contains("文件又有其他修改", error.Message);
+            Assert.Single((await doc.GetItemsAsync(0)).Annotations);
+            Assert.True(doc.IsModified);
+        }
+        finally { await doc.CloseAsync(); }
+    }
+
     [Fact]
     public async Task Pages_with_a_unit_of_their_own_are_refused_instead_of_marked_in_the_wrong_place()
     {
@@ -308,7 +434,13 @@ public sealed class InterruptionTests : IDisposable
             var picture = new WatermarkImage([.. Enumerable.Repeat((byte)200, 400)], 10, 10);
             Task Mark() => doc.AddWatermarkAsync(_ => [new WatermarkMark([], picture, 10, 30, 0, 20, new PdfColor(0, 0, 0), 1)], [0], false);
             if (unit == 1) await Mark();
-            else await Assert.ThrowsAsync<ContentChangeException>(Mark);
+            else
+            {
+                await Assert.ThrowsAsync<ContentChangeException>(Mark);
+                await Assert.ThrowsAsync<ContentChangeException>(() => FastPdf.Ocr.DocumentReader.ReadAsync(doc, [0], null,
+                    (_, _) => throw new InvalidOperationException("A page cannot opt out of a document-wide check."), default));
+                Assert.False(doc.IsModified);
+            }
             await doc.CloseAsync();
         }
     }

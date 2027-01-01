@@ -55,11 +55,6 @@ internal sealed class LineFinder(InferenceSession session)
         for (var start = 0; start < ink.Length; start++)
         {
             if (!ink[start]) continue;
-            if (boxes.Count == most)
-            {
-                more = true;
-                break;
-            }
             edge.Clear();
             ink[start] = false;
             stack.Push(start);
@@ -86,6 +81,12 @@ internal sealed class LineFinder(InferenceSession session)
             }
             var box = SmallestBox(edge);
             if (Math.Min(box.Width, box.Height) < 4 || Mean(map, width, height, box) < Sure) continue;
+            // A dot or a faint region after the last accepted line does not count as another line.
+            if (boxes.Count == most)
+            {
+                more = true;
+                break;
+            }
             var grown = box.Width * box.Height * Grow / (box.Width + box.Height);
             boxes.Add(box with { Width = box.Width + grown, Height = box.Height + grown });
         }

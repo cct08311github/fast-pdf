@@ -78,13 +78,9 @@ internal sealed partial class MainWindow
         if (!Open(new Editing(tab, card, async () =>
         {
             var result = card.Result();
-            var (textChanged, color) = (annotation.Own && result.Text != annotation.Contents, annotation.Own ? result.Color : null);
-            if (!textChanged && color is null) return;
-            await ChangeAsync(tab, annotation.Page, async d =>
-            {
-                if (color is { } changed) await d.SetColorAsync(annotation, changed);
-                if (textChanged) await d.SetContentsAsync(annotation, result.Text);
-            });
+            var contents = result.Text == annotation.Contents ? null : result.Text;
+            if (!annotation.Own || contents is null && result.Color is null) return;
+            await ChangeAsync(tab, annotation.Page, d => d.UpdateAnnotationAsync(annotation, contents, result.Color));
         }, () => ChangeAsync(tab, annotation.Page, d => d.DeleteAsync(annotation))), view.ToScreen(annotation.Page, annotation.Bounds))) return;
         view.Choose(annotation);
     }

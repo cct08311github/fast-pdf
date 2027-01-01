@@ -570,6 +570,58 @@ public sealed class CompareTests(ITestOutputHelper output)
     }
 
     [Theory]
+    [InlineData("Same body", "")]
+    [InlineData("Same body", "Page {0}")]
+    [InlineData("", "Title")]
+    [InlineData("", "Page {0}")]
+    public async Task Indistinguishable_pages_have_no_guessed_location(string body, string label)
+    {
+        var longer = Enumerable.Range(1, 3).Select(i => (body, string.Format(System.Globalization.CultureInfo.InvariantCulture, label, i))).ToArray();
+        var added = Assert.Single((await CompareEdges(32, longer[..2], longer)).Differences);
+        var removed = Assert.Single((await CompareEdges(32, longer, longer[..2])).Differences);
+        Assert.Equal((DifferenceKind.Added, DifferenceKind.Removed), (added.Kind, removed.Kind));
+        foreach (var difference in new[] { added, removed })
+        {
+            Assert.Empty(difference.Old);
+            Assert.Empty(difference.New);
+            Assert.True(difference.IsTextPage);
+            Assert.False(difference.IsPicture || difference.IsEdge);
+        }
+    }
+
+    [Theory]
+    [InlineData("Same body", "Page {0}", 1)]
+    [InlineData("", "Page {0}", 1)]
+    [InlineData("Same body", "Total {0}", 0)]
+    [InlineData("Same body", "Total {0}", 1)]
+    [InlineData("Same body", "Total {0}", 2)]
+    public async Task The_extra_page_is_identified_by_its_preserved_labels(string body, string label, int extra)
+    {
+        var longer = Enumerable.Range(1, 3).Select(i => (body, string.Format(System.Globalization.CultureInfo.InvariantCulture, label, i))).ToArray();
+        var shorter = longer.Where((_, i) => i != extra).ToArray();
+        var added = Assert.Single((await CompareEdges(32, shorter, longer)).Differences);
+        var removed = Assert.Single((await CompareEdges(32, longer, shorter)).Differences);
+        Assert.Equal((DifferenceKind.Added, DifferenceKind.Removed), (added.Kind, removed.Kind));
+        Assert.Equal(extra, Assert.Single(added.New).Page);
+        Assert.Equal(extra, Assert.Single(removed.Old).Page);
+    }
+
+    [Fact]
+    public async Task A_changed_total_is_reported_even_when_the_extra_page_cannot_be_located()
+    {
+        (string, string)[] a = [("Body", "Page 1 of 2"), ("Body", "Page 2 of 2")];
+        (string, string)[] b = [("Body", "Page 1 of 3"), ("Body", "Page 2 of 3"), ("Body", "Page 3 of 3")];
+        var changes = (await CompareEdges(32, a, b)).Differences;
+        Assert.Equal(2, changes.Count);
+        Assert.True(changes[0].IsEdge);
+        Assert.Equal(("Page 1 of 2", "Page 1 of 3"), (changes[0].OldText, changes[0].NewText));
+        Assert.Equal(DifferenceKind.Added, changes[1].Kind);
+        Assert.True(changes[1].IsTextPage);
+        Assert.Empty(changes[1].Old);
+        Assert.Empty(changes[1].New);
+    }
+
+    [Theory]
     [InlineData("㉑", "21")]
     [InlineData("㉟", "35")]
     [InlineData("㊱", "36")]

@@ -19,11 +19,17 @@ public static class DocumentReader
     /// <summary>Below this a page probably has mistakes that a person should look for.</summary>
     private const double SureEnough = 0.85;
 
-    public static async Task<ReadResult> ReadAsync(PdfDocument document, IReadOnlyList<int> pages, IProgress<int>? progress = null, CancellationToken ct = default)
+    public static Task<ReadResult> ReadAsync(PdfDocument document, IReadOnlyList<int> pages, IProgress<int>? progress = null, CancellationToken ct = default) =>
+        ReadAsync(document, pages, progress, null, ct);
+
+    /// <summary>Only the interactive reader can approve skipping pages. Batch jobs refuse the original selection.</summary>
+    public static async Task<ReadResult> ReadAsync(PdfDocument document, IReadOnlyList<int> pages, IProgress<int>? progress,
+        Func<IReadOnlyList<int>, int, Task<bool>>? confirmSkip, CancellationToken ct)
     {
-        // Taken before the first page is painted: the text belongs to the pages as they are now.
-        var revision = await document.GetRevisionAsync(ct).ConfigureAwait(false);
-        await document.CheckReadTextPagesAsync(pages, ct).ConfigureAwait(false);
+        // Take the revision before the question and keep it until the final write.
+        var revision = await document.GetRevisionAsync(ct);
+        if (confirmSkip is null) await document.CheckReadTextPagesAsync(pages, ct).ConfigureAwait(false);
+        else pages = await SelectPagesAsync(document, pages, revision, confirmSkip, ct);
         using var reader = await Task.Run(() => new PageReader(), ct).ConfigureAwait(false);
         var texts = new List<(int Page, PageText Text)>();
         for (var i = 0; i < pages.Count; i++)
@@ -37,6 +43,21 @@ public static class DocumentReader
         var read = texts.Where(t => t.Text.Lines.Count > 0).Select(t => (t.Page, t.Text.Lines)).ToArray();
         if (read.Length > 0) await document.AddReadTextAsync(read, ct, revision).ConfigureAwait(false);
         return Summarize(texts);
+    }
+
+    internal static async Task<IReadOnlyList<int>> SelectPagesAsync(PdfDocument document, IReadOnlyList<int> pages, int revision,
+        Func<IReadOnlyList<int>, int, Task<bool>> confirmSkip, CancellationToken ct)
+    {
+        // Stay on the caller's context for the dialog. Keep the order the user chose.
+        var refused = await document.FindUnsupportedReadTextPagesAsync(pages, ct);
+        if (refused.Count == 0) return pages;
+        var skip = refused.ToHashSet();
+        var remaining = pages.Where(p => !skip.Contains(p)).ToArray();
+        ct.ThrowIfCancellationRequested();
+        if (!await confirmSkip(refused, remaining.Length) || remaining.Length == 0) throw new OperationCanceledException(ct);
+        ct.ThrowIfCancellationRequested();
+        if (await document.GetRevisionAsync(ct) != revision) throw new InvalidOperationException("處理時文件又有其他修改，請再試一次。");
+        return remaining;
     }
 
     internal static ReadResult Summarize(IReadOnlyList<(int Page, PageText Text)> pages)

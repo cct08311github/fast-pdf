@@ -330,6 +330,7 @@ internal sealed class SearchPanel : DockPanel
     private readonly DispatcherTimer _wait = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private Dictionary<int, List<SearchHit>> _byPage = [];
     private readonly HashSet<int> _changed = [];
+    private readonly HashSet<int> _limitedPages = [];
     private readonly Dictionary<int, int> _reloads = [];
     private int _first, _revision;
     private CancellationTokenSource? _running;
@@ -411,6 +412,7 @@ internal sealed class SearchPanel : DockPanel
         _running = null;
         _query = query;
         _changed.Clear();
+        _limitedPages.Clear();
         _reloads.Clear();
         _hits.Clear();
         _byPage = [];
@@ -438,14 +440,20 @@ internal sealed class SearchPanel : DockPanel
         catch (OperationCanceledException) { return; }
         catch (Exception e) when (e is InvalidOperationException or IOException)
         {
-            if (_reloads.GetValueOrDefault(page) == revision) _status.Text = $"第 {page + 1} 頁搜尋結果無法更新。";
+            if (_reloads.GetValueOrDefault(page) == revision) ShowStatus($"第 {page + 1} 頁搜尋結果無法更新。");
             return;
         }
         if (_running is not null || query != _query || _reloads.GetValueOrDefault(page) != revision) return;
         _reloads.Remove(page);
         var old = _hits.Where(h => h.Page == page).ToArray();
+        // The first 1,000 hits can stay the same when only the next one changes.
+        var limitChanged = UpdateLimit(page, found);
         if (old.Length == found.Hits.Count && old.Zip(found.Hits).All(p => p.First.Snippet == p.Second.Snippet &&
-            p.First.MatchStart == p.Second.MatchStart && p.First.MatchLength == p.Second.MatchLength && p.First.Rects.SequenceEqual(p.Second.Rects))) return;
+            p.First.MatchStart == p.Second.MatchStart && p.First.MatchLength == p.Second.MatchLength && p.First.Rects.SequenceEqual(p.Second.Rects)))
+        {
+            if (limitChanged) ShowStatus(null);
+            return;
+        }
         if (_hits.Count >= MaxHits || _hits.Count - old.Length + found.Hits.Count > MaxHits)
         {
             Repeat();
@@ -488,6 +496,7 @@ internal sealed class SearchPanel : DockPanel
                 catch (InvalidOperationException) { found = new PageSearch([], false); }
                 if (_running != stop) return;
                 hasText |= found.HasText;
+                var limitChanged = UpdateLimit(page, found);
                 if (found.Hits.Count > 0)
                 {
                     _byPage[page] = [.. found.Hits.Take(MaxHits - _hits.Count)];
@@ -495,7 +504,7 @@ internal sealed class SearchPanel : DockPanel
                     if (_current < 0) Go(Math.Max(0, _byPage[page].FindIndex(h => _wanted is { } w && w.Page == h.Page && w.Rects.SequenceEqual(h.Rects))));
                     else _view.SetHits(_byPage, _hits[_current]);
                 }
-                if (i % 10 == 9) ShowStatus($"搜尋中 {i + 1} / {count} 頁");
+                if (limitChanged || i % 10 == 9) ShowStatus($"搜尋中 {i + 1} / {count} 頁");
             }
         }
         catch (OperationCanceledException)
@@ -506,13 +515,13 @@ internal sealed class SearchPanel : DockPanel
         {
             if (_running != stop) return;
             ProblemLog.Report(ProblemStage.Search, e);
-            _status.Text = "檔案讀不到，搜尋中斷。";
+            ShowStatus("檔案讀不到，搜尋中斷。");
             _running = null;
             return;
         }
         _running = null;
         if (_hits.Count == 0) _status.Text = hasText ? "找不到。" : "這份文件沒有可搜尋的文字，可能是掃描檔。";
-        else ShowStatus(_hits.Count >= MaxHits ? "結果太多，只列出前面的" : null);
+        else ShowStatus(null);
         if (_changed.Count == 0) return;
         var queued = _changed.ToArray();
         _changed.Clear();
@@ -523,9 +532,18 @@ internal sealed class SearchPanel : DockPanel
         }
     }
 
+    private bool UpdateLimit(int page, PageSearch found) =>
+        found.Gaps.Contains(SearchGapReason.TooMany) ? _limitedPages.Add(page) : _limitedPages.Remove(page);
+
     private void ShowStatus(string? extra)
     {
         var place = _hits.Count == 0 ? "" : $"第 {_current + 1} / {_hits.Count} 筆";
+        if (_limitedPages.Count > 0)
+        {
+            var pages = string.Join("、", _limitedPages.Order().Select(p => p + 1));
+            place += $"\n第 {pages} 頁超過 {PdfDocument.MaxHitsPerPage} 筆，部分結果未列出。";
+        }
+        if (_hits.Count >= MaxHits) place += $"\n整份文件只列出前 {MaxHits} 筆。";
         _status.Text = extra is null ? place : place.Length == 0 ? extra : $"{place}\n{extra}";
     }
 

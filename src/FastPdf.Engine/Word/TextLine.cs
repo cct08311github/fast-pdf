@@ -207,7 +207,7 @@ internal static class Letters
             var isAsian = IsAsian(glyph.Text);
             var font = glyph.Look.Font;
             var same = now is { } n && n.Underline == underline && (neutral || n.Shift == shift) && (neutral || n.Look.Size == glyph.Look.Size && n.Look.Bold == glyph.Look.Bold && n.Look.Italic == glyph.Look.Italic && n.Look.Color == glyph.Look.Color
-                && (isAsian ? asian is null || asian.Font == font : latin is null || latin.Font == font));
+                && n.Look.Back == glyph.Look.Back && (isAsian ? asian is null || asian.Font == font : latin is null || latin.Font == font));
             if (!same)
             {
                 Flush();

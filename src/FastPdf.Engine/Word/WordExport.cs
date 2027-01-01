@@ -105,10 +105,15 @@ public static class WordExport
         const int light = 215;
         double x = (glyph.X + glyph.Right) / 2, y = glyph.Baseline - glyph.Size * 0.3;
         var fill = fills.LastOrDefault(f => f.Area.X <= x && f.Area.X + f.Area.Width >= x && f.Area.Y <= y && f.Area.Y + f.Area.Height >= y);
-        // On a picture or shape, in front of the fill or in an order that is not known, the letters may well be seen.
-        if (glyph.Look.Color == fill.Color && covers.Any(c => c.X <= x && c.X + c.Width >= x && c.Y <= y && c.Y + c.Height >= y)) return glyph;
-        // Letters in the colour of what is behind them cannot be seen, and are left out later.
-        return fill.Area.Width > 0 && (glyph.Look.Color is { R: > light, G: > light, B: > light } || glyph.Look.Color == fill.Color) ? glyph with { Look = glyph.Look with { Back = fill.Color } } : glyph;
+        var pale = glyph.Look.Color is { R: > light, G: > light, B: > light };
+        var hasFill = fill.Area.Width > 0;
+        if (!pale && (!hasFill || glyph.Look.Color != fill.Color)) return glyph;
+        // Word may place the picture or shape elsewhere. Give pale letters a dark backing unless they already have one.
+        var dark = hasFill && 0.299 * fill.Color.R + 0.587 * fill.Color.G + 0.114 * fill.Color.B < 128;
+        if ((!pale || !dark) && covers.Any(c => c.X <= x && c.X + c.Width >= x && c.Y <= y && c.Y + c.Height >= y))
+            return pale ? glyph with { Look = glyph.Look with { Back = new PdfColor(0, 0, 0) } } : glyph;
+        // Without a picture, letters matching the fill are still left out later.
+        return hasFill ? glyph with { Look = glyph.Look with { Back = fill.Color } } : glyph;
     }
 
     private static void Write(List<PageLayout> layouts, List<List<Picture>> pictures, Stream target)

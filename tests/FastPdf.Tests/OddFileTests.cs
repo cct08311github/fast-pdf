@@ -274,6 +274,9 @@ public sealed class OddFileTests : IDisposable
             var longer = new string('b', 3000);
             await Assert.ThrowsAsync<InvalidOperationException>(() => doc.SetFieldTextAsync(field, longer));
             await Assert.ThrowsAsync<InvalidOperationException>(() => doc.SetContentsAsync(note, longer));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => doc.UpdateAnnotationAsync(note, longer, new PdfColor(100, 160, 220)));
+            var unchanged = (await doc.GetItemsAsync(0)).Annotations.Single(a => a.Own);
+            Assert.Equal((note.Contents, note.Color), (unchanged.Contents, unchanged.Color));
             await doc.SaveAsync();
         }
         finally { await doc.CloseAsync(); }
@@ -281,7 +284,8 @@ public sealed class OddFileTests : IDisposable
         try
         {
             Assert.Equal("old", (await again.GetFieldsAsync(0)).Single(f => f.Name == "last").Value);
-            Assert.Equal("earlier", (await again.GetItemsAsync(0)).Annotations.Single(a => a.Own).Contents);
+            var saved = (await again.GetItemsAsync(0)).Annotations.Single(a => a.Own);
+            Assert.Equal(("earlier", (PdfColor?)new PdfColor(10, 20, 30)), (saved.Contents, saved.Color));
         }
         finally { await again.CloseAsync(); }
     }

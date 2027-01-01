@@ -77,6 +77,17 @@ internal sealed class StampWindow : ToolWindow
         var options = new StackPanel { Spacing = 6, Margin = new Thickness(0, 10, 0, 0), Children = { _clear, _widthName, _width, _one, _same, _seam, _pages } };
         DockPanel.SetDock(options, Dock.Bottom);
         var body = new DockPanel();
+        if (store.IsReadOnly)
+        {
+            side.IsEnabled = _clear.IsEnabled = false;
+            var warning = new TextBlock
+            {
+                Text = "部分印章無法讀取，清單已改為唯讀。仍可使用其餘印章，調整的寬度只適用於這次蓋章。",
+                TextWrapping = TextWrapping.Wrap, Foreground = Look.Problem, Margin = new Thickness(0, 0, 0, 10),
+            };
+            DockPanel.SetDock(warning, Dock.Top);
+            body.Children.Add(warning);
+        }
         body.Children.AddRange([help, options, side, new Border { BorderBrush = Look.PageEdge, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4), Background = Brushes.White, Child = _list }]);
         Build(body);
         foreach (var stamp in store.Stamps) _rows.Add(ToRow(stamp));
@@ -200,7 +211,7 @@ internal sealed class StampWindow : ToolWindow
             else
             {
                 var image = _store.Picture(row.Stamp);
-                _store.Resize(row.Stamp, _width.Value);
+                if (!_store.IsReadOnly) _store.Resize(row.Stamp, _width.Value);
                 Finish(new StampJob(image, _width.Value * PointsPerCm, reach, list));
             }
         }

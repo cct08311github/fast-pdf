@@ -278,19 +278,38 @@ internal sealed partial class MainWindow
             // A window beside the one that keeps the state reads it, brings back no tabs and writes nothing.
             var saved = Path.Combine(folder, "second-window-state.txt");
             string[] written = [$"tab\t{first}", $"current\t{first}", "author\tselftest"];
+            var fresh = AppState.Load(file: Path.Combine(folder, $"{Guid.NewGuid():N}.txt"));
+            Expect(fresh.CanSave && !Warns(fresh), "A first start was mistaken for an unreadable session.");
             File.WriteAllLines(saved, written);
             var alone = AppState.Load(alone: true, saved);
             Expect(alone.Tabs.Count == 0 && alone.StartTab is null && alone.Author == "selftest", "A second window brought back tabs.");
+            Expect(!Warns(alone), "A second window reported a session failure.");
             alone.Save([original], original);
             Expect(File.ReadAllLines(saved).SequenceEqual(written), "A second window wrote the state.");
             using (File.Open(saved, FileMode.Open, FileAccess.Read, FileShare.None))
             {
                 var unreadable = AppState.Load(file: saved);
                 Expect(!unreadable.CanSave && unreadable.Tabs.Count == 0, "An unreadable session was writable.");
+                Expect(Warns(unreadable) && !Warns(AppState.Load(alone: true, saved)),
+                    "Only the main window should warn about disabled settings, tabs and inbox.");
                 alone = unreadable;
             }
             alone.Save([original], original);
             Expect(File.ReadAllLines(saved).SequenceEqual(written), "An unreadable session was overwritten after the lock cleared.");
+            Expect(!Warns(AppState.Load(file: saved)), "A readable session still reported a failure.");
+
+            bool Warns(AppState loaded)
+            {
+                // Inspect the window before opening it, so it never starts another self-test.
+                var probe = new MainWindow(new StartOptions([], folder), loaded);
+                try
+                {
+                    return ((DockPanel)probe.Content!).Children.OfType<TextBlock>().Any(t =>
+                        t.IsVisible && t.Text is { } text && text.Contains("設定") && text.Contains("頁籤") && text.Contains("收件匣"));
+                }
+                finally { probe.Close(); }
+            }
+
             var many = Enumerable.Range(0, AppState.MaxTabs + 2).Select(i => new DocTab(Path.Combine(folder, $"tab-{i}.pdf"))).ToList();
             File.WriteAllLines(saved, many.Select(t => $"tab\t{t.Path}").Append($"current\t{many[^1].Path}"));
             var previous = AppState.Load(file: saved);

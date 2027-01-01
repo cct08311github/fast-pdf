@@ -153,27 +153,23 @@ public sealed partial class PdfDocument
     /// </summary>
     private async Task<bool> CanTypeBackAsync(FormField field)
     {
-        var known = await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => WithPage(field.Page, page =>
+        var known = await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => WithPage<bool?>(field.Page, page =>
         {
             FormField? now = null;
             WithAnnot(page, field.Index, annot => now = ReadField(annot, field.Page, field.Index, field.Bounds, field.Options.Count));
-            return now is { Kind: FieldKind.Text } && (now.Value.Length == 0 || _typeable.Contains((now.Page, now.Index, now.Name, now.Value)));
+            if (now is not { Kind: FieldKind.Text }) return null;
+            if (now.Value.Length == 0 || _typeable.Contains((now.Page, now.Index, now.Name, now.Value))) return true;
+            if (_source.Length <= MemoryCopyLimit || IsRepeated(page, now)) return null;
+            var original = TryOriginalText(now);
+            if (original == true) _typeable.Add((now.Page, now.Index, now.Name, now.Value));
+            return original;
         })).ConfigureAwait(false);
-        if (known) return true;
+        if (known is { } canTypeBack) return canTypeBack;
 
         var copy = (await CopyAsync(PdfPriority.Visible, () => { }, () => true, () => { }, evenIncomplete: true).ConfigureAwait(false))!;
         try
         {
-            var tried = await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => copy.WithPage(field.Page, page =>
-            {
-                var before = copy.ReadFields(page, field.Page);
-                if (before.FirstOrDefault(f => f.Index == field.Index) is not { } now) return (Field: (FormField?)null, Back: false);
-                // Something else first, so that typing the old value has to do all of the work.
-                copy.WithSamePages(page, field.Page, [now], () => copy.Type(page, now, now.Value.Length == 0 ? "x" : ""));
-                try { copy.Restore(page, field.Page, before); }
-                catch (InvalidOperationException) { return (Field: now, Back: false); }
-                return (Field: now, Back: true);
-            })).ConfigureAwait(false);
+            var tried = await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => copy.TryTypingAgain(field)).ConfigureAwait(false);
             if (tried is { Back: true, Field: { Kind: FieldKind.Text } text })
                 await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => { _typeable.Add((text.Page, text.Index, text.Name, text.Value)); }).ConfigureAwait(false);
             return tried.Back;
@@ -183,6 +179,52 @@ public sealed partial class PdfDocument
             await copy.CloseAsync().ConfigureAwait(false);
         }
     }
+
+    /// <summary>
+    /// Before the first edit a second PDFium document can read the same open file, avoiding a full write to disk.
+    /// Call on the PDFium worker for a text field that appears only once. Null means to try a copy of the current version.
+    /// </summary>
+    internal bool? TryOriginalText(FormField field)
+    {
+        if (_source is not ChunkedFileSource { HoldsFileOpen: true, LastError: null } file
+            || _changes != 0 || _edits.Count != 0 || IsModified || _versions.Count != 1 || _version != _versions[0]
+            || _failedReads != 0 || !_saving.Wait(0)) return null;
+        try
+        {
+            if (FilePath != file.FilePath || _stamp != new FileStamp(file.Length, file.LastWriteUtc)) return null;
+            var trial = new PdfDocument(file, FilePath, _password);
+            try
+            {
+                trial.OpenAndReadProperties();
+                trial.ThrowIfIncomplete();
+                if (trial.PageCount != PageCount || !trial.CanFillForm) return null;
+                var tried = trial.TryTypingAgain(field);
+                trial.ThrowIfIncomplete();
+                if (tried.Field is not { Kind: FieldKind.Text } old || old.Name != field.Name || old.Value != field.Value
+                    || old.Bounds != field.Bounds || old.Multiline != field.Multiline || old.Password != field.Password
+                    || old.ReadOnly != field.ReadOnly) return null;
+                return tried.Back;
+            }
+            finally
+            {
+                // Close only the independent PDFium handles. The original still owns the shared byte source.
+                trial.Free();
+                if (trial.IsIncomplete) _failedReads++;
+            }
+        }
+        finally { _saving.Release(); }
+    }
+
+    private (FormField? Field, bool Back) TryTypingAgain(FormField field) => WithPage(field.Page, page =>
+    {
+        var before = ReadFields(page, field.Page);
+        if (before.FirstOrDefault(f => f.Index == field.Index) is not { } now) return ((FormField?)null, false);
+        // Something else first, so that typing the old value has to do all of the work.
+        WithSamePages(page, field.Page, [now], () => Type(page, now, now.Value.Length == 0 ? "x" : ""));
+        try { Restore(page, field.Page, before); }
+        catch (InvalidOperationException) { return (now, false); }
+        return (now, true);
+    });
 
     /// <summary>Chooses options of a list by their numbers.</summary>
     public Task SetFieldOptionsAsync(FormField field, IReadOnlyList<int> options)
@@ -204,14 +246,17 @@ public sealed partial class PdfDocument
     /// <summary>Whether undo can give a list its present state back. Where in doubt, it is tried out on a copy.</summary>
     private async Task<bool> CanChooseBackAsync(FormField field, IReadOnlyList<int> options)
     {
-        var plain = await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => WithPage(field.Page, page =>
+        var known = await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => WithPage(field.Page, page =>
         {
             FormField? now = null;
             WithAnnot(page, field.Index, annot => now = ReadField(annot, field.Page, field.Index, field.Bounds, field.Options.Count));
+            // Choosing again cannot recreate several selections in a single-choice list.
+            if (now is { ManySelected: false, Selected.Count: > 1 }) return false;
             // Nothing chosen and no value, or the value is the chosen option.
-            return now is not null && (now.Selected.Count == 0 ? now.Value.Length == 0 : now.Options[now.Selected[0]] == now.Value);
+            if (now is not null && (now.Selected.Count == 0 ? now.Value.Length == 0 : now.Options[now.Selected[0]] == now.Value)) return true;
+            return (bool?)null;
         })).ConfigureAwait(false);
-        if (plain) return true;
+        if (known is { } canChooseBack) return canChooseBack;
 
         var copy = (await CopyAsync(PdfPriority.Visible, () => { }, () => true, () => { }, evenIncomplete: true).ConfigureAwait(false))!;
         try
@@ -432,6 +477,9 @@ public sealed partial class PdfDocument
     private void Type(nint page, FormField field, string text)
     {
         Focus(page, field.Index);
+        // A cursor key puts an editable drop-down in text mode. Otherwise the selected option wins on blur.
+        const int leftArrow = 0x25;
+        if (field.CanType) Native.FORM_OnKeyDown(_form, page, leftArrow, 0);
         Native.FORM_SelectAllText(_form, page);
         Native.FORM_ReplaceSelection(_form, page, text);
     }

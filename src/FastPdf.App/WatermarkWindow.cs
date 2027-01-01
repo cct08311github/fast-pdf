@@ -39,6 +39,7 @@ internal sealed class WatermarkWindow : ToolWindow
     private readonly Preview _preview;
     private string _imagePath;
     private WatermarkImage? _image;
+    private string? _imageHash;
     private bool _ready;
 
     /// <param name="choosePages">False when only the look matters, because the pages are chosen elsewhere.</param>
@@ -48,6 +49,7 @@ internal sealed class WatermarkWindow : ToolWindow
         Width = 820;
         Height = 690;
         _imagePath = start.ImagePath;
+        MayGo = _imagePath.Length == 0;
         _text.Text = start.Text;
         (_useImage.IsChecked, _useText.IsChecked) = (start.UseImage, !start.UseImage);
         _colors = new Swatches(Colors, start.Color);
@@ -119,7 +121,8 @@ internal sealed class WatermarkWindow : ToolWindow
     }
 
     private WatermarkSettings Current => new(_useImage.IsChecked == true, SafeText.Line(_text.Text ?? ""), _imagePath, _size.Value / 100, _opacity.Value / 100, _angle.Value,
-        _colors.Chosen ?? Colors[0].Color, Places[Math.Max(0, _place.SelectedIndex)].Place, _layer.SelectedIndex == 1);
+        _colors.Chosen ?? Colors[0].Color, Places[Math.Max(0, _place.SelectedIndex)].Place, _layer.SelectedIndex == 1)
+        { ImageHash = _useImage.IsChecked == true ? _imageHash : null };
 
     private void Refresh()
     {
@@ -157,10 +160,11 @@ internal sealed class WatermarkWindow : ToolWindow
     /// <summary>Returns what went wrong, if anything.</summary>
     private async Task<string?> LoadImageAsync(string path)
     {
-        _pick.IsEnabled = false;
+        // A click while loading must not accept a replacement before the preview appears.
+        MayGo = _pick.IsEnabled = false;
         try
         {
-            _image = await Task.Run(() => Watermarks.ReadImage(path));
+            (_image, _imageHash) = await Task.Run(() => Watermarks.ReadWatermark(path));
             _imagePath = path;
             return null;
         }
@@ -169,16 +173,18 @@ internal sealed class WatermarkWindow : ToolWindow
             // The picture of the last time may be gone.
             ProblemLog.Report(ProblemStage.Tool, e);
             _image = null;
+            _imageHash = null;
             _imagePath = "";
             return Problems.Explain(e);
         }
-        finally { _pick.IsEnabled = true; }
+        finally { MayGo = _pick.IsEnabled = true; }
     }
 
     protected override async Task RunAsync(CancellationToken ct)
     {
         // The picture that was chosen last counts, also when it is not read yet.
         await _loading;
+        ct.ThrowIfCancellationRequested();
         var settings = Current;
         var ranges = _some.IsChecked == true ? PageRanges.Parse(_pages.Text ?? "", _document.PageCount) : [new PageRange(1, _document.PageCount)];
         if (settings.Problem is { } problem) Tell(problem);

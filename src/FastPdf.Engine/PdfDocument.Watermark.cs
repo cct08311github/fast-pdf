@@ -48,7 +48,7 @@ public sealed partial class PdfDocument
 
     // qpdf positions the overlay inside the trim box. It can also move the existing artwork
     // when converting a page with a displaced origin to a form. Check only the selected pages.
-    private async Task CheckOverlayAsync(string input, IEnumerable<int> selected, CancellationToken ct)
+    private async Task CheckOverlayAsync(string input, IEnumerable<int> selected, CancellationToken ct, List<int>? refused = null)
     {
         await CheckUnitsAsync(input, ct).ConfigureAwait(false);
         foreach (var batch in selected.Chunk(16))
@@ -57,8 +57,9 @@ public sealed partial class PdfDocument
                 foreach (var index in batch)
                 {
                     ct.ThrowIfCancellationRequested();
-                    if (!WithPage(index, CanOverlay))
-                        throw new ContentChangeException($"第 {index + 1} 頁的裁切範圍可能造成內容移位，未加上這項內容。");
+                    if (WithPage(index, CanOverlay)) continue;
+                    if (refused is null) throw new ContentChangeException($"第 {index + 1} 頁的裁切範圍可能造成內容移位，未加上這項內容。");
+                    refused.Add(index);
                 }
                 ThrowIfIncomplete();
             }, ct).ConfigureAwait(false);

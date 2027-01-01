@@ -163,7 +163,17 @@ internal sealed partial class MainWindow : Window
         DockPanel.SetDock(bar, Dock.Top);
         _editBar = EditBar();
         DockPanel.SetDock(_editBar, Dock.Top);
-        root.Children.AddRange([tabs, bar, _editBar, _body]);
+        root.Children.AddRange([tabs, bar, _editBar]);
+        if (state.LoadWarning is { } warning)
+        {
+            var message = new TextBlock
+            {
+                Text = warning, TextWrapping = TextWrapping.Wrap, Foreground = Look.Problem, Background = Look.Bar, Padding = new Thickness(12, 5),
+            };
+            DockPanel.SetDock(message, Dock.Top);
+            root.Children.Add(message);
+        }
+        root.Children.Add(_body);
         Content = root;
 
         _vertical.ValueChanged += (_, _) => ScrollFromBars();

@@ -15,15 +15,23 @@ internal sealed record DrawState(double CharSpace, double WordSpace, string Font
 }
 
 /// <summary>An operator that shows text or draws an object. Start and End are its place in the stream, with its operands.</summary>
-/// <param name="ActualTexts">The second copies of the text in the marked parts around it.</param>
-/// <param name="NamedProperties">A marked part around it takes its properties from the resources.</param>
-internal sealed record DrawOperator(int Start, int End, string Name, IReadOnlyList<TextElement> Text, string Raw, DrawState State, TextCopy? ActualTexts, bool NamedProperties = false);
+internal sealed record DrawOperator(int Start, int End, string Name, IReadOnlyList<TextElement> Text, string Raw, DrawState State, MarkedPart? Mark)
+{
+    public bool NamedProperties => Mark?.NamedProperties == true;
+}
 
-/// <summary>
-/// A second copy of some text, by its number, and the next one further out. Marked parts inside each other share the
-/// outer links, so deep nesting does not copy the list again at every level.
-/// </summary>
-internal sealed record TextCopy(int Number, TextCopy? Outer);
+/// <summary>Operators in a marked part share its links to the surrounding parts, even with deep nesting.</summary>
+internal sealed class MarkedPart(MarkedPart? outer, string? property, string? layer)
+{
+    public MarkedPart? Outer { get; } = outer;
+    public string? Property { get; } = property;
+    public string? Layer { get; } = layer;
+    public bool NamedProperties { get; } = property is not null || outer?.NamedProperties == true;
+    public int? Id { get; set; }
+    public bool Changed { get; set; }
+    public bool RepeatedLayer { get; set; }
+    public List<(int Start, int End)> Alternatives { get; } = [];
+}
 
 /// <summary>
 /// Finds the text and image operators in the instructions of a page. Everything else is left exactly as it is, which is
@@ -39,7 +47,7 @@ internal sealed class ContentStream
 
     private readonly byte[] _data;
     private readonly List<(int Start, int End, byte[] New)> _changes = [];
-    private readonly HashSet<int> _dropped = [];
+    private bool _unclearMarks;
     private int _at;
 
     /// <summary>Operators that show at least one character, in order. PDFium makes one text object of each.</summary>
@@ -51,8 +59,8 @@ internal sealed class ContentStream
     /// <summary>How many q are still open at the end. Negative when there were too many Q.</summary>
     public int OpenStates { get; private set; }
 
-    /// <summary>Where marked parts hold a second copy of the text. End is -1 when it cannot be taken out.</summary>
-    private readonly List<(int Start, int End)> _actualTexts = [];
+    /// <summary>Only parts that can name a structure element need checking outside the stream.</summary>
+    public List<MarkedPart> Marks { get; } = [];
 
     /// <summary>What the instructions take from the resources of the page: the kind, and the name without its slash.</summary>
     public HashSet<(string Kind, string Name)> Uses { get; } = [];
@@ -72,8 +80,8 @@ internal sealed class ContentStream
         var operands = new List<Token>();
         var state = DrawState.Start;
         var saved = new Stack<DrawState>();
-        var marked = new Stack<(TextCopy? ActualTexts, bool Named)>();
-        (TextCopy? ActualTexts, bool Named) Around() => marked.TryPeek(out var mark) ? mark : (null, false);
+        var marked = new Stack<MarkedPart?>();
+        MarkedPart? Around() => marked.TryPeek(out var mark) ? mark : null;
         while (true)
         {
             var token = Next();
@@ -118,39 +126,49 @@ internal sealed class ContentStream
                 case "cs": state = state with { Space = Raw(), Fill = null, Pattern = operands.Count > 0 && operands[^1].Kind == Kind.Name && NameOf(operands[^1]) == "Pattern" }; break;
                 case "sc" or "scn": state = state with { Fill = Raw(), Pattern = state.Pattern || operands.Any(o => o.Kind == Kind.Name) }; break;
                 case "BDC":
-                    var around = Around();
-                    var named = operands.Count >= 2 && operands[^1].Kind == Kind.Name;
-                    var copies = FindActualTexts(operands).Aggregate(around.ActualTexts, (outer, number) => new TextCopy(number, outer));
-                    marked.Push((copies, around.Named || named));
+                    var property = operands.Count == 2 && operands[1].Kind == Kind.Name && _data[operands[1].Start] == '/' ? NameOf(operands[1]) : null;
+                    var layer = operands.Count > 0 && operands[0].Kind == Kind.Name && NameOf(operands[0]) == "OC" ? Raw() : null;
+                    var part = new MarkedPart(Around(), property, layer);
+                    ReadProperties(operands, part);
+                    if (part.Id is not null || property is not null) Marks.Add(part);
+                    marked.Push(part);
                     break;
-                case "BMC": marked.Push(Around()); break;
-                case "EMC": marked.TryPop(out _); break;
+                case "BMC":
+                    if (operands.Count > 0 && operands[0].Kind == Kind.Name && NameOf(operands[0]) == "OC") _unclearMarks = true;
+                    marked.Push(Around());
+                    break;
+                case "EMC": if (!marked.TryPop(out _)) _unclearMarks = true; break;
                 case "Tj" or "TJ" or "'" or "\"":
                     if (name == "\"") state = state with { WordSpace = Number(3), CharSpace = Number(2) };
                     var text = operands.Where(o => o.Kind is Kind.String or Kind.Number).ToList();
                     if (name == "\"") text = text.TakeLast(1).ToList();
                     var elements = text.Select(o => new TextElement(o.Bytes, o.Number)).ToArray();
                     if (elements.Any(e => e.Text is { Length: > 0 }))
-                        Texts.Add(new DrawOperator(start, token.End, name, elements, "", state, Around().ActualTexts, Around().Named));
+                        Texts.Add(new DrawOperator(start, token.End, name, elements, "", state, Around()));
                     break;
                 case "Do":
-                    Drawings.Add(new DrawOperator(start, token.End, name, [], Raw(), state, null));
+                    Drawings.Add(new DrawOperator(start, token.End, name, [], Raw(), state, Around()));
                     break;
                 case "BI":
                     var end = SkipInlineImage();
-                    Drawings.Add(new DrawOperator(token.Start, end, name, [], Encoding.Latin1.GetString(_data, token.Start, end - token.Start), state, null));
+                    Drawings.Add(new DrawOperator(token.Start, end, name, [], Encoding.Latin1.GetString(_data, token.Start, end - token.Start), state, Around()));
                     break;
             }
             operands.Clear();
         }
+        if (marked.Count > 0) _unclearMarks = true;
     }
 
-    /// <summary>Notes each /ActualText of an inline property list, and returns their numbers.</summary>
-    private List<int> FindActualTexts(List<Token> operands)
+    /// <summary>Tracks the structure ID and the places of inline alternatives. A negative end means we cannot remove it.</summary>
+    private void ReadProperties(List<Token> operands, MarkedPart part)
     {
-        var found = new List<int>();
-        var i = operands.FindIndex(o => o.Kind == Kind.DictStart) + 1;
-        if (i == 0) return found;
+        if (part.Property is not null) return;
+        if (operands.Count < 3 || operands[0].Kind != Kind.Name || operands[1].Kind != Kind.DictStart || operands[^1].Kind != Kind.DictEnd)
+        {
+            part.Id = -1;
+            return;
+        }
+        var i = 2;
         // Keys and values take turns. A value can be a whole array or dictionary.
         while (i + 1 < operands.Count && operands[i].Kind == Kind.Name)
         {
@@ -163,11 +181,18 @@ internal sealed class ContentStream
                 else if (operands[i].Kind is Kind.DictEnd or Kind.ArrayEnd) depth--;
             } while (depth > 0);
             i++;
-            if (NameOf(key) != "ActualText") continue;
-            found.Add(_actualTexts.Count);
-            _actualTexts.Add((key.Start, value.Kind == Kind.String ? value.End : -1));
+            switch (NameOf(key))
+            {
+                case "MCID":
+                    part.Id = part.Id is null && value.Kind == Kind.Number &&
+                        int.TryParse(_data.AsSpan(value.Start, value.End - value.Start), NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) && id >= 0 ? id : -1;
+                    break;
+                case "ActualText" or "Alt":
+                    part.Alternatives.Add((key.Start, value.Kind == Kind.String ? value.End : -1));
+                    break;
+            }
         }
-        return found;
+        if (i != operands.Count - 1) part.Id = -1;
     }
 
     /// <summary>Stands among the uses for a part that belongs to a layer.</summary>
@@ -219,13 +244,15 @@ internal sealed class ContentStream
         _changes.Add((old.Start, old.End, Encoding.Latin1.GetBytes(text.ToString())));
         if (!textChanged) return;
         // The second copy of the text no longer says what is on the page. The rest of the properties stays.
-        for (var copy = old.ActualTexts; copy is not null; copy = copy.Outer)
+        for (var mark = old.Mark; mark is not null && !mark.Changed; mark = mark.Outer)
         {
-            var (start, end) = _actualTexts[copy.Number];
-            if (end < 0) throw new InvalidDataException("A replacement text cannot be taken out.");
-            // Taken out before, and then so was everything further out.
-            if (!_dropped.Add(copy.Number)) break;
-            _changes.Add((start, end, []));
+            mark.Changed = true;
+            if (mark.Id < 0) throw new InvalidDataException("Unclear marked content number.");
+            foreach (var (start, end) in mark.Alternatives)
+            {
+                if (end < 0) throw new InvalidDataException("A replacement text cannot be taken out.");
+                _changes.Add((start, end, []));
+            }
         }
     }
 
@@ -238,15 +265,29 @@ internal sealed class ContentStream
     /// <param name="plain">The graphics settings that set no soft mask.</param>
     public void MoveToEnd(DrawOperator old, Affine matrix, IReadOnlySet<string> plain)
     {
-        if (HasExtraRestore) throw new InvalidDataException("The states of the page do not match.");
+        if (HasExtraRestore || _unclearMarks) throw new InvalidDataException("The states of the page do not match.");
         // A pattern or a soft mask stays where it is on the page, so the drawing would look different elsewhere.
         if (old.State.Pattern || old.State.Settings.Any(s => !plain.Contains(s.Name))) throw new InvalidDataException("The state of a drawing cannot be repeated.");
+        // Layer membership follows BDC/EMC, independently of the graphics stack. Never duplicate an MCID.
+        var layers = new Stack<string>();
+        for (var mark = old.Mark; mark is not null; mark = mark.Outer)
+            if (mark.Layer is { } layer)
+            {
+                if (mark.Property is null || layers.Count >= MaxNesting) throw new InvalidDataException("A layer cannot be repeated.");
+                mark.RepeatedLayer = true;
+                layers.Push(layer);
+            }
         Remove(old);
         var close = new StringBuilder("\n").Insert(1, "Q ", Math.Max(0, OpenStates) + 1).Append('\n');
         var settings = string.Join(' ', old.State.Settings.Select(s => s.Raw).Append(old.State.Space).Append(old.State.Fill).Where(s => s is not null));
         _changes.Add((0, 0, "q\n"u8.ToArray()));
-        _changes.Add((_data.Length, _data.Length, Encoding.Latin1.GetBytes(
-            $"{close}q {settings} {N(matrix.A)} {N(matrix.B)} {N(matrix.C)} {N(matrix.D)} {N(matrix.E)} {N(matrix.F)} cm {old.Raw} Q\n")));
+        var drawing = new StringBuilder().Append(close).Append("q ").Append(settings)
+            .Append($" {N(matrix.A)} {N(matrix.B)} {N(matrix.C)} {N(matrix.D)} {N(matrix.E)} {N(matrix.F)} cm ");
+        foreach (var layer in layers) drawing.Append(layer).Append(' ');
+        drawing.Append(old.Raw).Append(' ');
+        foreach (var _ in layers) drawing.Append("EMC ");
+        drawing.Append("Q\n");
+        _changes.Add((_data.Length, _data.Length, Encoding.Latin1.GetBytes(drawing.ToString())));
     }
 
     /// <summary>

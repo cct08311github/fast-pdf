@@ -37,6 +37,41 @@ public sealed class ScanReportTests
         Assert.Equal(expected, more);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Only_an_extra_readable_box_marks_the_page_unfinished(bool extra)
+    {
+        const int width = 96, height = 100;
+        var map = new float[width * height];
+        for (var y = 5; y < 16; y++) map.AsSpan(y * width + 8, 56).Fill(1);
+        // One dot and a large but faint mark, both below the normal line criteria.
+        map[32 * width + 13] = 1;
+        for (var y = 45; y < 56; y++) map.AsSpan(y * width + 8, 56).Fill(0.4f);
+        if (extra)
+            for (var y = 74; y < 85; y++) map.AsSpan(y * width + 8, 56).Fill(1);
+        var boxes = LineFinder.Boxes(map, width, height, out var more, most: 1);
+        Assert.Single(boxes);
+        Assert.Equal(extra, more);
+    }
+
+    [Theory]
+    [InlineData("会議のお知らせ", 2, false)]
+    [InlineData("電話番号コピー", 2, false)]
+    [InlineData("ﾃﾚﾋﾞ", 1, false)]
+    [InlineData("優の良品", 1, true)]
+    [InlineData("店なな", 1, true)]
+    [InlineData("ラメ", 19, false)]
+    [InlineData("ラメ", 20, true)]
+    [InlineData("", 0, false)]
+    public void A_Japanese_page_preserves_the_recognized_characters(string sample, int pairs, bool traditional)
+    {
+        // One candidate for conversion and a mix of characters that also occur in Japanese.
+        var text = string.Concat(Enumerable.Repeat("臺灣", pairs)) + "会" + sample;
+        var chars = text.Select(c => new ReadChar(c.ToString(), 0, 1, c == '会' ? "會" : null)).ToArray();
+        Assert.Equal(traditional, PageReader.PrefersTraditional(chars, c => c is "臺" or "灣"));
+    }
+
     [Fact]
     public void The_result_names_pages_with_lines_left_out_or_not_finished()
     {

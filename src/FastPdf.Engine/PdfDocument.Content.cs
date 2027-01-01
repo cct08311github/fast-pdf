@@ -4,7 +4,16 @@ using System.Text;
 namespace FastPdf.Engine;
 
 /// <summary>A piece of text in one font. Width is in font sizes: 0.5 is half as wide as the font is high.</summary>
-public sealed record FontRun(string Text, FontData Font, double Width);
+public sealed record FontRun(string Text, FontData Font, double Width)
+{
+    /// <summary>Our PDF writer maps one character at a time. It cannot select a variant or shape a joining sequence.</summary>
+    public static void CheckCharacter(Rune rune)
+    {
+        if (rune.Value is >= 0xFE00 and <= 0xFE0F or >= 0xE0100 and <= 0xE01EF or >= 0x180B and <= 0x180D or 0x180F
+            or 0x200B or 0x200C or 0x200D or 0x2060 or 0xFEFF)
+            throw new InvalidOperationException($"目前無法正確寫入含有異體選擇符或零寬字元（U+{rune.Value:X4}）的文字。");
+    }
+}
 
 /// <summary>Chooses fonts for text that the PDF's own fonts cannot show. Called on the PDFium thread.</summary>
 public delegate IReadOnlyList<FontRun> FontChooser(string text, string likeFont, bool bold, bool serif);
@@ -224,6 +233,8 @@ public sealed partial class PdfDocument
     {
         text = text.ReplaceLineEndings(" ");
         if (text == line.Text) return Task.CompletedTask;
+        // A base character and its selector can land in different runs, or only one can need a new font.
+        foreach (var rune in text.EnumerateRunes()) FontRun.CheckCharacter(rune);
         var change = new LineChange(this, line, text, fonts);
         return ChangePageAsync(line.Page, line.Change, change.Apply, () => change.Area, ct, prepare: async (page, extra) =>
         {
@@ -324,8 +335,8 @@ public sealed partial class PdfDocument
                     var page = await PageInstructions.ReadAsync(qpdf, input, _password, pageIndex, ct).ConfigureAwait(false);
                     if (prepare is not null && await prepare(page, extra).ConfigureAwait(false))
                         page = await PageInstructions.ReadAsync(qpdf, extra, _password, pageIndex, ct).ConfigureAwait(false);
-                    var streams = await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => Check(pageIndex, madeAt, page, added?.Invoke() ?? 0, change), ct).ConfigureAwait(false);
-                    await page.WriteAsync(qpdf, output, _password, streams, ct).ConfigureAwait(false);
+                    var edit = await PdfWorker.Shared.RunAsync(PdfPriority.Visible, () => Check(pageIndex, madeAt, page, added?.Invoke() ?? 0, change), ct).ConfigureAwait(false);
+                    await page.WriteAsync(qpdf, output, _password, edit, ct).ConfigureAwait(false);
                 }
                 finally { TryDelete(extra); }
             }, before => Compare(before, pageIndex, area(), alsoArea), ct).ConfigureAwait(false);
@@ -337,7 +348,7 @@ public sealed partial class PdfDocument
     }
 
     /// <summary>Makes a change, but only when the instructions clearly belong to the objects that PDFium sees.</summary>
-    private List<byte[]> Check(int pageIndex, int madeAt, PageInstructions instructions, int added, Action<nint, ContentStream> change) => WithPage(pageIndex, page =>
+    private PageEdit Check(int pageIndex, int madeAt, PageInstructions instructions, int added, Action<nint, ContentStream> change) => WithPage(pageIndex, page =>
     {
         if (_changes != madeAt) throw new ContentChangeException(Outdated);
         var content = new ContentStream(instructions.Data);
@@ -352,7 +363,7 @@ public sealed partial class PdfDocument
             content.Cut(last);
         }
         change(page, content);
-        return content.ToParts(instructions.Ends);
+        return new PageEdit(content.ToParts(instructions.Ends), content.Marks);
     });
 
     /// <summary>Makes sure that the page looks the same as in another version, except in the given places.</summary>
