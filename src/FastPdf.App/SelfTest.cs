@@ -297,7 +297,10 @@ internal static class SelfTest
 
         var total = await Line(document, "total");
         await window.StartEditingAsync(EditTool.Cover);
+        await window.EditAtAsync(tab, 0, Middle(total.Bounds), endedCard: true);
+        Expect(window.OpenCard is null, "A press that finished a card also started a cover.");
         await window.EditAtAsync(tab, 0, Middle(total.Bounds));
+        Expect(window.OpenCard is not null, "A previous press prevented a new cover from opening.");
         Expect(Box(window.OpenCard).Text == total.Text.Trim(), $"Covering \"{total.Text}\" started with \"{Box(window.OpenCard).Text}\".");
         Box(window.OpenCard).Text = "總金額為 98,700 元 Total";
         await Picture(window, folder, "edit-cover");

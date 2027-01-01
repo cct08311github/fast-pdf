@@ -27,9 +27,6 @@ internal sealed partial class MainWindow
     /// <summary>The card or box that is open.</summary>
     public Control? OpenCard => _committing is null ? _editing?.Card : null;
 
-    /// <summary>The last press on a page closed a card. With tools that put something new on the page, that is all it does.</summary>
-    private bool _clickEndedCard;
-
     // A later press, Escape, a tab switch or a new card supersedes a click that is still waiting.
     private int _annotationPick;
 
@@ -266,14 +263,13 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>A click with an edit tool. The page is read again, because the change before this one may just have ended.</summary>
-    public async Task EditAtAsync(DocTab tab, int page, Point at)
+    public async Task EditAtAsync(DocTab tab, int page, Point at, bool endedCard = false)
     {
-        var ended = _clickEndedCard;
         if (_editing is not null) await FinishEditorAsync();
         await IdleAsync();
         if (tab is not { Document: { } document, View: { } view } || _current != tab) return;
         var tool = view.EditTool;
-        if (ended && tool != EditTool.Content) return;
+        if (endedCard && tool != EditTool.Content) return;
         if (tool == EditTool.Redact)
         {
             await MarkAtAsync(tab, page, at);

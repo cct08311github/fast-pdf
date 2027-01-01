@@ -417,10 +417,12 @@ internal sealed partial class MainWindow
             tab.Panel?.ViewChanged();
         };
         var press = 0;
+        // Only this view's matching click can be consumed by closing an open card.
+        var endedCard = false;
         view.Pressed += () =>
         {
             press = ++_annotationPick;
-            _clickEndedCard = _editing is not null;
+            endedCard = _editing is not null;
             _ = RunSafely(FinishEditorAsync);
         };
         view.TextSelected += range => { if (_tool is { } tool and not AnnotationKind.Note) _ = RunSafely(() => MarkAsync(tab, range, tool)); };
@@ -431,7 +433,12 @@ internal sealed partial class MainWindow
         };
         view.LinkClicked += link => _ = RunSafely(() => FollowAsync(tab, link));
         view.NotePlaced += (page, at) => NewNote(tab, page, at);
-        view.EditClicked += (page, at) => _ = RunSafely(() => EditAtAsync(tab, page, at));
+        view.EditClicked += (page, at) =>
+        {
+            var ended = endedCard;
+            endedCard = false;
+            _ = RunSafely(() => EditAtAsync(tab, page, at, ended));
+        };
         view.AreaDrawn += (page, area) => _ = RunSafely(() => AreaDrawnAsync(tab, page, area));
         view.ItemDragged += (page, from, to) => _ = RunSafely(() => DragAsync(tab, page, from, to));
         view.FieldClicked += field => _ = RunSafely(() => FillAsync(tab, field));
