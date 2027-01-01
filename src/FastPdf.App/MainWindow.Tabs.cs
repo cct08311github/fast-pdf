@@ -222,7 +222,11 @@ internal sealed partial class MainWindow
 
     private void Show(DocTab? tab, EarlyLoad? loading = null)
     {
-        if (_current != tab || tab is null) _ = RunSafely(() => FinishEditorAsync());
+        if (_current != tab || tab is null)
+        {
+            _annotationPick++;
+            _ = RunSafely(FinishEditorAsync);
+        }
         // A stamp for chosen pages belongs to the document it was chosen for. With no document there is no edit tool.
         if (_editTool != EditTool.None && (tab is null || _current != tab && _stamp is { Reach: StampReach.SamePlace })) SetEditTool(EditTool.None);
         _current = tab;
@@ -412,13 +416,19 @@ internal sealed partial class MainWindow
             SyncBars();
             tab.Panel?.ViewChanged();
         };
+        var press = 0;
         view.Pressed += () =>
         {
+            press = ++_annotationPick;
             _clickEndedCard = _editing is not null;
             _ = RunSafely(FinishEditorAsync);
         };
         view.TextSelected += range => { if (_tool is { } tool and not AnnotationKind.Note) _ = RunSafely(() => MarkAsync(tab, range, tool)); };
-        view.AnnotationClicked += annotation => EditAnnotation(tab, annotation);
+        view.AnnotationClicked += (annotation, reload) =>
+        {
+            if (press == _annotationPick && tab.View == view)
+                _ = RunSafely(() => PickAnnotationAsync(tab, annotation, reload: reload));
+        };
         view.LinkClicked += link => _ = RunSafely(() => FollowAsync(tab, link));
         view.NotePlaced += (page, at) => NewNote(tab, page, at);
         view.EditClicked += (page, at) => _ = RunSafely(() => EditAtAsync(tab, page, at));
@@ -475,14 +485,7 @@ internal sealed partial class MainWindow
         if (tab.Panel is null)
         {
             tab.Panel = new SidePanel(document, view);
-            tab.Panel.AnnotationPicked += a => _ = RunSafely(async () =>
-            {
-                await FinishEditorAsync();
-                await IdleAsync();
-                if (_current != tab || _editing is not null) return;
-                view.BringIntoView(a.Page, a.Bounds);
-                EditAnnotation(tab, a);
-            });
+            tab.Panel.AnnotationPicked += a => _ = RunSafely(() => PickAnnotationAsync(tab, a, reveal: true));
             tab.Panel.Search.FolderWanted += () => _ = RunSafely(SearchFolderAsync);
             tab.Panel.Search.Closed += () => { tab.Panel.Search.Clear(); view.Focus(); };
             section ??= PanelSection.Pages;

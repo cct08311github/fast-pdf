@@ -101,6 +101,7 @@ internal sealed partial class MainWindow
     /// <summary>Escape: closes the card, then ends the tool, then clears the selection and the search.</summary>
     private Task StopAsync()
     {
+        _annotationPick++; // Also cancel a click waiting for the previous card or for the page.
         if (_editing is not null) CloseCard();
         else if (_editTool != EditTool.None) SetEditTool(EditTool.None);
         else if (_tool is not null) SetTool(null);
@@ -249,7 +250,7 @@ internal sealed partial class MainWindow
         {
             ProblemLog.Report(ProblemStage.Save, e);
             Saved(tab, "已儲存");
-            await Dialogs.ShowAsync(this, "已儲存，請再確認", $"{tab.Name}\n\n{e.Message}");
+            await ShowSavedBackupAsync(tab, e, saveAs: false);
             return true;
         }
         catch (BackupKeptException e)
@@ -303,7 +304,7 @@ internal sealed partial class MainWindow
             catch (BackupKeptException e) when (e.IsSaved)
             {
                 ProblemLog.Report(ProblemStage.Save, e);
-                await Dialogs.ShowAsync(this, "已另存新檔，請再確認", e.Message);
+                await ShowSavedBackupAsync(tab, e, saveAs: true);
                 break;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -325,6 +326,11 @@ internal sealed partial class MainWindow
         SaveState();
         return true;
     }
+
+    // On Save As the tab still has its old name until the message is dismissed.
+    private Task ShowSavedBackupAsync(DocTab tab, BackupKeptException error, bool saveAs) => saveAs
+        ? Dialogs.ShowAsync(this, "已另存新檔，請再確認", error.Message)
+        : Dialogs.ShowAsync(this, "已儲存，請再確認", $"{tab.Name}\n\n{error.Message}");
 
     private void Saved(DocTab tab, string message)
     {
@@ -508,9 +514,12 @@ internal sealed partial class MainWindow
             return;
         }
         if (await new MarkupWindow(document).ShowDialog<WordFile?>(this) is not { } file) return;
-        if (!await Dialogs.ConfirmAsync(this, "已匯出", file.Summary, "開啟檔案", "關閉")) return;
+        if (!await ConfirmMarkupExportAsync(file)) return;
         Process.Start(new ProcessStartInfo(file.Path) { UseShellExecute = true })?.Dispose();
     }
+
+    private Task<bool> ConfirmMarkupExportAsync(WordFile file) =>
+        Dialogs.ConfirmAsync(this, "已匯出", file.Summary, "開啟檔案", "關閉");
 
     // Many files
 

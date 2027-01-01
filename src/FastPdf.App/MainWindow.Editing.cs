@@ -30,12 +30,43 @@ internal sealed partial class MainWindow
     /// <summary>The last press on a page closed a card. With tools that put something new on the page, that is all it does.</summary>
     private bool _clickEndedCard;
 
+    // A later press, Escape, a tab switch or a new card supersedes a click that is still waiting.
+    private int _annotationPick;
+
+    private async Task PickAnnotationAsync(DocTab tab, PdfAnnotation annotation, bool reveal = false, bool reload = false)
+    {
+        if (_current != tab || _windowClosed || _closing is not null || tab is not { Document: { } document, View: { } view }) return;
+        var pick = ++_annotationPick;
+        bool StillWanted() => pick == _annotationPick && !_windowClosed && _closing is null && _editing is null
+            && _current == tab && tab.Document == document && tab.View == view;
+
+        if (reload || _editing is not null || _changing.CurrentCount == 0)
+        {
+            // A page press already started the submission. Its release must not retry a failed draft.
+            if (_committing is { } pending)
+            {
+                if (!await pending.Task) return;
+            }
+            else if (reveal) await FinishEditorAsync();
+            await IdleAsync();
+            if (!StillWanted()) return;
+
+            // The previous card may have changed or removed the annotation under the pointer.
+            var items = await document.GetItemsAsync(annotation.Page, PdfPriority.Visible);
+            if (!StillWanted() || items.Annotations.FirstOrDefault(a => a.Index == annotation.Index) is not { } current) return;
+            annotation = current;
+        }
+        if (reveal) view.BringIntoView(annotation.Page, annotation.Bounds);
+        EditAnnotation(tab, annotation);
+    }
+
     // The card
 
     /// <summary>False when the user went to another tab in the meantime. A card that is still open is finished first.</summary>
     private bool Open(Editing editing, Rect anchor, bool exactly = false)
     {
         if (_current != editing.Tab || _editing is not null) return false;
+        _annotationPick++;
         _editing = editing;
         var card = editing.Card;
         if (card is Card { } own)

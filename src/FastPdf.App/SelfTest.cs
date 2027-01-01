@@ -205,6 +205,7 @@ internal static class SelfTest
         await Task.Delay(50);
         Expect(broken.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.Contains("沒有完成") == true), "A problem in a tool window is not shown.");
         broken.Close();
+        await MainWindow.BackupNoticeWindowTests.RunAsync(window);
 
         Expect(MainWindow.Tools.IsInstalled, "qpdf is missing.");
         var merged = Path.Combine(folder, "合併.pdf");
@@ -538,6 +539,7 @@ internal static class SelfTest
     private static async Task<string> TryReading(MainWindow window, string folder, string fixtures)
     {
         Expect(FastPdf.Ocr.PageReader.IsInstalled, "The files for reading scans are missing.");
+        await ReadScansWindowTests.RunAsync(window);
         var path = Path.Combine(folder, "scan.pdf");
         File.Copy(Path.Combine(fixtures, "scan-new.pdf"), path, overwrite: true);
         window.Open(path);

@@ -1,4 +1,6 @@
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
 using FastPdf.Engine;
@@ -55,6 +57,85 @@ internal sealed partial class MainWindow
         await FinishEditorAsync();
         await UndoAsync();
         Expect(!document.IsModified, "Undo did not return the annotations to their saved state.");
+
+        // The first card can finish between pressing and releasing the mouse on the same page.
+        await view.ClickBeforeReloadForTestAsync(this, note, async press =>
+        {
+            EditAnnotation(tab, highlight);
+            OpenCard!.GetVisualDescendants().OfType<TextBox>().Single().Text = "重繪前";
+            await _changing.WaitAsync();
+            Task<bool> saved;
+            try
+            {
+                press();
+                saved = _committing?.Task ?? throw new InvalidOperationException("The press did not start a submission.");
+            }
+            finally { _changing.Release(); }
+            Expect(await saved.WaitAsync(TimeSpan.FromSeconds(10)) && OpenCard is null, "The first card did not finish.");
+        });
+        await Until(() => OpenCard is AnnotationEditor, "The release before the page reloaded lost the click.");
+        Expect(((AnnotationEditor)OpenCard!).Result().Text == note.Contents && (await Read(highlight)).Contents == "重繪前",
+            "Releasing the mouse lost the first edit or opened the wrong card.");
+        await FinishEditorAsync();
+        await UndoAsync();
+        Expect(!document.IsModified, "The press and release made an extra edit.");
+
+        EditAnnotation(tab, note);
+        await RemoveEditedAsync();
+        await PickAnnotationAsync(tab, note, reload: true);
+        Expect(OpenCard is null, "A delayed click reopened a removed note.");
+        await UndoAsync();
+        Expect(!document.IsModified && (await Read(note)).Contents == note.Contents, "Undo did not restore the removed note.");
+
+        // Wait for both picks to settle before testing that a superseded one did not open.
+        async Task CheckPicksAsync(Func<Task>? cancel)
+        {
+            EditAnnotation(tab, note);
+            OpenCard!.GetVisualDescendants().OfType<TextBox>().Single().Text = "稍後開啟";
+            await _changing.WaitAsync();
+            Task saving, first, last;
+            try
+            {
+                saving = FinishEditorAsync();
+                first = PickAnnotationAsync(tab, highlight, reveal: true);
+                last = PickAnnotationAsync(tab, note);
+                if (cancel is not null) await cancel();
+            }
+            finally { _changing.Release(); }
+            await Task.WhenAll(saving, first, last).WaitAsync(TimeSpan.FromSeconds(10));
+            Expect((await Read(note)).Contents == "稍後開啟", "Changing the selection lost the previous edit.");
+            if (cancel is null)
+                Expect(OpenCard is AnnotationEditor editor && editor.Result().Text == "稍後開啟",
+                    "The last click did not open the updated annotation.");
+            else Expect(OpenCard is null, "A cancelled click opened an annotation.");
+            await FinishEditorAsync();
+            await UndoAsync();
+            Expect(!document.IsModified && (await Read(note)).Contents == note.Contents, "Undo lost the saved note.");
+        }
+        await CheckPicksAsync(null);
+        await CheckPicksAsync(StopAsync);
+        await CheckPicksAsync(() =>
+        {
+            Show(_tabs.First(t => t != tab && t.Document is not null));
+            Show(tab);
+            return Task.CompletedTask;
+        });
+
+        // Fail the submission under test without opening an error dialog. The real card must keep its draft.
+        var draft = new AnnotationEditor(note, note.Color!.Value);
+        var failure = new InvalidOperationException("Rejected annotation.");
+        var keep = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Expect(Open(new Editing(tab, draft, () => keep.Task), view.ToScreen(note.Page, note.Bounds)), "The draft did not open.");
+        draft.GetVisualDescendants().OfType<TextBox>().Single().Text = "待修正";
+        var submission = FinishEditorAsync();
+        var waiting = PickAnnotationAsync(tab, highlight);
+        keep.SetException(failure);
+        try { await submission.WaitAsync(TimeSpan.FromSeconds(10)); }
+        catch (InvalidOperationException e) when (e == failure) { }
+        await waiting.WaitAsync(TimeSpan.FromSeconds(10));
+        Expect(submission.IsFaulted && OpenCard == draft && draft.IsVisible && draft.Result().Text == "待修正" && !document.IsModified,
+            "A failed submission lost the draft or opened another card.");
+        CloseCard();
     }
 }
 
@@ -64,6 +145,31 @@ internal sealed partial class PdfView
     internal void ClickAnnotationForTest(PdfAnnotation annotation)
     {
         Pressed?.Invoke();
-        AnnotationClicked?.Invoke(annotation);
+        AnnotationClicked?.Invoke(annotation, false);
+    }
+
+    internal async Task ClickBeforeReloadForTestAsync(Window window, PdfAnnotation target, Func<Action, Task> commit)
+    {
+        var page = target.Page;
+        BringIntoView(page, target.Bounds);
+        await Until(() => !_loadingItems.Contains(page) && AnnotationAt(page, ToPage(ToScreen(page, target.Bounds).Center, page))?.Index == target.Index,
+            "The note was not available for a pointer press.");
+        var at = this.TranslatePoint(ToScreen(page, target.Bounds).Center, window) ?? throw new InvalidOperationException("Missing pointer position.");
+        using var pointer = new Pointer(Pointer.GetNextFreeId(), PointerType.Mouse, true);
+        // Keep a fast redraw from filling the cache before the release.
+        _loadingItems.Add(page);
+        try
+        {
+            await commit(() => RaiseEvent(new PointerPressedEventArgs(this, pointer, window, at, 1,
+                new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed), KeyModifiers.None)));
+            Expect(!_items.ContainsKey(page) && pointer.Captured == this, "The press did not span the page invalidation.");
+            RaiseEvent(new PointerReleasedEventArgs(this, pointer, window, at, 2,
+                new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased), KeyModifiers.None, MouseButton.Left));
+        }
+        finally
+        {
+            _loadingItems.Remove(page);
+            await LoadItems(page);
+        }
     }
 }
